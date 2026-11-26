@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_focus_title">Priorité audio</string>
+    <string name="mix_with_other_apps_title">Écouter en même temps que les autres applications</string>
+    <string name="mix_with_other_apps_detail">Écoutez ECHO et le son des autres applications en même temps via la sortie audio Android.</string>
+    <string name="audio_focus_disabled_detail">Désactivez la lecture simultanée pour modifier ce réglage.</string>
+</resources>

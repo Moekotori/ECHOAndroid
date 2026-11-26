@@ -50,6 +50,7 @@ class EchoLinkAtomicQueueRequiredException(val pcLibrary: Boolean) : IllegalStat
 
 object EchoLinkCastPolicy {
     const val MaxQueueSize = 50
+    const val GpuiPcLibraryQueueSize = 10_000
     const val PathPrefix = "/echo-link/cast/"
     const val ArtworkPathPrefix = "/echo-link/cast-art/"
     const val MaxConnections = 4
@@ -81,6 +82,7 @@ object EchoLinkCastPolicy {
         maxTracks: Int = MaxQueueSize,
         sourceRanges: Boolean = false,
         pcLibraryTrackLimit: Int = maxTracks,
+        phoneServedTrackLimit: Int = maxTracks,
     ): EchoLinkCastPlan {
         if (tracks.isEmpty()) return EchoLinkCastPlan.Blocked(EchoLinkCastBlockReason.EmptyQueue)
         val start = startIndex.coerceIn(0, tracks.lastIndex)
@@ -88,7 +90,7 @@ object EchoLinkCastPolicy {
         if (startKind == EchoLinkCastKind.Unsupported) {
             return EchoLinkCastPlan.Blocked(EchoLinkCastBlockReason.UnsupportedSource)
         }
-        val limit = if (startKind == EchoLinkCastKind.PcLibrary) minOf(maxTracks, pcLibraryTrackLimit) else maxTracks
+        val limit = minOf(maxTracks, if (startKind == EchoLinkCastKind.PcLibrary) pcLibraryTrackLimit else phoneServedTrackLimit)
         val sourceKey = EchoLinkPlaybackUri.sourceKey(tracks[start].id, tracks[start].uri)
         val run = tracks.asSequence().drop(start).takeWhile { track ->
             kind(track.id, track.uri, track.sourceId) == startKind &&

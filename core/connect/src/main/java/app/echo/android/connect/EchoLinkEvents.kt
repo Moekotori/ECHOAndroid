@@ -61,6 +61,11 @@ internal fun JSONObject.toPlaybackSnapshot(endpoint: EchoRemoteEndpoint): EchoRe
         playbackOrder = app.echo.android.model.connect.EchoRemotePlaybackOrder.fromWireValue(optText("playbackOrder")),
         supportsAtomicPhoneQueue = optBoolean("supportsAtomicPhoneQueue", false),
         queueIdentityAvailable = has("currentQueueId") || optJSONObject("queue")?.has("currentQueueId") == true,
+        playbackId = optText("playbackId"),
+        playbackRate = optDouble("playbackRate", 1.0).takeIf { it in 0.5..2.0 }?.toFloat() ?: 1f,
+        playlistRevision = optLong("playlistRevision", -1).takeIf { it >= 0 },
+        playbackEpoch = optText("epoch")?.replace("-", "")
+            ?: optText("playbackId")?.substringBefore(':', missingDelimiterValue = "")?.takeIf(String::isNotEmpty),
     )
 
 internal fun JSONObject?.toRemoteQueue(endpoint: EchoRemoteEndpoint): EchoRemotePlaybackQueue {

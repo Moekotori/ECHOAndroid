@@ -11,6 +11,7 @@ import app.echo.android.model.connect.EchoLinkLibraryQueryPolicy
 import app.echo.android.model.connect.EchoRemoteLibraryState
 import app.echo.android.model.connect.EchoRemoteLyrics
 import app.echo.android.model.connect.EchoRemoteMessage
+import app.echo.android.model.connect.EchoRemotePlaybackSnapshot
 import app.echo.android.model.connect.EchoRemotePlaylist
 import app.echo.android.model.connect.EchoRemoteStatus
 import app.echo.android.model.connect.EchoRemoteStreamItem
@@ -126,6 +127,17 @@ class EchoRemoteClient internal constructor(
     fun cancelQueueRequests() = queueBrowser.stopWatching()
     fun setQueueVisibleAnchor(index: Int) = queueBrowser.setVisibleAnchor(index)
     fun moveQueueItem(queueId: String, toIndex: Int) = queueBrowser.move(queueId, toIndex)
+    fun removeQueueItem(queueId: String) {
+        val target = endpoint ?: return
+        if (!remoteQueue.value.supportsRemovingItems || _status.value.connectionState != EchoRemoteConnectionState.Connected) return
+        val connection = connectGeneration
+        scope.launch {
+            dispatchCommand(target, EchoRemoteCommand.RemoveQueueItem(queueId),
+                onSuccess = queueBrowser::refreshAfterMutation,
+                onFailure = { if ((it as? EchoLinkHttpException)?.statusCode == 409) queueBrowser.refreshAfterMutation() },
+                connection = connection)
+        }
+    }
     fun confirmQueueSelection(queueId: String) {
         controls.clear()
         if (_status.value.connectionState != EchoRemoteConnectionState.Connected) {
@@ -310,9 +322,9 @@ class EchoRemoteClient internal constructor(
         browseTrackPage = null
         refreshOnForeground = refreshLibraryOnConnect
         pollFailures = 0
+        clearStreamCache()
         if (!EchoLinkRequestPolicy.isSameEndpoint(endpoint, nextEndpoint)) {
             _library.value = EchoRemoteLibraryState()
-            clearStreamCache()
         }
         noticeGate.clear()
         controls.bind(nextEndpoint)
@@ -966,11 +978,7 @@ class EchoRemoteClient internal constructor(
 
     fun playQueueOnPc(tracks: List<EchoRemoteTrack>, startIndex: Int = 0) {
         val ids = EchoLinkLibraryQueryPolicy.playableLinkedPcTrackIds(tracks)
-        val startId = EchoLinkLibraryQueryPolicy.queueReplaceStartId(
-            trackIds = ids,
-            requestedId = tracks.getOrNull(startIndex)?.id,
-        )
-        if (ids.isEmpty() || startId == null) {
+        if (ids.isEmpty()) {
             _library.update {
                 it.copy(
                     error = text(R.string.connect_queue_no_ids),
@@ -978,8 +986,9 @@ class EchoRemoteClient internal constructor(
             }
             return
         }
-        send(EchoRemoteCommand.QueueReplace(trackIds = ids, startTrackId = startId,
-            startIndex = tracks.take(startIndex.coerceIn(0, tracks.size)).count { !it.id.isNullOrBlank() }))
+        val index = if (tracks.getOrNull(startIndex)?.id.isNullOrBlank()) 0
+            else tracks.subList(0, startIndex).count { !it.id.isNullOrBlank() }
+        send(EchoRemoteCommand.QueueReplace(trackIds = ids, startTrackId = ids[index], startIndex = index))
     }
 
     fun handoffPhoneQueueToPc(
@@ -989,6 +998,7 @@ class EchoRemoteClient internal constructor(
         onFailure: (Throwable?) -> Unit = {},
         onSuccess: () -> Unit = {},
         sourceKey: String? = null,
+        onAcceptedPlayback: (EchoRemotePlaybackSnapshot?) -> Unit = {},
     ): Job? {
         val startTrack = tracks.getOrNull(startIndex) ?: tracks.firstOrNull()
         val trackId = startTrack?.id?.takeIf { it.isNotBlank() } ?: run {
@@ -1014,18 +1024,28 @@ class EchoRemoteClient internal constructor(
             onFailure(null)
             return null
         }
-        if (tracks.size > 1) {
+        if (tracks.size > 1 && !target.usesGpuiCompanion) {
             onFailure(EchoLinkAtomicQueueRequiredException(pcLibrary = true))
             return null
         }
+        val command = if (tracks.size > 1) {
+            val ids = tracks.mapNotNull { it.id?.takeIf(String::isNotBlank) }
+            if (ids.size != tracks.size) {
+                onFailure(EchoLinkAtomicQueueRequiredException(pcLibrary = true))
+                return null
+            }
+            EchoRemoteCommand.QueueReplace(ids, trackId, startIndex.takeIf { it in ids.indices } ?: 0,
+                positionMs = positionMs.coerceAtLeast(0L).takeIf { target.supportsCompanionPlaybackControls })
+        } else EchoRemoteCommand.HandoffToPc(trackId, positionMs.coerceAtLeast(0L))
         val connection = connectGeneration
         return scope.launch {
             dispatchCommand(
                 target = target,
-                command = EchoRemoteCommand.HandoffToPc(trackId, positionMs.coerceAtLeast(0L)),
+                command = command,
                 onSuccess = onSuccess,
                 onFailure = onFailure,
                 connection = connection,
+                onAcceptedPlayback = onAcceptedPlayback,
             )
         }
     }
@@ -1036,6 +1056,7 @@ class EchoRemoteClient internal constructor(
         positionMs: Long,
         onFailure: (Throwable?) -> Unit = {},
         onSuccess: () -> Unit = {},
+        onAcceptedPlayback: (EchoRemotePlaybackSnapshot?) -> Unit = {},
     ): Job? {
         val startItem = items.getOrNull(startIndex) ?: items.firstOrNull()
         if (startItem == null || startItem.streamUrl.isBlank()) {
@@ -1060,7 +1081,7 @@ class EchoRemoteClient internal constructor(
             onFailure(EchoLinkAtomicQueueRequiredException(pcLibrary = false))
             return null
         }
-        val command = if (atomic) EchoRemoteCommand.QueueReplaceRemote(
+        val command = if (atomic && (!target.usesGpuiCompanion || items.size > 1)) EchoRemoteCommand.QueueReplaceRemote(
             items = items,
             startTrackId = startItem.id,
             positionMs = positionMs.coerceAtLeast(0L),
@@ -1076,7 +1097,16 @@ class EchoRemoteClient internal constructor(
             dispatchCommand(target, command, onSuccess = onSuccess, onFailure = { error ->
                 applyCastFailure(error)
                 onFailure(error)
-            }, connection = connection)
+            }, connection = connection, onAcceptedPlayback = onAcceptedPlayback)
+        }
+    }
+
+    /** Continue a confirmed queue handoff without seeking a different playback instance. */
+    fun resumeAcceptedCast(target: EchoRemoteEndpoint, playbackId: String, positionMs: Long) {
+        if (!target.usesGpuiCompanion || !target.supportsV2Events) return
+        val connection = connectGeneration
+        scope.launch {
+            dispatchCommand(target, EchoRemoteCommand.SeekTo(positionMs, playbackId), connection = connection)
         }
     }
 
@@ -1155,7 +1185,8 @@ class EchoRemoteClient internal constructor(
         val requestedId = requireNotNull(requested.id)
         phonePlaybackJob = scope.launch {
             val resolved = runSuspendCatching {
-                val stream = resolveCachedStream(target, requestedId)
+                // GPUI issues a bounded set of stream grants. A grant can disappear before its TTL after a restart or heavy browsing.
+                val stream = resolveCachedStream(target, requestedId, forceRefresh = target.usesGpuiCompanion)
                 val sourceKey = EchoLinkRequestPolicy.playbackSourceKey(target)
                 withContext(Dispatchers.Default) {
                     val before = EchoLinkLibraryQueryPolicy.playableLinkedPhoneTracks(tracks.subList(0, startIndex))
@@ -1231,12 +1262,13 @@ class EchoRemoteClient internal constructor(
         onSuccess: () -> Unit = {},
         onFailure: (Throwable) -> Unit = {},
         connection: Long,
+        onAcceptedPlayback: (EchoRemotePlaybackSnapshot?) -> Unit = {},
     ): Boolean {
         if (connection != connectGeneration || authRejected || target.libraryOnly ||
             !EchoLinkRequestPolicy.isSameEndpoint(endpoint, target)) return false
         when (command) {
             EchoRemoteCommand.Next, EchoRemoteCommand.Previous, EchoRemoteCommand.Stop,
-            is EchoRemoteCommand.PlayQueueItem, is EchoRemoteCommand.PlayTrackOnPc,
+            is EchoRemoteCommand.PlayQueueItem, is EchoRemoteCommand.RemoveQueueItem, is EchoRemoteCommand.PlayTrackOnPc,
             is EchoRemoteCommand.HandoffToPc, is EchoRemoteCommand.QueueReplace,
             is EchoRemoteCommand.PlayRemoteStream, is EchoRemoteCommand.QueueReplaceRemote -> controls.clear()
             else -> Unit
@@ -1258,6 +1290,7 @@ class EchoRemoteClient internal constructor(
             if (connection != connectGeneration || !EchoLinkRequestPolicy.isSameEndpoint(endpoint, target)) {
                 return@onSuccess
             }
+            onAcceptedPlayback(response?.playback)
             onSuccess()
             if (generation != statusRefreshGeneration) return@onSuccess
             if (response != null) {
@@ -1375,6 +1408,7 @@ class EchoRemoteClient internal constructor(
                     generation == statusRefreshGeneration
                 ) {
                     if (rejectAuthentication(target, error)) return@onFailure
+                    if (pollFailures == 0) clearStreamCache()
                     pollFailures += 1
                     _status.update { current ->
                         current.copy(
@@ -1404,26 +1438,31 @@ class EchoRemoteClient internal constructor(
     private fun applyStatus(target: EchoRemoteEndpoint, response: EchoLinkStatusResponse) {
         if (authRejected || !EchoLinkRequestPolicy.isSameEndpoint(endpoint, target)) return
         pollFailures = 0
+        val previous = controls.confirmedSnapshot
         val playback = response.playback?.let { snapshot ->
-            val previous = controls.confirmedSnapshot
             val trackId = snapshot.track?.id
             // The legacy Link queue and v2 session queue have different occurrence IDs.
             // A v1 read of the same track must not invalidate a seek bound to the v2 ID.
             val keepV2Queue = target.supportsV2Events && previous.queue.revision != null &&
                 snapshot.queue.revision == null && trackId != null && trackId == previous.track?.id
-            controls.observe(if (target.supportsV2Events) snapshot.copy(
-                playbackOrder = snapshot.playbackOrder ?: previous.playbackOrder,
+            controls.observe(snapshot.copy(
+                playbackOrder = snapshot.playbackOrder ?: previous.playbackOrder.takeIf { target.supportsV2Events },
                 queue = if (keepV2Queue) previous.queue else snapshot.queue,
                 queueIdentityAvailable = snapshot.queueIdentityAvailable || keepV2Queue,
-            ) else snapshot)
+                playbackEpoch = snapshot.playbackEpoch ?: previous.playbackEpoch,
+                playlistRevision = snapshot.playlistRevision ?: previous.playlistRevision,
+            ))
         } ?: controls.projected()
         val capableEndpoint = target.copy(libraryOnly = response.libraryOnly,
-            supportsV2Events = target.supportsV2Events && !response.libraryOnly)
+            supportsV2Events = target.supportsV2Events && !response.libraryOnly,
+            usesGpuiCompanion = target.usesGpuiCompanion || response.usesGpuiCompanion,
+            supportsCompanionPlaybackControls = target.supportsCompanionPlaybackControls || response.supportsCompanionPlaybackControls)
         val namedEndpoint = response.deviceName
             ?.takeIf { it.isNotBlank() }
             ?.let { capableEndpoint.copy(name = it) }
             ?: capableEndpoint
         endpoint = namedEndpoint
+        controls.updateEndpoint(namedEndpoint)
         _status.update { current ->
             current.copy(
                 connectionState = EchoRemoteConnectionState.Connected,
@@ -1435,8 +1474,16 @@ class EchoRemoteClient internal constructor(
                     (response.supportsPhonePresence ?: current.supportsPhonePresence),
             )
         }
-        if (playback.queueIdentityAvailable) {
+        if (previous.playbackEpoch != null && playback.playbackEpoch != previous.playbackEpoch) {
+            clearStreamCache()
+            queueBrowser.resetForServerRestart()
+        } else if (playback.queueIdentityAvailable) {
             queueBrowser.observe(playback.queue.revision, playback.queue.currentQueueId)
+        }
+        val library = _library.value
+        if (foreground && library.trackResultQuery != null && libraryRefreshJob?.isActive != true &&
+            previous.playlistRevision != null && playback.playlistRevision != previous.playlistRevision) {
+            refreshLibrary(library.query, EchoLibraryCategory.Playlists)
         }
         // Initial status attempts may fail before polling or SSE restores the connection.
         // Consume the pending library request on that recovery too, once the UI is visible.
@@ -1509,6 +1556,7 @@ class EchoRemoteClient internal constructor(
         target: EchoRemoteEndpoint,
         trackId: String,
         previousStreamUrl: String? = null,
+        forceRefresh: Boolean = false,
     ): EchoLinkStreamResponse {
         val connection = connectGeneration
         val key = EchoLinkStreamCachePolicy.cacheKey(
@@ -1522,7 +1570,7 @@ class EchoRemoteClient internal constructor(
             }
             streamCache[key]
         }
-        if (cached != null && EchoLinkStreamCachePolicy.isFresh(cached.expiresAtEpochMs, now)) {
+        if (!forceRefresh && cached != null && EchoLinkStreamCachePolicy.isFresh(cached.expiresAtEpochMs, now)) {
             return EchoLinkStreamResponse(
                 streamUrl = cached.streamUrl,
                 track = null,
@@ -1571,7 +1619,8 @@ class EchoRemoteClient internal constructor(
         message == "main_window_unavailable" || message == "main_window_playback_controller_unavailable" -> text(R.string.connect_pc_player_unavailable)
         message == "main_window_playback_command_timeout" -> text(R.string.connect_command_timeout)
         message == "unknown_command" || message == "unsupported_playback_action" -> text(R.string.connect_action_update_pc)
-        message == "playback_queue_session_conflict" -> text(R.string.connect_queue_changed)
+        message == "playback_queue_session_conflict" || message == "stale_queue" -> text(R.string.connect_queue_changed)
+        message == "stale_playback" -> text(R.string.connect_playback_unavailable)
         else -> message?.takeIf { it.isNotBlank() } ?: text(R.string.connect_failed)
     }
 

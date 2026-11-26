@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_music_reread_tags">Relire les tags des fichiers</string>
+    <string name="add_music_last_attempt_failed">Dernière vérification incomplète</string>
+</resources>

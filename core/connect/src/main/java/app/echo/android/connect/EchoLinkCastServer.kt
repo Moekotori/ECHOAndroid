@@ -58,6 +58,7 @@ data class EchoLinkHttpReply(val status: Int = 200, val body: String)
 class EchoLinkCastPreparedQueue internal constructor(
     val items: List<EchoRemoteStreamItem>,
     internal val tokens: Set<String>,
+    val usesRegisteredPhoneStream: Boolean = false,
 )
 
 class EchoLinkCastServer(
@@ -71,6 +72,7 @@ class EchoLinkCastServer(
     private val openArtwork: ((EchoLinkCastPublication, Long) -> EchoLinkCastBody?)? = null,
     private val maxConnections: Int = EchoLinkCastPolicy.MaxConnections,
     private val authenticatePeer: ((String, Map<String, String>) -> Boolean)? = null,
+    private val allowSharedPublication: () -> Boolean = { true },
 ) {
     private val publications = ConcurrentHashMap<String, EchoLinkCastPublication>()
     private var preparedQueue: EchoLinkCastPreparedQueue? = null
@@ -83,6 +85,8 @@ class EchoLinkCastServer(
     private val stallWatchdog = AtomicReference<ScheduledExecutorService?>()
     private val connections = Semaphore(maxConnections)
     private val lastActivityMs = AtomicLong(0L)
+    private val lastCastActivityMs = AtomicLong(0L)
+    @Volatile private var phoneLibraryToken: String? = null
     private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
 
     val isRunning: Boolean
@@ -127,6 +131,8 @@ class EchoLinkCastServer(
         stallWatchdog.getAndSet(null)?.shutdownNow()
         port.set(0)
         lastActivityMs.set(0L)
+        lastCastActivityMs.set(0L)
+        phoneLibraryToken = null
     }
 
     fun isIdle(nowMs: Long, timeoutMs: Long = EchoLinkCastPolicy.IdleTimeoutMs): Boolean {
@@ -135,29 +141,46 @@ class EchoLinkCastServer(
         return last > 0L && nowMs - last >= timeoutMs
     }
 
+    fun isCastIdle(nowMs: Long): Boolean {
+        val last = lastCastActivityMs.get()
+        return hasPublications && last > 0L && nowMs - last >= EchoLinkCastPolicy.IdleTimeoutMs
+    }
+
     @Synchronized
-    fun prepare(items: List<EchoLinkCastPublication>, host: String, boundPort: Int): EchoLinkCastPreparedQueue {
+    fun prepare(
+        items: List<EchoLinkCastPublication>,
+        host: String,
+        boundPort: Int,
+        registeredPhoneToken: String? = null,
+    ): EchoLinkCastPreparedQueue {
         check(preparedQueue == null) { "A cast queue is already being prepared" }
+        require(registeredPhoneToken == null || EchoLinkCastPolicy.isCastToken(registeredPhoneToken))
+        check(publications.isEmpty() || phoneLibraryToken == registeredPhoneToken)
+        phoneLibraryToken = registeredPhoneToken
         val next = LinkedHashMap<String, EchoLinkCastPublication>()
         items.forEach { item ->
             if (EchoLinkCastPolicy.isCastToken(item.token)) next[item.token] = item
         }
         require(next.isNotEmpty() && next.keys.none { publications.containsKey(it) }) { "Cast tokens must be new" }
+        val baseUrl = EchoLinkCastPolicy.advertisedBaseUrl(host, boundPort)
         val streams = next.values.map { item ->
             EchoRemoteStreamItem(
-                id = item.trackId,
-                streamUrl = EchoLinkCastPolicy.streamUrl(host, boundPort, item.token),
+                id = if (registeredPhoneToken == null) item.trackId else item.token,
+                streamUrl = if (registeredPhoneToken == null) EchoLinkCastPolicy.streamUrl(host, boundPort, item.token)
+                    else "$baseUrl/echo-link/phone-stream/$registeredPhoneToken/${item.token}",
                 title = item.title,
                 artist = item.artist,
                 album = item.album,
-                artworkUrl = publishedArtworkUrl(item, host, boundPort),
+                artworkUrl = if (registeredPhoneToken == null) publishedArtworkUrl(item, host, boundPort)
+                    else item.artworkToken?.let { "$baseUrl/echo-link/phone-art/$registeredPhoneToken/$it" },
                 durationMs = item.durationMs,
                 audio = item.format,
                 sourceRange = item.sourceRange,
             )
         }
         publications.putAll(next)
-        return EchoLinkCastPreparedQueue(streams, next.keys.toSet()).also { preparedQueue = it }
+        lastCastActivityMs.set(nowMs())
+        return EchoLinkCastPreparedQueue(streams, next.keys.toSet(), registeredPhoneToken != null).also { preparedQueue = it }
     }
 
     @Synchronized
@@ -267,15 +290,16 @@ class EchoLinkCastServer(
             lastActivityMs.set(nowMs())
             return
         }
-        val located = registered ?: resolvePublication?.invoke(request.path)
+        val located = registered ?: resolvePublication?.takeIf { allowSharedPublication() }?.invoke(request.path)
         if (located == null) {
             reply(output, 404, "Not Found", 0)
             return
         }
         val (publication, artwork) = located
+        if (registered != null) lastCastActivityMs.set(nowMs())
         if (artwork) {
             lastActivityMs.set(nowMs())
-            serveArtwork(client, output, method, publication, rangeHeader = request.headers["range"])
+            serveArtwork(client, output, method, publication, rangeHeader = request.headers["range"], cast = registered != null)
             return
         }
         lastActivityMs.set(nowMs())
@@ -346,19 +370,22 @@ class EchoLinkCastServer(
                 return
             }
             client.soTimeout = 0
-            copyBody(client, source, output, contentLength)
+            copyBody(client, source, output, contentLength, registered != null)
             output.flush()
         }
     }
 
     private fun locatePublication(path: String): Pair<EchoLinkCastPublication, Boolean>? {
         val normalized = path.substringBefore('?')
-        val artworkToken = tokenAfterPrefix(normalized, EchoLinkCastPolicy.ArtworkPathPrefix)
+        val phoneToken = phoneLibraryToken
+        val artPrefix = if (phoneToken == null) EchoLinkCastPolicy.ArtworkPathPrefix else "/echo-link/phone-art/$phoneToken/"
+        val streamPrefix = if (phoneToken == null) EchoLinkCastPolicy.PathPrefix else "/echo-link/phone-stream/$phoneToken/"
+        val artworkToken = tokenAfterPrefix(normalized, artPrefix)
         if (artworkToken != null) {
             val publication = publications.values.firstOrNull { it.artworkToken == artworkToken }
             return publication?.let { it to true }
         }
-        val token = tokenAfterPrefix(normalized, EchoLinkCastPolicy.PathPrefix) ?: return null
+        val token = tokenAfterPrefix(normalized, streamPrefix) ?: return null
         val publication = publications[token] ?: return null
         return publication to false
     }
@@ -381,6 +408,7 @@ class EchoLinkCastServer(
         method: String,
         publication: EchoLinkCastPublication,
         rangeHeader: String?,
+        cast: Boolean,
     ) {
         val uri = publication.artworkUrl?.trim()?.takeIf { it.isNotEmpty() } ?: run {
             reply(output, 404, "Not Found", 0)
@@ -430,7 +458,7 @@ class EchoLinkCastServer(
                 return
             }
             client.soTimeout = 0
-            copyBody(client, opened.stream, output, contentLength)
+            copyBody(client, opened.stream, output, contentLength, cast)
             output.flush()
         }
     }
@@ -496,7 +524,7 @@ class EchoLinkCastServer(
         output.write(header.toByteArray(Charsets.US_ASCII))
     }
 
-    private fun copyBody(client: Socket, input: InputStream, output: OutputStream, limit: Long?) {
+    private fun copyBody(client: Socket, input: InputStream, output: OutputStream, limit: Long?, cast: Boolean) {
         val progressMs = AtomicLong(nowMs())
         val watchdog = stallWatchdog.get()
         val check = watchdog?.scheduleWithFixedDelay({
@@ -516,9 +544,12 @@ class EchoLinkCastServer(
                 }
                 val read = input.read(buffer, 0, allowed)
                 if (read <= 0) break
+                if (!cast && !allowSharedPublication()) throw IOException("Phone library sharing ended")
                 output.write(buffer, 0, read)
-                progressMs.set(nowMs())
-                lastActivityMs.set(nowMs())
+                val now = nowMs()
+                progressMs.set(now)
+                lastActivityMs.set(now)
+                if (cast) lastCastActivityMs.set(now)
                 if (remaining != null) remaining -= read
             }
         } finally {

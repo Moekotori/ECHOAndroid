@@ -122,7 +122,7 @@ internal fun PcLinkPanel(
     var musicPicker by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openQueueNonce) {
         if (openQueueNonce > 0 && connected && remoteMode) {
-            musicPicker = "queue"
+            onOpenFullQueue?.invoke() ?: run { musicPicker = "queue" }
             onQueueRequestHandled()
         }
     }
@@ -188,6 +188,7 @@ internal fun PcLinkPanel(
             onSearchLibrary = onSearchPcLibrary,
             onLoadMoreLibrary = onLoadMorePcLibrary,
             onPlayTrack = onPlayQueueItem,
+            onOpenFullQueue = onOpenFullQueue,
             onDismiss = { musicPicker = null },
         )
     }
@@ -225,13 +226,14 @@ internal fun PcLinkPanel(
             connected -> {
                 if (remoteMode && !libraryOnly) PlaybackControls(false)
                 val libraryTitle = stringResource(if (libraryOnly) L10nR.string.echo_bridge_open_library else L10nR.string.echo_link_open_pc_library)
-                val libraryDetail = if (libraryOnly) null else stringResource(app.echo.android.design.R.string.echo_link_mode_normal_hint)
+                val libraryDetail = if (libraryOnly) null else stringResource(
+                    if (remoteMode) app.echo.android.design.R.string.echo_link_mode_remote_hint
+                    else app.echo.android.design.R.string.echo_link_mode_normal_hint,
+                )
                 val syncTitle = stringResource(L10nR.string.sync_title)
                 val handoffTitle = stringResource(L10nR.string.echo_link_handoff_phone)
                 ConnectActionList(buildList {
-                    if (!remoteMode || libraryOnly) {
-                        add(ConnectAction(Icons.Rounded.LibraryMusic, libraryTitle, libraryDetail, primary = true, onClick = onOpenPcLibrary))
-                    }
+                    add(ConnectAction(Icons.Rounded.LibraryMusic, libraryTitle, libraryDetail, primary = true, onClick = onOpenPcLibrary))
                     if (!libraryOnly && librarySyncActions != null) {
                         add(ConnectAction(Icons.Rounded.Sync, syncTitle, null) { showLibrarySync = true })
                     }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_focus_title">Аудиофокус</string>
+    <string name="mix_with_other_apps_title">Воспроизводить вместе с другими приложениями</string>
+    <string name="mix_with_other_apps_detail">Слушайте ECHO одновременно со звуком других приложений через аудиовыход Android.</string>
+    <string name="audio_focus_disabled_detail">Отключите одновременное воспроизведение, чтобы изменить эту настройку.</string>
+</resources>

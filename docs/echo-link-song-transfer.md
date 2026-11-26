@@ -1,6 +1,6 @@
 # Echo Link 传歌
 
-手机和电脑都需要支持本扩展的版本。PC 实现仅在官方 [moekotori/echosteam](https://github.com/moekotori/echosteam)。这与原有 Wi-Fi 网页传文件功能独立，不需要再打开 Wi-Fi 传输服务。
+手机和电脑都需要支持歌曲传输。PC 实现见 [ECHOgpui](https://github.com/Moekotori/ECHOgpui)。连接 MyGo 后即可使用 Echo Link 歌曲传输。
 
 ## 使用
 

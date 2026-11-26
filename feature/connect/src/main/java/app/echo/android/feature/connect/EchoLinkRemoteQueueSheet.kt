@@ -41,6 +41,7 @@ fun EchoLinkRemoteQueueSheet(
     onLoadMore: () -> Unit,
     onLoadPrevious: () -> Unit,
     onMove: (String, Int) -> Unit,
+    onRemove: (String) -> Unit,
     onVisibleAnchor: (Int) -> Unit,
     onPlayTrack: (EchoRemoteTrack) -> Unit,
     onDismiss: () -> Unit,
@@ -148,20 +149,35 @@ fun EchoLinkRemoteQueueSheet(
                             .graphicsLayer { translationY = if (dragging) displacement else 0f }, verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
                                 RemoteMusicRow(track, current = if (queue.currentQueueId != null) track.queueId == queue.currentQueueId
-                                    else track.id == currentTrackId, enabled = connected && queue.supportsEditing && !queue.isMoving && !queue.isLoading,
+                                    else track.id == currentTrackId, enabled = connected && !queue.unsupported &&
+                                    queue.supportsPlayingItems && (queueId != null || queue.supportsEditing) && !queue.isMoving && !queue.isLoading,
                                     onClick = { onPlayTrack(track) })
                             }
-                            if (queue.supportsEditing && !queue.unsupported && queueId != null && queueIndex != null) {
+                            if (!queue.unsupported && queueId != null && queueIndex != null &&
+                                (queue.supportsEditing || queue.supportsRemovingItems)) {
                                 Box {
-                                    IconButton({ menu = true }, enabled = canMove) { EchoIcon(Icons.Rounded.MoreVert, stringResource(R.string.remote_queue_move)) }
+                                    val menuLabel = if (queue.supportsEditing) R.string.remote_queue_move else R.string.feature_connect_remove_acf88e
+                                    IconButton({ menu = true }, enabled = canMove ||
+                                        queue.supportsRemovingItems && connected && !queue.isMoving && !queue.isLoading) {
+                                        EchoIcon(Icons.Rounded.MoreVert, stringResource(menuLabel))
+                                    }
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.remote_queue_move_up)) }, enabled = queueIndex > queue.offset,
-                                            onClick = { menu = false; onMove(queueId, queueIndex - 1) })
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.remote_queue_move_down)) }, enabled = queueIndex < queue.offset + queue.items.lastIndex,
-                                            onClick = { menu = false; onMove(queueId, queueIndex + 1) })
+                                        if (queue.supportsEditing) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.remote_queue_move_up)) }, enabled = canMove && queueIndex > queue.offset,
+                                                onClick = { menu = false; onMove(queueId, queueIndex - 1) })
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.remote_queue_move_down)) }, enabled = canMove && queueIndex < queue.offset + queue.items.lastIndex,
+                                                onClick = { menu = false; onMove(queueId, queueIndex + 1) })
+                                        }
+                                        if (queue.supportsRemovingItems) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.feature_connect_remove_acf88e)) },
+                                                enabled = connected && !queue.isMoving && !queue.isLoading,
+                                                onClick = { menu = false; onRemove(queueId) })
+                                        }
                                     }
                                 }
-                                EchoIcon(Icons.Rounded.DragHandle, stringResource(R.string.remote_queue_move), Modifier.size(48.dp).padding(12.dp))
+                                if (queue.supportsEditing) {
+                                    EchoIcon(Icons.Rounded.DragHandle, stringResource(R.string.remote_queue_move), Modifier.size(48.dp).padding(12.dp))
+                                }
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

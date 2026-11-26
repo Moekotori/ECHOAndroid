@@ -42,8 +42,11 @@ class EchoLinkSongTransferTransport(private val endpoint: EchoRemoteEndpoint) : 
                     val check = { if (!continuation.isActive) throw CancellationException("transfer_cancelled") }
                     check()
                     if (!it.isSuccessful) {
-                        val code = runCatching { JSONObject(it.peekBody(4096).string()).optString("error") }.getOrDefault("")
-                        throw EchoSongTransferException(code.ifBlank { "transfer_failed" }, it.code)
+                        val code = runCatching {
+                            val body = JSONObject(it.peekBody(4096).string())
+                            body.optJSONObject("error")?.optText("code") ?: body.optText("error")
+                        }.getOrNull()
+                        throw EchoSongTransferException(code ?: "transfer_failed", it.code)
                     }
                     read(it, check)
                 } }

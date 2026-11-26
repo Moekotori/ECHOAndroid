@@ -2,6 +2,14 @@ package app.echo.android.data
 
 import app.echo.android.model.library.LibraryPlaybackOrigin
 import app.echo.android.model.library.LibrarySource
+import app.echo.android.model.library.EchoTrack
+
+data class LibrarySongQueuePage(
+    val tracks: List<EchoTrack>,
+    val next: Cursor? = null,
+) {
+    data class Cursor(val lastTrackId: String, val nextOffset: Int)
+}
 
 data class LibraryPlaybackQueueCandidate(
     val id: String,

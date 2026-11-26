@@ -17,10 +17,10 @@ internal fun SettingsAudioOutputContent(
 ) {
     SettingsSectionCard(title = stringResource(R.string.audio_behavior_title)) {
         SettingsSwitchRow(
-            title = stringResource(R.string.audio_focus_title),
-            detail = stringResource(R.string.audio_focus_detail),
-            checked = audioFocusEnabled,
-            onCheckedChange = onAudioFocusEnabledChange,
+            title = stringResource(R.string.mix_with_other_apps_title),
+            detail = stringResource(R.string.mix_with_other_apps_detail),
+            checked = !audioFocusEnabled,
+            onCheckedChange = { mixEnabled -> onAudioFocusEnabledChange(!mixEnabled) },
         )
         SettingsChoiceGroupRow(
             title = stringResource(R.string.listening_interruption),

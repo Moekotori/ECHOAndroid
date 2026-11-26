@@ -1,8 +1,10 @@
 # Echo Link phone library sharing v1
 
-PC counterpart: https://github.com/moekotori/echosteam. Both applications must include this extension.
+Desktop counterpart is [ECHOgpui](https://github.com/Moekotori/ECHOgpui).
 
-Connect the phone to the PC over LAN. Android now defaults **Share phone library with PC** to enabled and starts sharing automatically after a successful connection while the app is visible. The switch and notification Stop sharing action save the user's choice; disabling it remains effective after reconnection or app restart. A restored connection in the background defers service startup until the app becomes visible, while an existing share continues in the background. Each new sharing session uses fresh credentials. In ECHOSteam, open the window's top-right **More → Switch library** menu and select the shared phone. The main song view supports search, paging and selected-track playback; the same menu can switch back to local music or configured cloud libraries. The phone exposes only complete MediaStore / SAF local files, excluding remote sources and CUE clips. PC playback uses the original file; no import, copy, transcoding or metadata synchronization is performed. Unsupported playback formats follow the existing phone-stream player rules.
+Connect the phone to the PC over LAN. Android starts sharing when **Share phone library with PC** is enabled and the app is visible. The switch and Stop sharing notification save the user's choice. A restored connection in the background defers startup until the app becomes visible, while an existing share continues in the background. Each new sharing session uses fresh credentials. In ECHOgpui, choose the phone from MyGo or the top-right **Switch library** menu to browse, search and play its local MediaStore or SAF music. PC playback reads the original file. CUE playback requires source-range support.
+
+When casting to GPUI, Android reuses the same authenticated registration and HTTP server. With library sharing off, the server exposes only the files and artwork in the prepared or active cast queue. Stopping sharing during an active cast revokes library browsing and regular library media URLs while keeping the active cast available. A phone-served cast follows GPUI's 50-item queue limit. GPUI clients advertising `companionPlaybackControls` preserve the starting occurrence and position in the same command for direct and paired handoffs. Older paired GPUI clients can resume a multi-track handoff using a separate seek bound to the accepted playback instance.
 
 ## Session registration
 
@@ -24,7 +26,7 @@ While sharing is enabled, the connection owner retains background status checks 
 - Each track has `id`, `title`, `artist`, `album`, `durationMs`, `streamUrl`, optional `artworkUrl` and `audio`. It contains no content URI, local path or remote provider credentials.
 - `GET/HEAD /echo-link/phone-stream/{token}/{base64url-track-id}` serves the original file and byte Range via the existing bounded HTTP stream server. `phone-art` serves local artwork when available. These URLs are session-only capabilities restricted to the connected PC peer. They must not be copied into logs or diagnostics.
 
-The sharing server has four HTTP workers/connections and no full-library cache. Database and media access execute off the main/audio threads. Android keeps the explicit session alive with a connected-device foreground service and a Stop sharing notification. The service holds a partial CPU wake lock only during sharing, plus a legacy high-performance Wi-Fi lock on Android versions before 14; newer Android restricts that Wi-Fi lock to foreground/screen-on use. Service destruction, stop and terminal renewal failure release the locks. Explicit sharing therefore consumes additional battery without keeping the screen on. Its lifecycle is independent from casting to PC/DLNA/Chromecast.
+The sharing server has eight HTTP worker slots and a bounded publication cache. Database and media access execute off the main/audio threads. Android keeps explicit library sharing alive with a connected-device foreground service and a Stop sharing notification. The service holds a partial CPU wake lock only during sharing, plus a legacy high-performance Wi-Fi lock on Android versions before 14. The phone cast foreground service owns a cast-only GPUI registration.
 
 PC rejects redirects, foreign stream origins/paths, more than 50 rows and JSON responses over 512 KiB. Requests time out after eight seconds, with at most four in flight; removal cancels outstanding requests. Replaced queries and renderer teardown cancel obsolete reads. Renderer IPC contains only device IDs/names and the current page's public track metadata. Playback uses the existing temporary phone-stream queue path and native player, with IDs namespaced by sharing session.
 
@@ -50,7 +52,7 @@ Focused checks cover auth/peer gates, bounded paging, response size, credential-
 - ECHOSteam: added the missing phone-library registration and session manager and typed IPC/preload extension in the Steam repository. The initial standalone Connect panel was replaced by the top-right library switch and the main song-list view. Local HTTP registration → browse → selected-track playback relay, paired compatibility, cancellation/expiry/limits and component interactions passed (8 selected tests), alongside 11 existing Connect IPC tests. The new source selector/main-list behavior and existing titlebar tests passed (19 tests). Focused manager/source-selection typechecks, quick main/preload/renderer build and Steam distribution check passed using Node 22.
 - The top-right source menu and main phone song list were inspected in light/dark, with cloud-to-phone switching, paging and selected-row playback relay using synthetic data. Full PC typecheck was stopped; the global theme-colour check still reports unrelated existing stylesheets. Real LAN/firewall, screen-off continuity and native audio/seek remain unverified.
 
-## Current PC integration (2026-10-13)
+## Historical PC integration (2026-10-13)
 
 The current desktop checkout implements the same phone-library protocol and exposes it through More → Switch library. Android Connect → PC Link already connects its explicit sharing switch to the process-owned session, foreground service, authenticated registration, Room-backed pages and original-file Range streams. Sharing now shows the matching PC menu instructions in English, simplified Chinese and traditional Chinese. No Android protocol, media writes, Room migration or playback engine changes are required. Real LAN/native output/background acceptance still requires both devices.
 
@@ -66,7 +68,7 @@ Shared catalog now supports `kind=albums&parentKind=artist&parentId=...`. Room f
 
 ## frp / Tailscale 跨网反向共享（2026-11-03）
 
-需要配合更新后的 echosteam。先用 PC 的外部地址生成的配对链接连接，再开启手机曲库共享。共享服务监听所有本机 IPv4 接口的已配置 TCP 端口（默认 26801），frp 可转发手机本机 127.0.0.1:26801，Tailscale 使用手机组网地址:26801。服务只接受本次共享 Bearer 的元数据读取，或本次会话签发的原文件/封面能力地址；普通投送服务器保留原有 peer 限制。
+先用 GPUI 的外部地址生成配对链接，再连接并开启手机曲库共享。共享服务监听所有本机 IPv4 接口的已配置 TCP 端口（默认 26801），frp 可转发手机本机 127.0.0.1:26801，Tailscale 使用手机组网地址:26801。服务只接受本次共享 Bearer 的元数据读取，或本次会话签发的原文件和封面地址。
 
 在 PC 的 ECHO Link「手机」页为该手机填写实际可达的共享地址。登记地址与来源 IP 不匹配时，新 PC 端先保留待配置会话，确认地址前不请求它；实际播放地址仅映射本次共享会话的已签发路径。PC 的配对入口与手机的反向共享入口需要分别建立可达链路。停止共享仍关闭 listener 和流、撤销当前 token；固定端口占用时报错，不自动切到其他端口。
 

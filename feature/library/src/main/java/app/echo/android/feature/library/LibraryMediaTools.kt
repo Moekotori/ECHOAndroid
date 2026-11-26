@@ -13,6 +13,7 @@ data class LibraryMediaTools(
     val applyFolder: suspend (List<EchoFolderEncodingItem>) -> EchoFolderEncodingResult,
     val containingPlaylists: ((EchoTrack) -> Flow<List<EchoPlaylist>>)? = null,
     val setRating: (suspend (EchoTrack, Int?) -> Int)? = null,
+    val inspectFileTags: (suspend (EchoTrack) -> TrackInfoFileTags?)? = null,
 )
 
 internal val LocalLibraryMediaTools = staticCompositionLocalOf<LibraryMediaTools?> { null }

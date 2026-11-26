@@ -238,11 +238,12 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
         queue: List<EchoTrack>, startIndex: Int,
         intent: PlaybackQueueReplaceIntent = PlaybackQueueReplaceIntent.PlayAll,
         source: String? = queue.firstOrNull()?.album?.takeIf { album -> queue.all { it.album == album } },
+        loadNextLibraryPage: (suspend () -> app.echo.android.playback.EchoLibraryQueuePage)? = null,
     ) {
         val resolved = preferredPlayback.resolve(queue)
         val start = shuffleStart(queue, startIndex, intent)
         val items = playbackController.prepareQueueItems(resolved, source)
-        playbackController.playQueue(resolved, start, intent, source, items = items)
+        playbackController.playQueue(resolved, start, intent, source, items = items, loadNextLibraryPage = loadNextLibraryPage)
     }
     private suspend fun playPreferredAlbumQueue(
         queue: List<EchoTrack>, startIndex: Int,
@@ -250,13 +251,12 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
     ) = playbackController.playAlbumQueue(preferredPlayback.resolve(queue), shuffleStart(queue, startIndex, intent), intent)
 
     init {
-        libraryController.setPlaybackOccupiesStorage {
-            playbackController.playbackControls.value.isPlaying
-        }
+        libraryController.setPlaybackOccupiesStorage { playbackController.storageBusy.value }
         libraryController.startWatchingMediaStore(application.contentResolver)
         viewModelScope.launch {
-            playbackController.playbackControls.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
-                if (!playing) libraryController.onPlaybackStorageIdle()
+            playbackController.storageBusy.collect { busy ->
+                if (busy) libraryController.onPlaybackStorageBusy()
+                else libraryController.onPlaybackStorageIdle()
             }
         }
     }
@@ -559,8 +559,8 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
         rules: app.echo.android.model.library.LibraryFolderScanRules,
     ) = libraryController.saveLibraryFolderScanRules(treeUri, rules)
 
-    fun refreshLibraryFolder(treeUri: Uri) {
-        libraryController.refreshLibraryFolder(treeUri)
+    fun refreshLibraryFolder(treeUri: Uri, forceMetadataRead: Boolean = false) {
+        libraryController.refreshLibraryFolder(treeUri, forceMetadataRead)
     }
 
     fun onLibraryForeground() {
@@ -661,10 +661,7 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
                 })
                 return@launch
             }
-            val queue = libraryController.queueAroundTrack(track.id, source, query)
-            if (queue.isEmpty()) return@launch
-            val startIndex = LibraryPlaybackQueuePolicy.startIndex(queue.map { it.id }, track.id)
-            if (startIndex >= 0) playPreferredQueue(queue, startIndex)
+            playSongQueue(track.id, source, query)
         }
     }
 
@@ -678,10 +675,18 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
             }
             val source = if (LibraryPlaybackQueuePolicy.isLocalTrackSource(track.source))
                 EchoLibrarySelectedSource.Local else EchoLibrarySelectedSource.Cloud
-            val queue = libraryController.queueAroundTrack(trackId, source, LibrarySongQuery())
-            val startIndex = LibraryPlaybackQueuePolicy.startIndex(queue.map { it.id }, trackId)
-            if (queue.isNotEmpty() && startIndex >= 0) playPreferredQueue(queue, startIndex)
+            playSongQueue(trackId, source, LibrarySongQuery())
         }
+    }
+
+    private suspend fun playSongQueue(trackId: String, source: String, query: LibrarySongQuery) {
+        val page = libraryController.queueAroundTrack(trackId, source, query)
+        val startIndex = page.tracks.indexOfFirst { it.id == trackId }
+        if (startIndex < 0) return
+        val next = page.next?.let { cursor ->
+            LibrarySongQueueLoader(getApplication<EchoApplication>(), settingsStore, repository, source, query).nextPage(cursor)
+        }
+        playPreferredQueue(page.tracks, startIndex, loadNextLibraryPage = next)
     }
 
     suspend fun searchLocalLibrary(query: String): LocalLibrarySearchResults =
@@ -1274,6 +1279,15 @@ class EchoAndroidViewModel(application: Application) : AndroidViewModel(applicat
     fun playPause() {
         preferredPlayback.invalidate()
         playbackController.playPause()
+    }
+
+    fun retryPlayback() {
+        preferredPlayback.invalidate()
+        playbackController.retryPlayback()
+    }
+
+    fun retryPlaybackAfterAuthorization(entryId: String) {
+        playbackController.retryPlayback(entryId)
     }
 
     fun playLastSavedSession() {

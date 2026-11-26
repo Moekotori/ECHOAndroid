@@ -2,8 +2,9 @@
 <resources>
     <string name="audio_output_title">Audio output</string>
     <string name="audio_focus_title">Audio focus</string>
-    <string name="audio_focus_detail">Pause when another app takes audio focus. Turn off to mix audio.</string>
-    <string name="audio_focus_disabled_detail">Enable audio focus to apply this preference.</string>
+    <string name="mix_with_other_apps_title">Play alongside other apps</string>
+    <string name="mix_with_other_apps_detail">Mix ECHO with audio from other apps through Android audio output.</string>
+    <string name="audio_focus_disabled_detail">Turn off simultaneous playback to use this setting.</string>
     <string name="audio_replay_gain_detail">Match loudness using ReplayGain tags; apply preamp if tags are missing.</string>
     <string name="audio_output_reset">Reset audio settings</string>
     <string name="audio_output_reset_detail">Reset focus, ReplayGain and fades.</string>

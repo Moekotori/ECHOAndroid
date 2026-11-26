@@ -24,7 +24,7 @@ flowchart TD
 
 模块由 [settings.gradle.kts](../settings.gradle.kts) 注册。新增 `project()` 依赖时同步维护[依赖白名单](../gradle/allowed-module-graph.txt)，遵循 [AGENTS.md](../AGENTS.md) 的边界。运行 `./gradlew checkModules --no-configuration-cache`（Windows 用 `.\gradlew.bat`）会校验并生成 `build/reports/module-map.md`，其中列出当前源码声明的直接依赖。
 
-Echo Link 的 PC 服务端和桌面端 UI 位于独立的 [ECHOSteam 仓库](https://github.com/moekotori/echosteam)。
+Echo Link 的 PC 服务端和桌面端 UI 位于 [ECHOgpui 仓库](https://github.com/Moekotori/ECHOgpui)。
 
 ## 从提交到 APK
 

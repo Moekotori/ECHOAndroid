@@ -127,6 +127,8 @@ internal class PlaybackController(
 
     private val _playbackControls = MutableStateFlow(PlaybackControlsState())
     val playbackControls: StateFlow<PlaybackControlsState> = _playbackControls.asStateFlow()
+    private val _storageBusy = MutableStateFlow(false)
+    val storageBusy: StateFlow<Boolean> = _storageBusy.asStateFlow()
 
     private val persistenceQueueCache = PlaybackPersistenceQueueCache()
     private val _playbackQueue = MutableStateFlow(PlaybackQueueState())
@@ -431,13 +433,14 @@ internal class PlaybackController(
         source: String? = queue.firstOrNull()?.album?.takeIf { album -> queue.all { it.album == album } },
         startPositionMs: Long = 0L,
         items: List<MediaItem> = queue.map { it.toMediaItem().asQueueEntry(source = source) },
+        loadNextLibraryPage: (suspend () -> app.echo.android.playback.EchoLibraryQueuePage)? = null,
     ) {
         if (queue.isEmpty()) return
         val safeStartIndex = startIndex.coerceIn(0, queue.lastIndex)
         resetStickyPlaybackError()
         usbAudioMonitor.prepareForTrack(queue[safeStartIndex].sampleRateHz)
         withController(replacesQueue = true) {
-            startQueue(queue, items, safeStartIndex, startPositionMs, intent)
+            startQueue(queue, items, safeStartIndex, startPositionMs, intent, loadNextLibraryPage)
         }
     }
 
@@ -447,12 +450,14 @@ internal class PlaybackController(
         startIndex: Int,
         startPositionMs: Long,
         intent: PlaybackQueueReplaceIntent,
+        loadNextLibraryPage: (suspend () -> app.echo.android.playback.EchoLibraryQueuePage)? = null,
     ) {
         replaceQueueLookups(queue)
         enginePolicy.replaceQueueLookups(queue)
         shuffleModeEnabled = PlaybackSessionPolicy.shuffleEnabledForQueueReplace(intent)
         repeatMode = PlaybackSessionPolicy.repeatModeForQueueReplace(intent).toPlayerRepeatMode()
         setMediaItems(items, startIndex, startPositionMs.coerceAtLeast(0L))
+        loadNextLibraryPage?.let { enginePolicy.continueLibraryQueue(items, it) }
         prepare()
         play()
     }
@@ -508,6 +513,14 @@ internal class PlaybackController(
                 recoverAndPlay()
             } else {
                 pause()
+            }
+        }
+    }
+
+    fun retryPlayback(expectedEntryId: String? = null) {
+        withController(playWhenReady = true) {
+            if (mediaItemCount > 0 && (expectedEntryId == null || currentMediaItem?.queueContext()?.entryId == expectedEntryId)) {
+                recoverAndPlay()
             }
         }
     }
@@ -878,6 +891,7 @@ internal class PlaybackController(
         EchoErrorLog.record(EchoErrorSource.Playback, "Media controller connection failed.")
         updateState(_playbackDiagnostics, PlaybackDiagnosticsState(diagnostics, diagnostics.lastError))
         updateState(_playbackControls, PlaybackControlsState(state = EchoPlaybackState.Error))
+        _storageBusy.value = false
         updateState(
             _playbackStatus,
             EchoPlaybackStatus(state = EchoPlaybackState.Error, diagnostics = diagnostics).withPlaybackOptions(),
@@ -1025,20 +1039,21 @@ internal class PlaybackController(
             stickyErrorMediaId = metadata.mediaId ?: stickyErrorMediaId
         } else if (
             controls.isPlaying &&
-            metadata.mediaId != null &&
-            metadata.mediaId != stickyErrorMediaId
+            activePlaybackError == null
         ) {
             resetStickyPlaybackError()
         }
         val displayedError = activePlaybackError ?: stickyPlaybackError
-        val sourceSampleRateHz = metadata.mediaId?.let(sampleRatesByMediaId::get)
+        val sourceSampleRateHz = metadata.mediaId?.let(sampleRatesByMediaId::get) ?: metadata.track?.sampleRateHz
         val diagnostics = player.toPlaybackDiagnosticsState(
             usbAudioStatus = usbAudioMonitor.status.value,
             sourceSampleRateHz = sourceSampleRateHz,
             outputRoute = outputRouteMonitor.route.value,
             audioPipeline = audioPipelineState.diagnostics.value,
         ).withPlaybackError(displayedError).let { state ->
-            if (displayedError != null && stickyErrorAutoSkipped && activePlaybackError == null) {
+            if (displayedError != null && stickyErrorAutoSkipped && activePlaybackError == null &&
+                metadata.mediaId != stickyErrorMediaId
+            ) {
                 state.copy(
                     diagnostics = state.diagnostics.copy(lastCommand = PlaybackErrorSkipCommand),
                 )
@@ -1077,6 +1092,8 @@ internal class PlaybackController(
 
         updateState(_playbackMetadata, metadata)
         updateState(_playbackControls, controls)
+        _storageBusy.value = activePlaybackError == null && player.playWhenReady &&
+            (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
         updateState(_playbackDiagnostics, diagnostics)
         updateState(_playbackPosition, position)
         updateState(_playbackStatus, status.withPlaybackOptions())

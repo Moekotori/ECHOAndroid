@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">오디오 정보</string>
     <string name="track_info_section_file">파일 정보</string>
     <string name="track_info_missing_fields">정보가 없는 항목(%1$d개)</string>
+    <string name="track_info_album_replay_gain">앨범 ReplayGain</string>
+    <string name="track_info_embedded_rating">내장 별점</string>
+    <string name="track_info_tag_tail_unavailable">파일 끝에 있는 태그를 읽을 수 없습니다</string>
 </resources>

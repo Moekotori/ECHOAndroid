@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_focus_title">오디오 포커스</string>
+    <string name="mix_with_other_apps_title">다른 앱과 동시에 재생</string>
+    <string name="mix_with_other_apps_detail">Android 오디오 출력에서 ECHO와 다른 앱의 소리를 동시에 들을 수 있습니다.</string>
+    <string name="audio_focus_disabled_detail">동시 재생을 끄면 이 설정을 변경할 수 있습니다.</string>
+</resources>

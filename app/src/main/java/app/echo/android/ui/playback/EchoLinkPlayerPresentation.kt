@@ -50,6 +50,7 @@ internal fun EchoRemotePlaybackSnapshot.toPlayerStatus(): EchoPlaybackStatus = E
     isPlaying = state == EchoRemotePlaybackState.Playing,
     repeatMode = if (playbackOrder == EchoRemotePlaybackOrder.RepeatOne) EchoRepeatMode.One else EchoRepeatMode.Off,
     shuffleEnabled = playbackOrder == EchoRemotePlaybackOrder.Shuffle,
+    playbackSpeed = playbackRate,
 )
 
 /** Only the mini player, scrubber and lyrics subscribe to the interpolated position. */
@@ -62,19 +63,19 @@ internal fun rememberEchoLinkPlayerPosition(
     val playback = status.playback
     val duration = playback.durationMs.coerceAtLeast(0L)
     val start = playback.positionMs.coerceIn(0L, duration)
-    val trackKey = playback.queue.currentTrackId ?: playback.track?.id ?: playback.track?.title
+    val trackKey = playback.playbackId ?: playback.queue.currentTrackId ?: playback.track?.id ?: playback.track?.title
     val position = remember(status.connectionId, trackKey) {
         MutableStateFlow(PlaybackPositionState(start, duration))
     }
     val interpolate = active && duration > 0L && !status.controlPending &&
         status.connectionState == EchoRemoteConnectionState.Connected &&
         playback.state == EchoRemotePlaybackState.Playing
-    LaunchedEffect(position, start, duration, playback.updatedAtEpochMs, interpolate, lightweight) {
+    LaunchedEffect(position, start, duration, playback.updatedAtEpochMs, playback.playbackRate, interpolate, lightweight) {
         val anchor = SystemClock.elapsedRealtime()
         position.value = PlaybackPositionState(start, duration)
         while (interpolate && position.value.positionMs < duration) {
             delay(if (lightweight) 1_000L else 100L)
-            val elapsed = SystemClock.elapsedRealtime() - anchor
+            val elapsed = ((SystemClock.elapsedRealtime() - anchor) * playback.playbackRate).toLong()
             position.value = PlaybackPositionState(start + elapsed.coerceIn(0L, duration - start), duration)
         }
     }

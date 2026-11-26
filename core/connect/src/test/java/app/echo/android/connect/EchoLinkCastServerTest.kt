@@ -10,6 +10,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EchoLinkCastServerTest {
+    @Test
+    fun registeredPhoneCastAllowsOnlyThePreparedQueueWhenSharingIsOff() {
+        val sessionToken = EchoLinkCastPolicy.newToken()
+        val sharedId = "bG9jYWw"
+        val shared = EchoLinkCastPublication(EchoLinkCastPolicy.newToken(), "local", "song",
+            title = "Song", artist = "Artist")
+        val sharing = java.util.concurrent.atomic.AtomicBoolean(false)
+        val server = EchoLinkCastServer(
+            openBody = EchoLinkCastBodyFactory { _, start ->
+                EchoLinkCastBody(byteArrayOf(1, 2, 3).drop(start.toInt()).toByteArray().inputStream(), 3, "audio/mpeg")
+            },
+            bindHost = "127.0.0.1",
+            authenticatePeer = { path, headers ->
+                EchoPhoneLibraryRoutes(sessionToken, "", { _, _, _ -> error("unused") }, { null })
+                    .authenticatesPeer(path, headers)
+            },
+            resolvePublication = { path -> if (path.endsWith("/$sharedId")) shared to false else null },
+            allowSharedPublication = sharing::get,
+        )
+        val client = OkHttpClient()
+        try {
+            val port = server.start()
+            val candidate = server.prepare(listOf(shared, shared.copy(token = EchoLinkCastPolicy.newToken())),
+                "127.0.0.1", port, registeredPhoneToken = sessionToken)
+            assertEquals(2, candidate.items.map { it.id }.distinct().size)
+            val item = candidate.items.first()
+            assertTrue(item.streamUrl.endsWith("/echo-link/phone-stream/$sessionToken/${item.id}"))
+            val request = Request.Builder().url(item.streamUrl).header("Authorization", "Bearer $sessionToken")
+                .header("Range", "bytes=1-2").get().build()
+            client.newCall(request).execute().use {
+                assertEquals(206, it.code)
+                assertEquals(listOf<Byte>(2, 3), checkNotNull(it.body).bytes().toList())
+            }
+            val catalogue = Request.Builder().url("http://127.0.0.1:$port/echo-link/phone-stream/$sessionToken/$sharedId").build()
+            client.newCall(catalogue).execute().use { assertEquals(404, it.code) }
+            sharing.set(true)
+            client.newCall(catalogue).execute().use { assertEquals(200, it.code) }
+            server.rollback(candidate)
+            client.newCall(request).execute().use { assertEquals(404, it.code) }
+        } finally { server.stop() }
+    }
+
     @Test fun reusesTheSelectedFixedPortAndRejectsAnOccupiedPortWithoutFallback() {
         val occupied = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
         val selected = occupied.localPort

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_error_check_access">Zugriff prüfen</string>
+    <string name="playback_error_open_source">Quelle öffnen</string>
+</resources>

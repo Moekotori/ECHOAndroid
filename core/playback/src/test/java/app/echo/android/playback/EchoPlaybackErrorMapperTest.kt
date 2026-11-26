@@ -3,12 +3,22 @@ package app.echo.android.playback
 import androidx.media3.common.PlaybackException
 import app.echo.android.model.playback.EchoAudioErrorKind
 import app.echo.android.model.playback.EchoPlaybackError
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EchoPlaybackErrorMapperTest {
+    @Test
+    fun wrappedStoragePermissionFailureRemainsRecoverable() {
+        val error = classifyPlaybackError(
+            errorCode = PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            cause = IOException(SecurityException("Storage permission revoked")),
+        )
+        assertEquals(EchoAudioErrorKind.PermissionDenied, error.kind)
+        assertTrue(error.recoverable)
+    }
     @Test
     fun classifiesHttp403AsAuthenticationFailure() {
         val error = classifyPlaybackError(

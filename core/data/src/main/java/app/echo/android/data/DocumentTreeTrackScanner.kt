@@ -37,6 +37,7 @@ class DocumentTreeTrackScanner(
         cueCache: CueScanCache? = null,
         listings: DocumentTreeListingCache? = null,
         reuseDirectoryListings: Boolean = true,
+        forceMetadataRead: Boolean = false,
         persistArtwork: (ByteArray?) -> String? = { null },
         onFolderArtwork: suspend (List<String>, String) -> Unit = { _, _ -> },
         onBatch: suspend (List<LibraryTrackEntity>) -> Unit,
@@ -187,7 +188,7 @@ class DocumentTreeTrackScanner(
                 if (duplicate != null) {
                     val safBaseId = "saf:${Uri.encode(row.documentId)}"
                     val facts = cueSourceFacts(duplicate.id, duplicate.contentUri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
-                    val cached = cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
+                    val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
                     if (cached != null) {
                         LibraryScanPolicy.safDuplicateAliases(safBaseId, cached, cueChildrenByBase[safBaseId].orEmpty())
                             .forEach { (oldId, targetId) -> onDuplicate(oldId, targetId) }
@@ -246,7 +247,7 @@ class DocumentTreeTrackScanner(
                 }
                 val trackId = "saf:${Uri.encode(row.documentId)}"
                 val facts = cueSourceFacts(trackId, row.documentUri.toString(), row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
-                val cached = cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
+                val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
                 if (cached != null) {
                     unchangedIds += cached
                     scannedCount++
@@ -254,7 +255,7 @@ class DocumentTreeTrackScanner(
                 }
                 val existingCueIds = cueChildrenByBase[trackId].orEmpty()
                 val existingTrack = existingTracks[trackId] ?: existingCueIds.firstOrNull()?.let(existingTracks::get)
-                val fileUnchanged = LibraryScanPolicy.shouldReuseUnchangedDocumentTrack(
+                val fileUnchanged = !forceMetadataRead && LibraryScanPolicy.shouldReuseUnchangedDocumentTrack(
                     existing = existingTrack?.copy(
                         contentUri = CueSheetPolicy.playbackUri(existingTrack.contentUri),
                     ),
@@ -285,7 +286,9 @@ class DocumentTreeTrackScanner(
                 }
                 if (existingTrack == null && (
                         (row.sizeBytes > 0L && row.sizeBytes < options.minSizeBytes) ||
-                            rejectedFiles?.shouldSkip(row.documentUri.toString(), row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), options) == true
+                            !forceMetadataRead && rejectedFiles?.shouldSkip(
+                                row.documentUri.toString(), row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), options,
+                            ) == true
                     )) {
                     scannedCount++
                     onSkipped()
@@ -302,7 +305,7 @@ class DocumentTreeTrackScanner(
                         lastModifiedMs = row.lastModifiedMs,
                         relativePath = row.relativePath,
                         // An unchanged file whose cue sheet appeared or disappeared still needs a real duration.
-                        existingTrack = if (fileUnchanged) null else existingTrack,
+                        existingTrack = if (fileUnchanged || forceMetadataRead) null else existingTrack,
                         readSampleRate = readSampleRate,
                         persistArtwork = persistArtwork,
                     )
@@ -443,7 +446,7 @@ class DocumentTreeTrackScanner(
     private suspend fun queryDirectoryChildren(treeUri: Uri, documentId: String): List<DocumentTreeCachedChild>? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
         val cursor = try {
-            contentResolver.query(childrenUri, Projection, null, null, null)
+            contentResolver.queryForLibraryScan(childrenUri, Projection, null, null, null)
         } catch (error: CancellationException) {
             throw error
         } catch (error: RuntimeException) {
@@ -534,7 +537,7 @@ class DocumentTreeTrackScanner(
             genre = metadata.genre,
             composer = metadata.composer,
             musicRelationsJson = metadata.musicRelations.encoded(),
-            mimeType = mimeType,
+            mimeType = metadata.verifiedMimeType ?: mimeType,
             sizeBytes = sizeBytes,
             sampleRateHz = metadata.sampleRateHz,
             dateModifiedSeconds = lastModifiedMs.toEpochSeconds(),
@@ -556,9 +559,12 @@ class DocumentTreeTrackScanner(
         val container = if (LocalAudioContainerMetadata.supports(mimeType, displayName)) {
             reads.optional({ contentResolver.openInputStream(uri) }, LocalAudioContainerMetadata::read)
         } else null
-        val fileTags = mergeAudioTags(container?.tags, if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, displayName)) {
-            reads.optional({ contentResolver.openInputStream(uri) }, ::readLocalAudioTags)
-        } else null)
+        val inspection = if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, displayName)) {
+            reads.optional({ contentResolver.openLocalTagInput(uri) }, ::inspectLocalAudioTags)
+        } else null
+        val fileTags = mergeAudioTags(container?.tags, inspection?.tags)
+        val ape = inspection?.ape
+        val verifiedMimeType = container?.mimeType ?: ape?.let { EchoApeMetadata.MimeType }
         if (EchoDsdMetadata.isDsd(mimeType, displayName)) {
             val dsd = reads.optional({ contentResolver.openInputStream(uri) }, EchoDsdMetadata::read)
             if (dsd != null) {
@@ -582,16 +588,20 @@ class DocumentTreeTrackScanner(
                 )
             }
         }
-        fun fallbackMetadata() = fileTags.toDocumentMetadata(readSucceeded = !reads.failed && container?.durationMs?.let { it > 0 } == true).copy(
-            durationMs = container?.durationMs ?: 0L,
+        fun fallbackMetadata() = fileTags.toDocumentMetadata(
+            readSucceeded = !reads.failed && inspection?.tailReadFailed != true &&
+                ((container?.durationMs ?: ape?.durationMs ?: 0L) > 0),
+        ).copy(
+            verifiedMimeType = verifiedMimeType,
+            durationMs = container?.durationMs ?: ape?.durationMs ?: 0L,
             sampleRateHz = if (readSampleRate) {
-                container?.sampleRateHz ?: readLocalAudioSampleRate(contentResolver, uri)
+                container?.sampleRateHz ?: ape?.sampleRateHz ?: readLocalAudioSampleRate(contentResolver, uri)
             } else null,
             artworkUri = persistArtwork(fileTags?.artworkBytes),
         )
-        if (container != null && container.durationMs > 0 &&
+        if (ape != null || (container != null && container.durationMs > 0 &&
             (EchoApeMetadata.isApe(mimeType, displayName) || LocalAudioContainerMetadata.isFlac(mimeType, displayName) ||
-                displayName.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("wv", "tta", "tak"))) {
+                displayName.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("wv", "tta", "tak")))) {
             return fallbackMetadata()
         }
         val retriever = MediaMetadataRetriever()
@@ -698,6 +708,7 @@ class DocumentTreeTrackScanner(
 
     private data class DocumentAudioMetadata(
         val readSucceeded: Boolean = true,
+        val verifiedMimeType: String? = null,
         val rating: Int? = null,
         val title: String? = null,
         val artist: String? = null,

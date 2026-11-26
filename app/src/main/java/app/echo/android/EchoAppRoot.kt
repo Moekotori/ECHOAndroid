@@ -454,6 +454,7 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
     var sendingCastAddress by remember { mutableStateOf<String?>(null) }
     var openCastTabNonce by remember { mutableIntStateOf(0) }
     var openPcTabNonce by remember { mutableIntStateOf(0) }
+    var openRemoteSources by rememberSaveable { mutableStateOf(false) }
     var openPcQueueNonce by remember { mutableIntStateOf(0) }
     var settingsSoundRequestId by rememberSaveable { mutableIntStateOf(0) }
     var audioSettingsRequested by rememberSaveable { mutableStateOf(false) }
@@ -485,7 +486,7 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
     }
     val pcPlayback = remoteStatus.playback
     val shellPlaybackStatus = if (remoteMode) {
-        remember(pcPlayback.track, pcPlayback.state, pcPlayback.durationMs, pcPlayback.playbackOrder) {
+        remember(pcPlayback.track, pcPlayback.state, pcPlayback.durationMs, pcPlayback.playbackOrder, pcPlayback.playbackRate) {
             pcPlayback.toPlayerStatus()
         }
     } else localShellPlaybackStatus
@@ -531,8 +532,9 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
         }
     }
     val pcSupportsSourceRanges = remoteStatus.playback.supportsSourceRanges
+    val usesGpuiCompanion = remoteStatus.endpoint?.usesGpuiCompanion == true
     val phoneCastPlan by produceState<EchoLinkCastPlan>(
-        EchoLinkCastPlan.Blocked(EchoLinkCastBlockReason.EmptyQueue), playbackQueue, pcSupportsSourceRanges,
+        EchoLinkCastPlan.Blocked(EchoLinkCastBlockReason.EmptyQueue), playbackQueue, pcSupportsSourceRanges, usesGpuiCompanion,
     ) {
         value = withContext(Dispatchers.Default) {
             EchoLinkCastPolicy.plan(
@@ -540,7 +542,8 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                 startIndex = playbackQueue.currentIndex,
                 maxTracks = Int.MAX_VALUE,
                 sourceRanges = pcSupportsSourceRanges,
-                pcLibraryTrackLimit = 1,
+                pcLibraryTrackLimit = if (usesGpuiCompanion) EchoLinkCastPolicy.GpuiPcLibraryQueueSize else 1,
+                phoneServedTrackLimit = if (usesGpuiCompanion) EchoLinkCastPolicy.MaxQueueSize else Int.MAX_VALUE,
             )
         }
     }
@@ -759,6 +762,8 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                     viewModel.currentPlaybackPositionMs())
             },
             buildPlan = { snapshot ->
+                val pc = echoLinkSession.client.status.value
+                val gpui = pc.endpoint?.usesGpuiCompanion == true
                 EchoLinkCastPolicy.plan(
                     tracks = snapshot.queue.items.mapIndexed { index, item ->
                         kotlin.coroutines.coroutineContext.ensureActive()
@@ -766,8 +771,9 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                     },
                     startIndex = snapshot.queue.currentIndex,
                     maxTracks = Int.MAX_VALUE,
-                    sourceRanges = echoLinkSession.client.status.value.playback.supportsSourceRanges,
-                    pcLibraryTrackLimit = 1,
+                    sourceRanges = pc.playback.supportsSourceRanges,
+                    pcLibraryTrackLimit = if (gpui) EchoLinkCastPolicy.GpuiPcLibraryQueueSize else 1,
+                    phoneServedTrackLimit = if (gpui) EchoLinkCastPolicy.MaxQueueSize else Int.MAX_VALUE,
                 )
             },
             pausePhone = { viewModel.pause() },
@@ -1077,6 +1083,23 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
         }
     }
     fun selectDockTab(tab: EchoTab) = navigateToPage(tab.pagerPage)
+    val openPlaybackSource = app.echo.android.ui.playback.rememberPlaybackSourceRecovery(
+        onOpenLocalLibrary = {
+            nowPlayingExpanded = false
+            addMusicVisible = true
+        },
+        onOpenRemoteSources = {
+            nowPlayingExpanded = false
+            openRemoteSources = true
+            navigateToPage(EchoPagerPage.Connect)
+        },
+        onOpenEchoLink = {
+            nowPlayingExpanded = false
+            openPcTabNonce++
+            navigateToPage(EchoPagerPage.Connect)
+        },
+        onAuthorized = viewModel::retryPlaybackAfterAuthorization,
+    )
     fun tapNavigationTab(index: Int) = navigateToPage(EchoTab.entries[index].pagerPage, fromTabTap = true)
     fun selectEchoLinkMode(remote: Boolean) {
         if (remoteMode == remote) return
@@ -1909,6 +1932,8 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                             val lanRendererState by viewModel.lanRendererDiscoveryState.collectAsStateWithLifecycle()
                             ConnectScreen(
                                 bottomInset = bottomDockInset,
+                                openSourcesRequested = openRemoteSources,
+                                onSourcesOpened = { openRemoteSources = false },
                                 onOpenWifiTransfer = app.echo.android.ui.connect.rememberWifiTransferAction(viewModel, localNetwork),
                                 onOpenLinkSongTransfer = app.echo.android.ui.connect.rememberEchoLinkSongTransferAction(viewModel, remoteClient),
                                 phoneLibraryShareStatus = phoneLibraryShareStatus,
@@ -2156,7 +2181,10 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                 val linkLyrics = if (remoteMode) {
                     rememberEchoLinkPlayerLyrics(remoteClient, remoteStatus, nowPlayingExpanded)
                 } else null
-                val linkOrder = pcPlayback.playbackOrder.takeIf { remoteMode && remoteConnected }
+                val linkOrder = pcPlayback.playbackOrder.takeIf {
+                    remoteMode && remoteConnected && (remoteStatus.endpoint?.usesGpuiCompanion != true ||
+                        remoteStatus.endpoint?.supportsV2Events == true || remoteStatus.endpoint?.supportsCompanionPlaybackControls == true)
+                }
                 EchoNowPlayingHost(
                     viewModel = viewModel,
                     playbackStatus = shellPlaybackStatus,
@@ -2176,6 +2204,7 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                     onPrevious = ::routedSkipPrevious,
                     onSeek = ::routedSeek,
                     linkLyrics = linkLyrics,
+                    onOpenPlaybackSource = { kind -> openPlaybackSource(kind, shellPlaybackStatus.track) },
                     playbackNotice = if (remoteMode) {
                         app.echo.android.feature.connect.echoLinkPlayerNotice(remoteStatus)
                     } else null,
@@ -2186,6 +2215,7 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                                 onStop = { sendLinkPlayback(EchoRemoteCommand.Stop, allowReconnecting = true) },
                                 onVolume = { sendLinkPlayback(EchoRemoteCommand.SetVolume(it), allowReconnecting = true) },
                                 onPlaybackOrderChange = { sendLinkPlayback(EchoRemoteCommand.SetPlaybackOrder(it)) },
+                                onPlaybackRateChange = { sendLinkPlayback(EchoRemoteCommand.SetPlaybackRate(it)) },
                                 onOpenLibrary = {
                                     nowPlayingExpanded = false
                                     openPcLibrary()
@@ -2273,6 +2303,7 @@ fun EchoAppRoot(viewModel: EchoAndroidViewModel, openAddMusicInitially: Boolean 
                     onLoadMore = remoteClient::loadMoreQueue,
                     onLoadPrevious = remoteClient::loadPreviousQueue,
                     onMove = remoteClient::moveQueueItem,
+                    onRemove = remoteClient::removeQueueItem,
                     onVisibleAnchor = remoteClient::setQueueVisibleAnchor,
                     onPlayTrack = { track ->
                         remoteClient.send(track.queueId?.let(EchoRemoteCommand::PlayQueueItem)

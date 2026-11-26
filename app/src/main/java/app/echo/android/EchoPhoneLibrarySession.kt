@@ -12,6 +12,7 @@ import app.echo.android.model.connect.EchoRemoteConnectionState
 import app.echo.android.model.connect.EchoRemoteEndpoint
 import app.echo.android.model.error.EchoErrorLog
 import app.echo.android.model.error.EchoErrorSource
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +32,9 @@ class EchoPhoneLibrarySession(
     private var server: EchoLinkCastServer? = null
     private var target: EchoRemoteEndpoint? = null
     private var registration: EchoPhoneLibraryRegistration? = null
+    private var ready: CompletableDeferred<EchoPhoneLibraryRegistration>? = null
+    private val sharingRequested = AtomicBoolean()
+    private var preparingCast = false
     private var generation = 0
     private val routeDbDispatcher = Dispatchers.IO.limitedParallelism(2)
     private val publicationCache = object : LinkedHashMap<String, EchoLinkCastPublication>(64, 0.75f, true) {
@@ -41,17 +45,62 @@ class EchoPhoneLibrarySession(
     fun start() {
         val connection = client.status.value
         connectionChanged(connection.endpoint, connection.connectionState)
-        if (job?.isActive == true) return
         val endpoint = connection.endpoint
         if (endpoint == null || connection.connectionState != EchoRemoteConnectionState.Connected) {
             state.value = "connection_required"
             return
         }
         if (endpoint.libraryOnly) { state.value = "unsupported"; return }
+        if (!sharingRequested.compareAndSet(false, true) && job?.isActive == true) return
+        if (job?.isActive == true) {
+            val published = registration
+            if (published != null) EchoPhoneLibraryService.start(application, published.sessionId)
+            state.value = if (ready?.isCompleted == true) "sharing" else "starting"
+            return
+        }
+        begin(endpoint)
+    }
+
+    internal suspend fun prepareCast(
+        endpoint: EchoRemoteEndpoint,
+        publications: List<EchoLinkCastPublication>,
+    ): EchoLinkCastPreparedQueue? {
+        check(!preparingCast)
+        preparingCast = true
+        try {
+            if (job?.isActive != true) begin(endpoint)
+            val published = checkNotNull(ready).await()
+            if (!EchoLinkRequestPolicy.isSameEndpoint(target, endpoint)) return null
+            val active = server ?: return null
+            val host = checkNotNull(java.net.URI(published.baseUrl).host)
+            return active.prepare(publications, host, active.localPort, published.token)
+        } finally {
+            preparingCast = false
+            stopIfUnused()
+        }
+    }
+
+    internal fun commitCast(prepared: EchoLinkCastPreparedQueue): Boolean = server?.commit(prepared) == true
+
+    internal fun rollbackCast(prepared: EchoLinkCastPreparedQueue) {
+        server?.rollback(prepared)
+        stopIfUnused()
+    }
+
+    internal fun clearCast() {
+        server?.clear()
+        stopIfUnused()
+    }
+
+    internal fun isCastIdle(nowMs: Long): Boolean = server?.isCastIdle(nowMs) == true
+
+    private fun begin(endpoint: EchoRemoteEndpoint) {
         val current = ++generation
-        state.value = "starting"
+        if (sharingRequested.get()) state.value = "starting"
         target = endpoint
-        publicationCache.clear()
+        val registered = CompletableDeferred<EchoPhoneLibraryRegistration>()
+        ready = registered
+        synchronized(publicationCache) { publicationCache.clear() }
         job = scope.launch {
             var ownedServer: EchoLinkCastServer? = null
             var stage = "route"
@@ -61,9 +110,9 @@ class EchoPhoneLibrarySession(
                 stage = "server"
                 val sharedPort = app.echo.android.model.connect.EchoLinkSharingPort.requireValid(getPort())
                 val token = EchoLinkCastPolicy.newToken()
-                val catalog = EchoSharedLocalLibrary(EchoLibraryDatabase.create(application))
-                val categories = EchoSharedLocalCatalog(EchoLibraryDatabase.create(application))
-                val lyrics = SharedPhoneLyricsResolver(application, catalog)
+                val catalog by lazy { EchoSharedLocalLibrary(EchoLibraryDatabase.create(application)) }
+                val categories by lazy { EchoSharedLocalCatalog(EchoLibraryDatabase.create(application)) }
+                val lyrics by lazy { SharedPhoneLyricsResolver(application, catalog) }
                 val readyRoutes = java.util.concurrent.atomic.AtomicReference<EchoPhoneLibraryRoutes?>(null)
                 val artwork = EchoPhoneArtworkOpener(application)
                 val created = EchoLinkCastServer(
@@ -72,8 +121,9 @@ class EchoPhoneLibrarySession(
                     bindHost = "0.0.0.0",
                     bindPort = sharedPort,
                     authenticatePeer = { path, headers -> readyRoutes.get()?.authenticatesPeer(path, headers) == true },
-                    metadata = { path, headers -> readyRoutes.get()?.metadata(path, headers) },
+                    metadata = { path, headers -> if (sharingRequested.get()) readyRoutes.get()?.metadata(path, headers) else null },
                     resolvePublication = { path -> readyRoutes.get()?.publication(path) },
+                    allowSharedPublication = sharingRequested::get,
                     openArtwork = artwork::open,
                     maxConnections = EchoLinkCastPolicy.PhoneLibraryMaxConnections,
                 )
@@ -101,17 +151,20 @@ class EchoPhoneLibrarySession(
                 val published = EchoPhoneLibraryRegistration(EchoLinkCastPolicy.newToken(), baseUrl, token, Build.MODEL.take(80))
                 registration = published
                 stage = "service"
-                EchoPhoneLibraryService.start(application, published.sessionId)
+                if (sharingRequested.get()) EchoPhoneLibraryService.start(application, published.sessionId)
                 client.setBackgroundConnectionRequired(true)
                 stage = "registration"
                 maintainEchoPhoneLibraryLease(register = { client.registerPhoneLibrary(endpoint, published) }, onRenewed = {
                     ensureActive()
                     if (current != generation) throw CancellationException("Sharing session replaced")
-                    state.value = "sharing"
+                    registered.complete(published)
+                    if (sharingRequested.get()) state.value = "sharing"
                 })
             } catch (cancelled: CancellationException) {
+                registered.cancel(cancelled)
                 throw cancelled
             } catch (error: Exception) {
+                registered.completeExceptionally(error)
                 if (current == generation) {
                     val failure = when {
                         stage == "route" && error.message == "no_lan" -> "no_lan"
@@ -119,7 +172,7 @@ class EchoPhoneLibrarySession(
                         stage == "service" -> "service_error"
                         else -> client.phoneLibraryFailureStatus(error)
                     }
-                    state.value = failure
+                    if (sharingRequested.get()) state.value = failure
                     // Do not persist exception messages/URLs, which may include session credentials.
                     EchoErrorLog.record(EchoErrorSource.Connect, "Phone library sharing failed",
                         detail = "stage=$stage; reason=$failure; type=${error.javaClass.simpleName}")
@@ -128,7 +181,7 @@ class EchoPhoneLibrarySession(
                 ownedServer?.stop()
                 if (current == generation) {
                     client.setBackgroundConnectionRequired(false)
-                    publicationCache.clear()
+                    synchronized(publicationCache) { publicationCache.clear() }
                     server = null
                     listeningPortState.value = null
                     EchoPhoneLibraryService.stop(application)
@@ -142,24 +195,39 @@ class EchoPhoneLibrarySession(
         if (!shouldKeepEchoPhoneLibrarySharing(endpoint, currentTarget, connectionState)) {
             val wasActive = state.value == "starting" || state.value == "sharing"
             val previousStatus = state.value
-            stop()
+            stopSession()
             state.value = if (wasActive) "connection_lost" else previousStatus
         }
     }
 
     fun serviceDestroyed(sessionId: String?) {
-        if (sessionId != null && sessionId == registration?.sessionId && state.value in listOf("starting", "sharing")) stop()
+        if (sharingRequested.get() && sessionId != null && sessionId == registration?.sessionId &&
+            state.value in listOf("starting", "sharing")) stop()
     }
 
     fun stop() {
+        sharingRequested.set(false)
+        state.value = "off"
+        EchoPhoneLibraryService.stop(application)
+        stopIfUnused()
+    }
+
+    private fun stopIfUnused() {
+        if (target != null && !sharingRequested.get() && !preparingCast && server?.hasPublications != true) stopSession()
+    }
+
+    private fun stopSession() {
         generation++
+        sharingRequested.set(false)
         client.setBackgroundConnectionRequired(false)
+        ready?.cancel()
+        ready = null
         job?.cancel()
         job = null
         server?.stop()
         server = null
         listeningPortState.value = null
-        publicationCache.clear()
+        synchronized(publicationCache) { publicationCache.clear() }
         EchoPhoneLibraryService.stop(application)
         val oldTarget = target
         val oldRegistration = registration

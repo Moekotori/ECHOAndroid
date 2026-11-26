@@ -12,11 +12,13 @@ fun nextIndexAfterPlaybackError(
     repeatAll: Boolean,
     consecutiveErrorSkips: Int,
     shuffledNextIndex: Int? = null,
+    shuffleEnabled: Boolean = shuffledNextIndex != null,
 ): Int? {
     if (mediaItemCount <= 1) return null
     if (consecutiveErrorSkips >= mediaItemCount) return null
     if (currentIndex !in 0 until mediaItemCount) return null
-    val nextIndex = shuffledNextIndex ?: when {
+    val nextIndex = when {
+        shuffleEnabled -> shuffledNextIndex ?: return null
         currentIndex + 1 < mediaItemCount -> currentIndex + 1
         repeatAll -> 0
         else -> null

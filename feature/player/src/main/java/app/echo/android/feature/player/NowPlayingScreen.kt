@@ -178,6 +178,7 @@ import app.echo.android.model.lyrics.EchoLyricsLoadState
 import app.echo.android.model.playback.EchoAudioErrorKind
 import app.echo.android.model.playback.EchoPlaybackDiagnostics
 import app.echo.android.model.playback.EchoPlaybackError
+import app.echo.android.model.playback.EchoPlaybackState
 import app.echo.android.model.playback.EchoPlaybackStatus
 import app.echo.android.model.playback.PlaybackPositionState
 import kotlin.math.abs
@@ -292,6 +293,8 @@ fun NowPlayingScreen(
     signalPathControl: (@Composable (Color) -> Unit)? = null,
     signalPathVisible: Boolean = false,
     playbackNotice: String? = null,
+    onRetryPlayback: (() -> Unit)? = null,
+    onOpenPlaybackSource: ((EchoAudioErrorKind) -> Unit)? = null,
 ) {
     val lyricsMotionMode = DefaultLyricsMotionMode
     val persistedAppearance = remember(playerPageStyle, playerTextScale, playerArtworkScale) {
@@ -655,6 +658,8 @@ fun NowPlayingScreen(
                     NowPlayingErrorBanner(
                         error = playbackError,
                         autoSkipped = status.diagnostics.lastCommand == "skip_error",
+                        onRetry = onRetryPlayback.takeIf { status.state == EchoPlaybackState.Error },
+                        onOpenSource = onOpenPlaybackSource.takeIf { status.state == EchoPlaybackState.Error },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp, bottom = 4.dp),
@@ -1373,6 +1378,8 @@ internal fun formatLyricsOffset(offsetMs: Long): String {
 private fun NowPlayingErrorBanner(
     error: EchoPlaybackError,
     autoSkipped: Boolean,
+    onRetry: (() -> Unit)?,
+    onOpenSource: ((EchoAudioErrorKind) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val title = if (autoSkipped) {
@@ -1411,6 +1418,24 @@ private fun NowPlayingErrorBanner(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!autoSkipped) {
+                val sourceLabel = when (error.kind) {
+                    EchoAudioErrorKind.PermissionDenied -> L10nR.string.playback_error_check_access
+                    EchoAudioErrorKind.AuthenticationFailed, EchoAudioErrorKind.FileMissing -> L10nR.string.playback_error_open_source
+                    else -> null
+                }
+                val buttonColors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                if (sourceLabel != null && onOpenSource != null) {
+                    TextButton(onClick = { onOpenSource(error.kind) }, colors = buttonColors) {
+                        Text(stringResource(sourceLabel))
+                    }
+                }
+                if (onRetry != null && error.kind != EchoAudioErrorKind.UnsupportedFormat) {
+                    TextButton(onClick = onRetry, colors = buttonColors) {
+                        Text(stringResource(L10nR.string.song_menu_retry))
+                    }
+                }
+            }
         }
     }
 }

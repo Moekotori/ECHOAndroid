@@ -42,6 +42,15 @@ internal fun classifyPlaybackError(
                 recoverable = true,
             )
 
+        errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
+            errorCode == PlaybackException.ERROR_CODE_PERMISSION_DENIED ||
+            causeChain.any { it is SecurityException } ->
+            EchoPlaybackError(
+                kind = EchoAudioErrorKind.PermissionDenied,
+                message = playbackMessage("Playback permission was denied", errorCode, rawMessage),
+                recoverable = true,
+            )
+
         httpStatusCode == 404 || httpStatusCode == 410 ||
             errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
             causeChain.any { it is FileNotFoundException } ->
@@ -63,15 +72,6 @@ internal fun classifyPlaybackError(
             EchoPlaybackError(
                 kind = EchoAudioErrorKind.NetworkFailure,
                 message = playbackMessage("Network playback failed", errorCode, rawMessage),
-                recoverable = true,
-            )
-
-        errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
-            errorCode == PlaybackException.ERROR_CODE_PERMISSION_DENIED ||
-            causeChain.any { it is SecurityException } ->
-            EchoPlaybackError(
-                kind = EchoAudioErrorKind.PermissionDenied,
-                message = playbackMessage("Playback permission was denied", errorCode, rawMessage),
                 recoverable = true,
             )
 

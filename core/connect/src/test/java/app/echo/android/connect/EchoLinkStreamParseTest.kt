@@ -33,6 +33,14 @@ class EchoLinkStreamParseTest {
     }
 
     @Test
+    fun explicitNullSourceRangePlaysTheWholeFile() {
+        val response = JSONObject("""{"streamUrl":"http://pc/echo-link/media/full-file","sourceRange":null}""")
+            .toStreamResponse(endpoint)
+        assertEquals("http://pc/echo-link/media/full-file", response.streamUrl)
+        assertNull(response.sourceRange)
+    }
+
+    @Test
     fun missingExpiryIsNotCached() {
         val json = JSONObject("""{"url":"http://pc/echo-link/media/x"}""")
         val stream = json.toStreamResponse(endpoint)

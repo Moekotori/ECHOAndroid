@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">音訊參數</string>
     <string name="track_info_section_file">檔案資訊</string>
     <string name="track_info_missing_fields">未提供的欄位（%1$d 項）</string>
+    <string name="track_info_album_replay_gain">專輯 ReplayGain</string>
+    <string name="track_info_embedded_rating">內嵌評分</string>
+    <string name="track_info_tag_tail_unavailable">無法讀取檔案尾端的標籤</string>
 </resources>

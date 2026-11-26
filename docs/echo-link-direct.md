@@ -1,6 +1,6 @@
 # Echo Link 配对与地址连接
 
-PC 对应仓库为 https://github.com/moekotori/echosteam。两端均更新到支持局域网直连的版本后，在 PC 开启 Echo Link，Android 即可选择附近电脑或输入 IP 连接。未更新的 PC 仍需要配对凭据。
+PC 实现见 [ECHOgpui](https://github.com/Moekotori/ECHOgpui)。在 PC 开启 MyGo 后，Android 可以选择附近电脑、输入地址或粘贴配对链接。GPUI 单独提供只读 Bridge 广播，Android 将它识别为曲库来源。
 
 - 支持免配对的 PC 在 mDNS TXT 中广播 `direct=1`。在 Android 点附近电脑的「连接」或手动输入 IP 都可以发起连接，由 PC 判断是否允许免配对访问。
 - 旧 PC 或需要配对时，在 PC 生成配对链接，并在两分钟内将完整链接粘贴到 Android。支持原始 `echo://pair?...` 和包含 `#pair=` 的网页遥控链接。
@@ -45,16 +45,16 @@ Android 的「通过 IP、域名或配对链接连接」接受以下地址。指
 - PC v2 的 `queue` 可能只有 `revision`、`currentQueueId`、`currentTrackId`、`total` 摘要。摘要更新队列身份，只有明确的 `items` / `tracks` 数组替换队列条目。
 - v1 的 `updatedAtEpochMs` 与 v2 的 `observedAt` 都使用 PC 时钟判定新旧，不混用手机接收时间。
 - 已配对 v2 客户端使用 `/echo-link/v2/queue?page=…`（当前每页 24 行）；直连或 legacy token 使用 `/echo-link/v1/queue?page=…`（当前每页 50 行）。读取响应中的 `pageSize`、`total` / `totalCount`，按实际页宽翻页；缓存最多 1000 行并保持整页边界。
-- 仅在上述队列路径返回 404 时兼容 `/echo-link/v1/playback/queue?page=…&pageSize=100`；鉴权失败不回退。当前 PC 的 `/queue` 只提供浏览，Android 不显示尚未提供的队列拖动和条目点播控件。
+- 仅在上述队列路径返回 404 时兼容 `/echo-link/v1/playback/queue?page=…&pageSize=100`；鉴权失败不回退。新版 GPUI 通过 `companionPlaybackControls` 声明点播、移除、拖动、播放顺序和倍速能力，直连和配对都可使用。队列操作使用能区分重复歌曲的条目标识。拖动同时校验队列版本，成功后重新读取当前页。
 - v2 队列摘要更新总数并保留已加载条目；v1 状态轮询保留 v2 事件提供的播放顺序。v2 嵌套错误对象提取 `message` / `code`，SSE 握手失败保留 HTTP 状态以处理凭据撤销。
 
-2026-11-08 对照 PC 仓库提交 `a8f1bd0091db9fd103144909ff36257d6de54b2f` 的 `EchoLinkService.ts`、`EchoLinkV2Service.ts` 与 `playbackQueuePage.ts` 核对。短时本地 HTTP 回归覆盖配对后凭据、两种队列响应、兼容路径、曲库与流解析；这不等同于真实手机、PC 和跨网络联调验收。
+GPUI 配对遥控通过 v2 修改播放顺序、设置 0.5×–2× 倍速，以及带播放实例 ID 的进度跳转。当前歌曲已更换时，PC 会拒绝过期跳转。Android 使用 PC 返回的倍速外推进度，读取 GPUI 的结构化歌词（逐字、翻译与偏移），并兼容 v1 歌词响应。GPUI 歌单版本发生变化时，已加载的曲库会在前台刷新。
 
 ## 固定音量反馈
 
 PC 开启固定音量时，v1 状态和 v2 状态／事件快照在 playback 中返回可选字段 `volumeControlEnabled: false` 与 `volumeLockedReason: "fixed_volume"`。Android 禁用音量滑块并显示锁定原因；播放、暂停和跳转仍可用。关闭固定音量后，字段恢复为 `true` 与 `null`，沿现有状态更新恢复音量控制，不新增轮询。
 
-PC 对受限的音量指令返回 HTTP 409 `fixed_volume`，不再返回成功；Android 不将此错误当作鉴权失败或断开配对。旧 PC 缺少这些可选字段时保持原有音量控制行为。要启用锁定提示需更新 ECHOSteam 与 Android 两端。
+PC 对受限的音量指令返回 HTTP 409 `fixed_volume`。Android 保留连接并提示原因。旧 PC 缺少这些可选字段时保持原有音量控制行为。
 
 ## Android 会话与响应处理
 
@@ -65,7 +65,7 @@ PC 对受限的音量指令返回 HTTP 409 `fixed_volume`，不再返回成功�
 - 退到后台、断开连接与凭据失效时取消订阅；回到前台立即刷新一次状态。切换 PC 或更换同一 PC 的凭据时，旧事件与请求结果不得恢复旧状态。
 ## 收藏与普通歌单同步（元数据协议 v1）
 
-此扩展由 Android 主动发起，需要已配对的 Bearer token；直连只浏览曲库，不能使用同步写入。两端实现仍以 `https://github.com/moekotori/echosteam` 的 ECHOSteam 服务端为准。旧 PC 返回 404/501 时，Android 显示更新提示，其余联动继续使用原协议。
+GPUI 沿用 Android 的同步契约。依靠配对 Bearer 凭据，收藏和普通歌单支持追加及带版本的完整同步。GPUI 只写入自己的本地库，保留旧桌面和手机的同步键。含有本地无法表示的成员时，GPUI 保留已有成员。本来的同步入口可继续连接支持相同协议的旧 PC。
 
 - `GET /echo-link/v1/library/sync/collections`：返回 `version: 1` 和最多 501 个收藏/普通歌单摘要。
 - `GET /echo-link/v1/library/sync/tracks?key=…&offset=…`：每批最多 200 条，offset 为 200 的倍数。
@@ -98,5 +98,9 @@ collection 包含 key、name、trackCount、favorites。收藏 key 为 `favorite
 - PC 的片段包含 `positionMs` 与可选的 `endPositionMs`；Android 会保留导入片段的结束位置以便回传。PC 返回 `pointBookmarks: false` 时不支持手机单点书签，跳过并报告 `unsupportedBookmarks`，不伪造短片段。备注长度超过目标能力时同样跳过，来源记录保留。
 - 备注和歌词偏移按用户选择的来源应用。PC 只更新已有歌词缓存的偏移；没有可用歌词或曲目无法唯一匹配时报告未匹配。跨存储步骤不是一个事务，中断时部分操作可能完成，重试前需重新预览。
 - 「在手机上接着听」是独立主动操作：重新读取电脑的真实曲目与位置，确认仍是预览的歌曲后，用手机可用的对应版本替换手机队列。不自动播放陌生内容，也不传输音频文件。
+
+## 手机播放状态
+
+配对连接可用 `PUT /echo-link/v2/phone-presence` 上报曲名与艺人，发送 `{"track":null}` 清除状态。Android 仅在用户启用开关后上报。GPUI 保留最近一条有效状态，90 秒未更新就清除。Steam 桌面端沿用本机隐私设置，桌面正在播放或一起听歌时优先显示本机状态。
 
 Subsonic / Navidrome 写回在曲库歌单页的「管理服务器歌单」操作，支持新建、改名、删除和成员增删；收藏也写回服务器。只有服务端确认成功后更新本地索引，失败保留原状态。其他远程来源保持只读。

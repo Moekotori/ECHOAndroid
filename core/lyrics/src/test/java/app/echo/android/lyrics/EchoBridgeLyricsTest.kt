@@ -12,11 +12,11 @@ class EchoBridgeLyricsTest {
              "backgroundVocals":[{"timeMs":1500,"endMs":2000,"text":"Echo"}]},
             {"timeMs":3000,"text":"Second"}]}""", "ECHO Bridge")
         assertTrue(lyrics.isSynced); assertEquals(-120L, lyrics.offsetMs)
-        assertEquals(listOf(1251L, 1500L, 3000L), lyrics.lines.map { it.startMs })
+        assertEquals(listOf(1131L, 1380L, 2880L), lyrics.lines.map { it.startMs })
         val first = lyrics.lines.first()
-        assertEquals(2500L, first.endMs); assertEquals("译文", first.translation)
+        assertEquals(2380L, first.endMs); assertEquals("译文", first.translation)
         assertEquals("First", first.romanization); assertEquals("Singer", first.speaker)
-        assertEquals(1251L, first.words.single().startMs); assertEquals(2500L, first.words.single().endMs)
+        assertEquals(1131L, first.words.single().startMs); assertEquals(2380L, first.words.single().endMs)
         assertTrue(lyrics.lines[1].isBackground)
     }
 

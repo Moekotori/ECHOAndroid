@@ -55,7 +55,7 @@ class SettingsSearchTest {
     fun removedAndRelocatedOperationsAreNotIndexedAsSettings() {
         val titles = availableSettingsSearchItems(availability()).map { it.titleRes }
         assertTrue(R.string.settings_gapless in titles)
-        assertTrue(R.string.audio_focus_title in titles)
+        assertTrue(R.string.mix_with_other_apps_title in titles)
         assertTrue(R.string.audio_output_reset in titles)
         val audioOutput = availableSettingsSearchItems(availability()).single { it.titleRes == R.string.settings_section_volume }
         assertEquals(R.string.settings_section_volume, settingsSearchAnchorResource(audioOutput, availability()))
@@ -145,7 +145,7 @@ class SettingsSearchTest {
     fun movedAudioControlsOpenAudioSettingsWhileListeningAndLyricsStayInSettings() {
         val items = availableSettingsSearchItems(availability())
         listOf(R.string.audio_settings_title, R.string.audio_output_title,
-            R.string.audio_focus_title, R.string.audio_output_reset,
+            R.string.mix_with_other_apps_title, R.string.audio_output_reset,
             R.string.effects_panel_open, R.string.settings_gapless,
             R.string.settings_track_fade, R.string.settings_track_fade_duration,
             R.string.settings_smart_transition, R.string.manual_fade_title,
@@ -161,6 +161,15 @@ class SettingsSearchTest {
             R.string.settings_lyrics_source_order).forEach { title ->
             assertFalse(items.single { it.titleRes == title }.opensAudioSettings)
         }
+    }
+
+    @Test
+    fun simultaneousPlaybackUsesItsOwnAudioSettingsAnchorAndKeepsTheAudioFocusKeyword() {
+        val state = availability()
+        val item = availableSettingsSearchItems(state).single { it.titleRes == R.string.mix_with_other_apps_title }
+
+        assertEquals(R.string.mix_with_other_apps_title, settingsSearchAnchorResource(item, state))
+        assertTrue(R.string.audio_focus_title in item.keywords)
     }
 
     @Test

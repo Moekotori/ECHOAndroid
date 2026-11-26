@@ -5,10 +5,12 @@ sealed interface EchoRemoteCommand {
     data object Next : EchoRemoteCommand
     data object Previous : EchoRemoteCommand
     data object Stop : EchoRemoteCommand
-    data class SeekTo(val positionMs: Long) : EchoRemoteCommand
+    data class SeekTo(val positionMs: Long, val playbackId: String? = null) : EchoRemoteCommand
     data class SetVolume(val volume: Float) : EchoRemoteCommand
     data class SetPlaybackOrder(val mode: EchoRemotePlaybackOrder) : EchoRemoteCommand
     data class PlayQueueItem(val queueId: String) : EchoRemoteCommand
+    data class RemoveQueueItem(val queueId: String) : EchoRemoteCommand
+    data class SetPlaybackRate(val rate: Float) : EchoRemoteCommand
     data class QueueMove(val queueId: String, val toIndex: Int, val expectedRevision: Long) : EchoRemoteCommand
     data class PlayTrackOnPc(val trackId: String) : EchoRemoteCommand
     data class HandoffToPc(val trackId: String, val positionMs: Long) : EchoRemoteCommand
@@ -16,6 +18,7 @@ sealed interface EchoRemoteCommand {
         val trackIds: List<String>,
         val startTrackId: String,
         val startIndex: Int? = null,
+        val positionMs: Long? = null,
     ) : EchoRemoteCommand
     data class PlayRemoteStream(
         val streamUrl: String,

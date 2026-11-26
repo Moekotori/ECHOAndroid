@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_music_reread_tags">ファイルのタグを読み直す</string>
+    <string name="add_music_last_attempt_failed">前回の確認が未完了</string>
+</resources>

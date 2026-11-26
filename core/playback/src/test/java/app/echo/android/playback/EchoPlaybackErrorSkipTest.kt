@@ -52,6 +52,12 @@ class EchoPlaybackErrorSkipTest {
     }
 
     @Test
+    fun exhaustedShuffleDoesNotFallBackToLinearOrder() {
+        assertNull(nextIndexAfterPlaybackError(1, 4, false, 0, shuffleEnabled = true))
+        assertEquals(0, nextIndexAfterPlaybackError(1, 4, true, 0, shuffledNextIndex = 0, shuffleEnabled = true))
+    }
+
+    @Test
     fun consecutiveSkipsAccumulateAcrossDifferentMediaIds() {
         assertEquals(
             1,

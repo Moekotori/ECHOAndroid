@@ -6,7 +6,12 @@ import java.io.SequenceInputStream
 import java.util.Locale
 import kotlin.math.pow
 
-internal data class LocalAudioContainerInfo(val durationMs: Long, val sampleRateHz: Int?, val tags: AudioTagFields? = null)
+internal data class LocalAudioContainerInfo(
+    val durationMs: Long,
+    val sampleRateHz: Int?,
+    val tags: AudioTagFields? = null,
+    val mimeType: String? = null,
+)
 
 /** Bounded header reads, independent of the device's MediaMetadataRetriever codecs. */
 internal object LocalAudioContainerMetadata {
@@ -43,7 +48,7 @@ internal object LocalAudioContainerMetadata {
             id in listOf("TTA1", "tBaK", "riff") || id.startsWith("ID3") ->
                 AdditionalLosslessMetadata.read(SequenceInputStream(ByteArrayInputStream(header), input))
             id == "MAC " -> EchoApeMetadata.read(SequenceInputStream(ByteArrayInputStream(header), input))
-                ?.let { LocalAudioContainerInfo(it.durationMs, it.sampleRateHz) }
+                ?.let { LocalAudioContainerInfo(it.durationMs, it.sampleRateHz, mimeType = EchoApeMetadata.MimeType) }
             header.copyOfRange(0, 12).contentEquals(AsfHeader.copyOfRange(0, 12)) ->
                 AsfMetadataReader.read(SequenceInputStream(ByteArrayInputStream(header), input))
             else -> null

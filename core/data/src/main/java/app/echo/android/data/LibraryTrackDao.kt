@@ -1049,8 +1049,13 @@ interface LibraryTrackDao {
 
     @Query("""
         SELECT * FROM library_tracks WHERE id > :afterId
-          AND source IN ('mediastore', 'saf') AND metadataEditedAtEpochMs IS NULL
+          AND source IN ('mediastore', 'saf')
+          AND (metadataEditedAtEpochMs IS NULL OR (
+            lower(ifnull(fileName, '')) GLOB '*.ape' AND ifnull(mimeType, '') <> 'audio/ape'
+          ))
           AND id NOT LIKE '%#cue:%' AND clipStartMs = 0 AND clipEndMs = 0
+          AND (:apeOnly = 0 OR lower(ifnull(fileName, '')) GLOB '*.ape'
+            OR lower(ifnull(mimeType, '')) IN ('audio/ape', 'audio/x-ape', 'audio/x-monkeys-audio'))
           AND (
             lower(ifnull(mimeType, '')) IN (
               'audio/ape', 'audio/x-ape', 'audio/x-monkeys-audio', 'audio/x-wavpack', 'audio/wavpack',
@@ -1070,7 +1075,7 @@ interface LibraryTrackDao {
             OR (durationMs = 0 AND lower(ifnull(mimeType, '')) IN ('audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'))
           ) ORDER BY id LIMIT :limit
     """)
-    suspend fun getExtendedAudioBackfillPage(afterId: String, limit: Int): List<LibraryTrackEntity>
+    suspend fun getExtendedAudioBackfillPage(afterId: String, limit: Int, apeOnly: Boolean): List<LibraryTrackEntity>
 
     @Query("SELECT * FROM library_tracks WHERE id IN (:ids)")
     suspend fun getTracksByIds(ids: List<String>): List<LibraryTrackEntity>

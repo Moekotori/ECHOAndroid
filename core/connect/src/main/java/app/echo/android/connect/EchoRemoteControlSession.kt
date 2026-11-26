@@ -37,10 +37,13 @@ internal class EchoRemoteControlSession(
     private var volumeIssued = -1L
     val confirmedSnapshot get() = confirmed
     val pending: Boolean get() = play != null || seek != null || volume != null
-    private fun source(s: EchoRemotePlaybackSnapshot) = s.queue.currentQueueId ?: s.track?.id
+    private fun source(s: EchoRemotePlaybackSnapshot) = s.playbackId ?: s.queue.currentQueueId ?: s.track?.id
 
     fun bind(endpoint: EchoRemoteEndpoint?) {
         clear(); target = endpoint; confirmed = EchoRemotePlaybackSnapshot(); identity = null
+    }
+    fun updateEndpoint(endpoint: EchoRemoteEndpoint) {
+        if (EchoLinkRequestPolicy.isSameEndpoint(target, endpoint)) target = endpoint
     }
     fun setActive(value: Boolean) {
         active = value
@@ -69,7 +72,7 @@ internal class EchoRemoteControlSession(
         play?.takeIf { (!toggleInFlight || it.revision == toggleIssued) && snapshot.state != EchoRemotePlaybackState.Loading && it.value == (snapshot.state == EchoRemotePlaybackState.Playing) }?.let { play = null; it.success() }
         seek?.takeIf {
             val advance = if (it.revision == seekAttemptRevision && snapshot.state == EchoRemotePlaybackState.Playing)
-                (now() - seekIssuedAt).coerceIn(0, lifetimeMs) else 0L
+                ((now() - seekIssuedAt).coerceIn(0, lifetimeMs) * snapshot.playbackRate).toLong() else 0L
             val distance = snapshot.positionMs.coerceAtLeast(0) - it.value
             distance >= -750 && distance <= advance + 750
         }?.let { seek = null; it.success() }
@@ -109,13 +112,13 @@ internal class EchoRemoteControlSession(
         val worker = scope.launch(start = CoroutineStart.LAZY) {
             var failures = 0
             try {
-                while (isActive && target == endpoint && pending && now() < deadline) {
+                while (isActive && EchoLinkRequestPolicy.isSameEndpoint(target, endpoint) && pending && now() < deadline) {
                     var sentToggle = false
                     try {
                         commandMutex.withLock {
                             if (now() >= deadline) { clearPending(); onNotice("expired"); return@withLock }
                             val fresh = withTimeout(4_000) { transport.fetchStatus(endpoint) }
-                            if (target != endpoint) return@launch
+                            if (!EchoLinkRequestPolicy.isSameEndpoint(target, endpoint)) return@launch
                             onSnapshot(endpoint, fresh)
                             if (fresh.playback == null) { clearPending(); onNotice("unsupported"); return@withLock }
                             if (!pending || fresh.playback.state == EchoRemotePlaybackState.Loading) return@withLock
@@ -123,7 +126,7 @@ internal class EchoRemoteControlSession(
                             val p = play; val s = seek; val v = volume
                             val command = when {
                                 p != null && toggleIssued != p.revision -> EchoRemoteCommand.PlayPause
-                                s != null && seekIssued != s.revision -> EchoRemoteCommand.SeekTo(s.value)
+                                s != null && seekIssued != s.revision -> EchoRemoteCommand.SeekTo(s.value, confirmed.playbackId)
                                 v != null && volumeIssued != v.revision -> EchoRemoteCommand.SetVolume(v.value)
                                 else -> null
                             }
@@ -134,7 +137,7 @@ internal class EchoRemoteControlSession(
                                 }
                                 if (command is EchoRemoteCommand.SetVolume) volumeIssued = v!!.revision
                                 val response = withTimeout(4_000) { transport.sendCommand(endpoint, command) }
-                                if (target != endpoint) return@launch
+                                if (!EchoLinkRequestPolicy.isSameEndpoint(target, endpoint)) return@launch
                                 // A command ACK is not a playback confirmation. Read actual state if absent.
                                 val acknowledged = response ?: withTimeout(4_000) { transport.fetchStatus(endpoint) }
                                 onSnapshot(endpoint, acknowledged)
@@ -163,7 +166,7 @@ internal class EchoRemoteControlSession(
                     }
                     onChanged()
                 }
-                if (target == endpoint && pending) { clearPending(); onNotice("expired") }
+                if (EchoLinkRequestPolicy.isSameEndpoint(target, endpoint) && pending) { clearPending(); onNotice("expired") }
             } finally { onChanged() }
         }
         job = worker

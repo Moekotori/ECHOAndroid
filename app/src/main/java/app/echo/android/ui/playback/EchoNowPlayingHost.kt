@@ -51,6 +51,7 @@ internal fun EchoNowPlayingHost(
     onLinkToggleShuffle: (() -> Unit)? = null,
     onLinkCyclePlaybackMode: (() -> Unit)? = null,
     playbackNotice: String? = null,
+    onOpenPlaybackSource: ((app.echo.android.model.playback.EchoAudioErrorKind) -> Unit)? = null,
 ) {
     // 传 State 引用而非值:进度 tick 不在宿主层触发重组,由页内叶子订阅
     EchoPlayerOrientationEffect(appSettings.playerOrientationLocked, presentationExpanded)
@@ -201,6 +202,8 @@ internal fun EchoNowPlayingHost(
         onlineLyricsEnabled = appSettings.onlineLyricsEnabled,
         onDismiss = onDismiss,
         onPlayPause = onPlayPause,
+        onRetryPlayback = if (localPlayback && !castActive) viewModel::retryPlayback else null,
+        onOpenPlaybackSource = onOpenPlaybackSource.takeIf { localPlayback && !castActive },
         onNext = onNext,
         onPrevious = onPrevious,
         onSeek = onSeek,

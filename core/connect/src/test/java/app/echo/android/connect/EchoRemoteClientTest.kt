@@ -167,6 +167,23 @@ class EchoRemoteClientTest {
     }
 
     @Test
+    fun startingAGpuiTrackRequestsANewGrantEvenWhileTheOldGrantHasNotExpired() = runBlocking {
+        val transport = FakeEchoLinkTransport(streamExpiresAtEpochMs = System.currentTimeMillis() + 60_000L)
+        val client = EchoRemoteClient(this, transport)
+        try {
+            client.connect(endpoint.copy(usesGpuiCompanion = true), false)
+            delay(20)
+            val cached = client.resolvePhoneStreamUrl("track-1")
+            val selected = CompletableDeferred<String>()
+            client.playTracksOnPhone(listOf(remoteTrack("track-1")), 0,
+                onQueueReady = { tracks, index -> selected.complete(tracks[index].uri) })
+            val fresh = kotlinx.coroutines.withTimeout(2_000) { selected.await() }
+            assertTrue(cached != fresh)
+            assertEquals(2, transport.streamCalls)
+        } finally { client.disconnect() }
+    }
+
+    @Test
     fun retryDoesNotReuseTheRejectedStreamBeforeItsExpiry() = runBlocking {
         val transport = FakeEchoLinkTransport(streamExpiresAtEpochMs = System.currentTimeMillis() + 60_000L)
         val client = EchoRemoteClient(this, transport)
@@ -875,6 +892,21 @@ class EchoRemoteClientTest {
         val replace = transport.commands.filterIsInstance<EchoRemoteCommand.QueueReplace>().single()
         assertEquals(listOf("a", "b", "c"), replace.trackIds)
         assertEquals("b", replace.startTrackId)
+        assertEquals(1, replace.startIndex)
+        transport.commands.clear()
+        val noId = remoteTrack("missing").copy(id = null)
+        client.playQueueOnPc(listOf(remoteTrack("a"), noId, remoteTrack("b"), remoteTrack("a")), startIndex = 3)
+        delay(50)
+        val repeated = transport.commands.filterIsInstance<EchoRemoteCommand.QueueReplace>().single()
+        assertEquals(listOf("a", "b", "a"), repeated.trackIds)
+        assertEquals("a", repeated.startTrackId)
+        assertEquals(2, repeated.startIndex)
+        transport.commands.clear()
+        client.playQueueOnPc(listOf(remoteTrack("a"), noId, remoteTrack("b")), startIndex = 1)
+        delay(50)
+        val fallback = transport.commands.filterIsInstance<EchoRemoteCommand.QueueReplace>().single()
+        assertEquals("a", fallback.startTrackId)
+        assertEquals(0, fallback.startIndex)
         client.disconnect()
     }
 

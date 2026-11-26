@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_focus_title">Foco de audio</string>
+    <string name="mix_with_other_apps_title">Reproducir junto a otras aplicaciones</string>
+    <string name="mix_with_other_apps_detail">Escucha ECHO y el sonido de otras aplicaciones a la vez a través de la salida de audio de Android.</string>
+    <string name="audio_focus_disabled_detail">Desactiva la reproducción simultánea para cambiar este ajuste.</string>
+</resources>

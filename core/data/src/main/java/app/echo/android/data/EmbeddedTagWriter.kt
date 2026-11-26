@@ -190,12 +190,10 @@ class EmbeddedTagWriter(
             probe[0] == 'f'.code.toByte() && probe[1] == 'L'.code.toByte() &&
                 probe[2] == 'a'.code.toByte() && probe[3] == 'C'.code.toByte() ->
                 PeekFormat.Supported
-            looksLikeMp3(probe, read, mimeType) -> PeekFormat.Supported
+            read >= 4 && probe.decodeToString(0, 4) == "MAC " -> PeekFormat.Supported
+            AudioFileTagRewriter.looksLikeMp3Frame(probe, read) -> PeekFormat.Supported
             looksLikeRiff(probe, read) || LibraryWavTagPolicy.isWavContainer(mimeType) -> PeekFormat.Supported
             looksLikeMetadataContainer(probe, read) -> PeekFormat.Supported
-            mimeType.orEmpty().lowercase().let {
-                it.contains("mpeg") || it.contains("flac") || it.contains("mp3") || it.contains("wav")
-            } -> PeekFormat.Supported
             else -> PeekFormat.Unsupported
         }
     }
@@ -312,7 +310,7 @@ class EmbeddedTagWriter(
 
     private fun liveFieldsMatch(uri: Uri, fields: AudioTagFields): Boolean {
         val live = runCatching {
-            resolver.openInputStream(uri)?.use { AudioFileTagRewriter.readFields(it) }
+            resolver.openLocalTagInput(uri)?.use { AudioFileTagRewriter.readFields(it) }
         }.getOrNull()
         return live.matchesWrittenTags(fields)
     }
@@ -399,16 +397,6 @@ class EmbeddedTagWriter(
         val usable = appContext.cacheDir.usableSpace
         val needed = (sizeBytes.coerceAtLeast(1L) * 2L) + MIN_FREE_CACHE_BYTES
         return usable > needed
-    }
-
-    private fun looksLikeMp3(bytes: ByteArray, n: Int, mimeType: String?): Boolean {
-        if (n >= 2) {
-            val first = bytes[0].toInt() and 0xFF
-            val second = bytes[1].toInt() and 0xFF
-            if (first == 0xFF && (second and 0xE0) == 0xE0) return true
-        }
-        val mime = mimeType.orEmpty().lowercase()
-        return mime.contains("mpeg") || mime.contains("mp3")
     }
 
     private fun looksLikeMetadataContainer(bytes: ByteArray, n: Int): Boolean {

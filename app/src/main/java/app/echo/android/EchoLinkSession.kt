@@ -208,7 +208,8 @@ class EchoLinkSession(private val application: Application) {
                 } else if (status.connectionState == EchoRemoteConnectionState.Connected) {
                     lastConnectionError = null
                 }
-                if (status.connectionState == EchoRemoteConnectionState.Disconnected &&
+                if ((status.connectionState == EchoRemoteConnectionState.Disconnected ||
+                        status.connectionState == EchoRemoteConnectionState.Error && endpoint?.usesGpuiCompanion == true) &&
                     _dlnaRenderer.value == null
                 ) {
                     stopLocalCast()
@@ -230,7 +231,8 @@ class EchoLinkSession(private val application: Application) {
         scope.launch {
             while (true) {
                 delay(60_000)
-                if (_castActive.value && castServer.isIdle(System.currentTimeMillis())) {
+                val now = System.currentTimeMillis()
+                if (_castActive.value && (castServer.isIdle(now) || phoneLibrary.isCastIdle(now))) {
                     stopCastPlayback()
                 }
             }
@@ -255,33 +257,40 @@ class EchoLinkSession(private val application: Application) {
         items
     }
 
-    // Called on IO; the caller owns rollback even if cancellation arrives during preparation.
-    internal fun preparePhoneCast(
+    internal suspend fun preparePhoneCast(
         tracks: List<EchoLinkCastSourceTrack>,
         target: app.echo.android.model.connect.EchoRemoteEndpoint,
         checkActive: () -> Unit,
     ): app.echo.android.connect.EchoLinkCastPreparedQueue? {
         val publications = localCastPublications(tracks, peerHost = target.host, checkActive = checkActive)
         checkActive()
-        val host = EchoLinkLanAddresses.ipv4(application) ?: return null
-        val port = castServer.start()
-        val prepared = castServer.prepare(publications, host, port)
+        var prepared: app.echo.android.connect.EchoLinkCastPreparedQueue? = null
         try {
+            if (target.usesGpuiCompanion) {
+                withContext(Dispatchers.Main.immediate) { prepared = phoneLibrary.prepareCast(target, publications) }
+            } else {
+                val host = EchoLinkLanAddresses.ipv4(application) ?: return null
+                val port = castServer.start()
+                prepared = castServer.prepare(publications, host, port)
+            }
             checkActive()
+            if (prepared == null) return null
             EchoLinkCastService.start(application)
             return prepared
         } catch (error: Throwable) {
-            rollbackPhoneCast(prepared)
+            prepared?.let { withContext(NonCancellable) { rollbackPhoneCast(it) } }
             throw error
         }
     }
 
-    internal fun rollbackPhoneCast(prepared: app.echo.android.connect.EchoLinkCastPreparedQueue) {
-        castServer.rollback(prepared)
-        if (!castServer.hasPublications) {
-            castServer.stop()
-            EchoLinkCastService.stop(application)
+    internal suspend fun rollbackPhoneCast(prepared: app.echo.android.connect.EchoLinkCastPreparedQueue) {
+        if (prepared.usesRegisteredPhoneStream) {
+            withContext(Dispatchers.Main.immediate) { phoneLibrary.rollbackCast(prepared) }
+        } else {
+            castServer.rollback(prepared)
+            if (!castServer.hasPublications) castServer.stop()
         }
+        if (!_castActive.value) EchoLinkCastService.stop(application)
     }
 
     // The PC has acknowledged playback. Detach the old renderer without stopping the new file server.
@@ -292,8 +301,11 @@ class EchoLinkSession(private val application: Application) {
             externalCast?.takeIf { it.active }?.stop()
             withContext(Dispatchers.IO) {
                 if (previous != null) stopRenderer(previous)
-                if (prepared != null) check(castServer.commit(prepared)) else castServer.stop()
+                if (prepared != null && !prepared.usesRegisteredPhoneStream) check(castServer.commit(prepared))
+                else castServer.stop()
             }
+            if (prepared?.usesRegisteredPhoneStream == true) check(phoneLibrary.commitCast(prepared))
+            else phoneLibrary.clearCast()
             clearRendererState()
             if (prepared == null) EchoLinkCastService.stop(application)
         }
@@ -358,6 +370,7 @@ class EchoLinkSession(private val application: Application) {
                 }
             }
             result.onSuccess {
+                phoneLibrary.clearCast()
                 dlnaItems = items
                 dlnaSources = tracks
                 dlnaIndex = index
@@ -411,6 +424,7 @@ class EchoLinkSession(private val application: Application) {
                 runCatching { chromecastClient.play(renderer, current, positionMs) }
             }
             result.onSuccess {
+                phoneLibrary.clearCast()
                 dlnaItems = items
                 dlnaSources = tracks
                 dlnaIndex = index
@@ -536,6 +550,7 @@ class EchoLinkSession(private val application: Application) {
 
     internal fun releaseLocalCast() {
         clearRendererState()
+        phoneLibrary.clearCast()
         castServer.stop()
         EchoLinkCastService.stop(application)
         _castActive.value = false

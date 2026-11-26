@@ -76,6 +76,75 @@ class ApeTagReaderTest {
         assertEquals("Legacy artist", tags.artist)
     }
 
+    @Test fun checksFileTailCapabilitySeparatelyFromAbsenceOfTags() {
+        val audio = apeAudio()
+        val tags = item("Title", "Song".toByteArray()) + item("Rating", "80".toByteArray()) +
+            item("Disc", "1/2".toByteArray()) + item("TrackTotal", "12".toByteArray()) +
+            item("REPLAYGAIN_ALBUM_GAIN", "-6.25 dB".toByteArray())
+        val bytes = audio + tags + footer(tags.size + 32, 5)
+        val seekable = inspectLocalAudioTags(randomInput(bytes))
+        assertEquals("audio/ape", seekable.verifiedMimeType)
+        assertEquals(16, seekable.ape?.bitDepth)
+        assertEquals(2, seekable.ape?.channels)
+        assertEquals(4, seekable.tags?.rating)
+        assertEquals(12, seekable.tags?.trackTotal)
+        assertEquals(2, seekable.tags?.discTotal)
+        assertEquals(-6.25f, seekable.tags?.replayGainAlbumGainDb)
+        assertFalse(seekable.tailReadFailed)
+        val unseekable = readScanMetadata(bytes.inputStream(), ::inspectLocalAudioTags)
+        assertEquals("audio/ape", unseekable.verifiedMimeType)
+        assertNull(unseekable.tags)
+        assertTrue(unseekable.tailReadFailed)
+        val missing = inspectLocalAudioTags(randomInput(audio))
+        assertNull(missing.tags)
+        assertFalse(missing.tailReadFailed)
+    }
+
+    @Test fun rewriteUsesNativeApeTagsDespiteMpegMimeAndKeepsUnknownItems() {
+        val audio = apeAudio()
+        val extra = item("Custom Link", "https://example.invalid".toByteArray(), 4) +
+            item("Track", "3/12".toByteArray()) + item("Rating", "80".toByteArray()) +
+            item("Cover Art (Back)", byteArrayOf(0, 1, 2, 3), 2)
+        val directory = kotlin.io.path.createTempDirectory("echo-ape-rewrite-").toFile()
+        try {
+            val source = directory.resolve("source.ape").apply { writeBytes(audio + extra + footer(extra.size + 32, 4)) }
+            val dest = directory.resolve("tagged.ape")
+            val fields = AudioTagFields("我們的愛", "F.I.R.", "Album", null, 4, null, 2004)
+            assertEquals(AudioTagRewriteStatus.Written, AudioFileTagRewriter.rewriteFile(source, dest, fields, "audio/mpeg"))
+            assertArrayEquals(audio, dest.readBytes().copyOf(audio.size))
+            val block = dest.inputStream().use(::readApeTagBlock)
+            assertArrayEquals(byteArrayOf(0, 1, 2, 3), block.items.single { it.key == "Cover Art (Back)" }.value)
+            assertEquals(4, block.items.single { it.key == "Custom Link" }.flags)
+            val tags = dest.inputStream().use(::readLocalAudioTags)
+            assertTrue(tags.matchesWrittenTags(fields))
+            assertEquals(12, tags?.trackTotal)
+            assertEquals(4, tags?.rating)
+            val legacy = java.io.ByteArrayOutputStream()
+            val fakeMpeg = byteArrayOf(-1, -5, -112, 0, 1, 2, 3, 4, 5, 6)
+            val legacyFields = fields.copy(album = "Old album")
+            assertEquals(AudioTagRewriteStatus.Written,
+                AudioFileTagRewriter.rewrite(fakeMpeg.inputStream(), legacy, legacyFields, "audio/mpeg"))
+            source.writeBytes(legacy.toByteArray().dropLast(fakeMpeg.size).toByteArray() + audio)
+            val cleared = fields.copy(album = null)
+            assertEquals(AudioTagRewriteStatus.Written, AudioFileTagRewriter.rewriteFile(source, dest, cleared, "audio/mpeg"))
+            val inspection = dest.inputStream().use(::inspectLocalAudioTags)
+            assertEquals("audio/ape", inspection.verifiedMimeType)
+            assertTrue(inspection.tags.matchesWrittenTags(cleared))
+            val lastGood = dest.readBytes()
+            source.writeBytes(audio + footer(Int.MAX_VALUE, 1))
+            assertEquals(AudioTagRewriteStatus.InvalidSource, AudioFileTagRewriter.rewriteFile(source, dest, fields, "audio/mpeg"))
+            assertArrayEquals(lastGood, dest.readBytes())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun apeAudio(): ByteArray = ByteBuffer.allocate(180).order(ByteOrder.LITTLE_ENDIAN)
+        .put("MAC ".toByteArray()).putShort(3990).putShort(0)
+        .putInt(52).putInt(24).putInt(4).putInt(0).putInt(100).putInt(0).putInt(0).put(ByteArray(16))
+        .putShort(2000).putShort(0).putInt(294_912).putInt(44_100).putInt(1)
+        .putShort(16).putShort(2).putInt(44_100).putInt(80).put(ByteArray(100)).array()
+
     private fun randomInput(bytes: ByteArray) = RandomAccessTagInput(bytes.size.toLong()) { at, count ->
         bytes.copyOfRange(at.toInt(), at.toInt() + count)
     }

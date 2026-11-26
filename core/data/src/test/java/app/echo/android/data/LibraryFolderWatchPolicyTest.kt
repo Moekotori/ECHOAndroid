@@ -7,6 +7,16 @@ import org.junit.Test
 
 class LibraryFolderWatchPolicyTest {
     @Test
+    fun failedScanRecordsAttemptAndKeepsLastSuccess() {
+        val folder = tree("content://tree/a", "primary:A", lastScanEpochMs = 1_000L)
+        val updated = LibraryFolderWatchPolicy.markScanned(listOf(folder), folder.uri, 50_000L, succeeded = false)
+        assertEquals(1_000L, updated.single().lastScanEpochMs)
+        assertEquals(50_000L, updated.single().lastScanAttemptEpochMs)
+        assertEquals(emptyList<WatchedLibraryTree>(), LibraryFolderWatchPolicy.treesDueForAutoScan(
+            updated, 51_000L, storageBusy = false, lightweight = false, enabled = true,
+        ))
+    }
+    @Test
     fun documentIdCoversNestedPathsAndVolumeRoots() {
         assertTrue(LibraryFolderWatchPolicy.documentIdCovers("primary:Music", "primary:Music"))
         assertTrue(LibraryFolderWatchPolicy.documentIdCovers("primary:Music", "primary:Music/Album"))

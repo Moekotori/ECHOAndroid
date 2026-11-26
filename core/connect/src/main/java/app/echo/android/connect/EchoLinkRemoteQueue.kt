@@ -69,6 +69,11 @@ internal class EchoLinkRemoteQueue(
             isLoading = false, isLoadingMore = false, isMoving = false)
     }
     fun refresh(keepError: String? = null) { cancel(); load(1, requestError = keepError) }
+    fun refreshAfterMutation() { if (watching) reloadWindow() }
+    fun resetForServerRestart() {
+        cancel(clear = true)
+        if (watching) load(1)
+    }
     fun loadMore() {
         val current = state.value
         if (job?.isActive == true || current.unsupported || lastLoadedPage.toLong() * current.pageSize >= current.totalCount) return
@@ -149,6 +154,10 @@ internal class EchoLinkRemoteQueue(
             try {
                 val response = transport.sendCommand(target, EchoRemoteCommand.QueueMove(queueId, toIndex, revision))
                 if (request != generation || !EchoLinkRequestPolicy.isSameEndpoint(endpoint(), target)) return@launch
+                if (target.supportsCompanionPlaybackControls) {
+                    reloadWindow()
+                    return@launch
+                }
                 val playback = response?.playback
                 val nextRevision = playback?.queue?.revision
                 val from = current.items.indexOfFirst { it.queueId == queueId }

@@ -2,6 +2,7 @@ package app.echo.android.connect
 
 import app.echo.android.model.connect.EchoRemoteAudioFormat
 import app.echo.android.model.connect.EchoRemoteCommand
+import app.echo.android.model.connect.EchoRemoteEndpoint
 import app.echo.android.model.connect.EchoRemoteStreamItem
 import app.echo.android.model.connect.EchoRemoteTrack
 import org.json.JSONArray
@@ -15,11 +16,14 @@ internal fun EchoRemoteCommand.toJson(): JSONObject {
         EchoRemoteCommand.Previous -> json.put("command", "previous")
         EchoRemoteCommand.Stop -> json.put("command", "stop")
         is EchoRemoteCommand.PlayQueueItem -> json.put("command", "playQueueItem").put("queueId", queueId)
+        is EchoRemoteCommand.RemoveQueueItem -> json.put("command", "removeQueueItem").put("queueId", queueId)
+        is EchoRemoteCommand.SetPlaybackRate -> json.put("command", "setPlaybackRate").put("rate", rate.coerceIn(0.5f, 2f))
         is EchoRemoteCommand.QueueMove -> json.put("command", "queueMove").put("queueId", queueId)
             .put("toIndex", toIndex).put("expectedRevision", expectedRevision)
         is EchoRemoteCommand.SeekTo -> {
             json.put("command", "seekTo")
             json.put("positionMs", positionMs)
+            json.putOpt("playbackId", playbackId)
         }
         is EchoRemoteCommand.SetVolume -> {
             json.put("command", "setVolume")
@@ -46,6 +50,7 @@ internal fun EchoRemoteCommand.toJson(): JSONObject {
             json.put("startTrackId", startTrackId)
             json.put("output", "pc")
             startIndex?.let { json.put("startIndex", it) }
+            positionMs?.let { json.put("positionMs", it) }
         }
         is EchoRemoteCommand.PlayRemoteStream -> {
             json.put("command", "playRemoteStream")
@@ -68,6 +73,26 @@ internal fun EchoRemoteCommand.toJson(): JSONObject {
         }
     }
     return json
+}
+
+internal fun EchoRemoteCommand.toV2PlaybackAction(endpoint: EchoRemoteEndpoint): JSONObject? {
+    if (!endpoint.supportsV2Events) return null
+    val action = JSONObject()
+    when (this) {
+        is EchoRemoteCommand.SetPlaybackOrder -> action.put("action", "setPlaybackOrder").put("mode", mode.wireValue)
+        is EchoRemoteCommand.PlayQueueItem -> {
+            if (!endpoint.usesGpuiCompanion) return null
+            action.put("action", "playQueueItem").put("queueId", queueId)
+        }
+        is EchoRemoteCommand.RemoveQueueItem -> action.put("action", "removeQueueItem").put("queueId", queueId)
+        is EchoRemoteCommand.SetPlaybackRate -> action.put("action", "setPlaybackRate").put("rate", rate.coerceIn(0.5f, 2f))
+        is EchoRemoteCommand.SeekTo -> {
+            if (!endpoint.usesGpuiCompanion || playbackId == null) return null
+            action.put("action", "seek").put("positionMs", positionMs).put("playbackId", playbackId)
+        }
+        else -> return null
+    }
+    return action.put("requestId", java.util.UUID.randomUUID().toString())
 }
 
 private fun EchoRemoteTrack.toCommandJson(): JSONObject = JSONObject()

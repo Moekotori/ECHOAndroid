@@ -2,9 +2,9 @@
 
 Android 多模块播放器。包名 `app.echo.android`。JDK 21，compileSdk / targetSdk 37。
 
-PC 端是独立产品 **ECHOSteam**，仓库永远是 [https://github.com/moekotori/echosteam](https://github.com/moekotori/echosteam)。不要用其他 GitHub 地址、镜像、旧目录名或本地盘符（例如 `G:\ECHO-main`）代替。
+PC 端的 Echo Link 以 [ECHOgpui](https://github.com/Moekotori/ECHOgpui) 最新上游代码为准。核对协议或行为时只查阅 ECHOgpui 仓库。
 
-本仓库只改 Android。PC 播放器、Echo Link 服务端、PC 曲库与 PC 端配对 UI 在 echosteam。未明确要求改 PC 时，不要 clone、改写或把 Electron/TypeScript 实现拷进本仓库。
+本仓库只改 Android。PC 播放器、Echo Link 服务端、PC 曲库与 PC 配对 UI 的实现见 ECHOgpui。未明确要求改 PC 时，只读核对上游实现，不修改 PC 代码，也不把 PC 实现复制到本仓库。
 
 ## 大改动先列计划
 
@@ -14,7 +14,7 @@ PC 端是独立产品 **ECHOSteam**，仓库永远是 [https://github.com/moekot
 
 - 新 Gradle 模块、新功能面、或一次改动跨 3 个以上模块
 - 播放 / USB / PCM / 均衡器 / 通知热路径
-- Echo Link 协议、配对契约、或会迫使 echosteam 跟着改的接口
+- Echo Link 协议、配对契约、或需要 ECHOgpui 配合改动的接口
 - `:core:model` 公共类型、Room schema、模块依赖图
 - 大规模搬迁、重命名、拆合文件、或把职责从 `:app` 再拆一轮
 
@@ -22,7 +22,7 @@ PC 端是独立产品 **ECHOSteam**，仓库永远是 [https://github.com/moekot
 
 1. 要做成什么，明确不做的范围
 2. 改哪些模块、主要文件（新增的文件写归属模块）
-3. 对外 API / 协议是否变化；若变，Android 与 echosteam 各自要改什么
+3. 对外 API / 协议是否变化；若变，Android 与 ECHOgpui 各自要改什么
 4. 性能风险：主线程、音频热路径、内存、耗电、列表重组
 5. 怎么验证：哪条 Gradle、哪些单测；不默认加仪器测试
 
@@ -48,13 +48,13 @@ CI（`.github/workflows/ci.yml`）跑同样的 `checkModules`、单元测试和 
 
 ## Echo PC / Echo Link
 
-- PC 仓库：**永远** `https://github.com/moekotori/echosteam`
+- PC Echo Link 仓库：[ECHOgpui](https://github.com/Moekotori/ECHOgpui)
 - Android 默认是客户端：发现、配对、拉曲库预览、遥控、拉流播放；用户开启手机曲库共享时，也提供有界、只读的 LAN 曲库与原文件流服务（见 `docs/echo-link-phone-library.md`）
 - PC 是服务端：LAN HTTP、配对 token、曲库查询、PCM/流、PC 本机播放；手机主动登记共享后，PC 可作为客户端访问手机曲库
 - 协议形状放 `:core:model` 的 connect 包；传输与解析放 `:core:connect`；Connect UI 放 `:feature:connect`；会话接线放 `:app`
-- 改协议默认向后兼容。破坏性变更必须先写进计划，并写清 echosteam 对应改动；不要只改手机端让 PC 静默坏掉
-- `ECHO_LINK_PC_PROMPT.md` / `ECHO_LINK_PC_PHASE2_PROMPT.md` 是给 PC 仓库看的契约草稿。其中旧本地路径作废，PC 仓库以 GitHub 为准
-- 需要改 PC 时：先在计划里写 echosteam 的改动点，再动那个仓库；不要把 PC 代码以“方便对照”为名复制进 Android
+- 改协议默认向后兼容。破坏性变更必须先写进计划，并写清 ECHOgpui 对应改动；不要只改手机端让 PC 静默坏掉
+- `ECHO_LINK_PC_PROMPT.md` / `ECHO_LINK_PC_PHASE2_PROMPT.md` 是历史契约草稿。协议与行为以 ECHOgpui 最新上游实现为准
+- 用户明确要求改 PC 时，先在计划里写 ECHOgpui 的改动点，再到该仓库实施
 
 ## 模块
 

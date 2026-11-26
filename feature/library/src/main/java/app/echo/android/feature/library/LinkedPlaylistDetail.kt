@@ -31,6 +31,7 @@ internal fun LinkedLikedSongsPage(
     onBack: () -> Unit,
     onPlay: (List<EchoRemoteTrack>, Int) -> Unit,
     modifier: Modifier = Modifier,
+    playbackOnPc: Boolean = false,
 ) {
     var attempt by remember { mutableIntStateOf(0) }
     val load by rememberUpdatedState(loadTracks)
@@ -56,6 +57,7 @@ internal fun LinkedLikedSongsPage(
         onBack = onBack,
         onPlay = onPlay,
         modifier = modifier,
+        playbackOnPc = playbackOnPc,
     )
 }
 
@@ -70,6 +72,7 @@ internal fun LinkedPlaylistDetailPage(
     onPlay: (List<EchoRemoteTrack>, Int) -> Unit,
     modifier: Modifier = Modifier,
     likedSongs: Boolean = false,
+    playbackOnPc: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val play by rememberUpdatedState(onPlay)
@@ -89,7 +92,7 @@ internal fun LinkedPlaylistDetailPage(
         }
     }
     val colors = rememberPlaylistDetailColors()
-    val firstPlayable = remember(tracks) { tracks.indexOfFirst { it.canPlayOnPhone && !it.id.isNullOrBlank() } }
+    val firstPlayable = remember(tracks, playbackOnPc) { tracks.indexOfFirst { it.canPlayInLinkedPlaylist(playbackOnPc) } }
     val duration = remember(tracks, summary.trackCount) {
         if (tracks.size == summary.trackCount) tracks.sumOf { it.durationMs.coerceAtLeast(0) } else 0L
     }
@@ -117,7 +120,7 @@ internal fun LinkedPlaylistDetailPage(
                 onShuffle = {
                     scope.launch {
                         val queue = withContext(Dispatchers.Default) {
-                            tracks.filter { it.canPlayOnPhone && !it.id.isNullOrBlank() }.shuffled()
+                            tracks.filter { it.canPlayInLinkedPlaylist(playbackOnPc) }.shuffled()
                         }
                         if (queue.isNotEmpty()) play(queue, 0)
                     }
@@ -149,3 +152,6 @@ internal fun LinkedPlaylistDetailPage(
         }
     }
 }
+
+private fun EchoRemoteTrack.canPlayInLinkedPlaylist(playbackOnPc: Boolean): Boolean =
+    !id.isNullOrBlank() && (playbackOnPc || canPlayOnPhone)

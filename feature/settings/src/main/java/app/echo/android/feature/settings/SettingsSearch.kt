@@ -57,7 +57,7 @@ internal data class SettingsSearchResult(
 }
 
 private val audioSettingsSearchAnchors = setOf(
-    R.string.audio_output_title, R.string.audio_focus_title, R.string.audio_output_reset,
+    R.string.audio_output_title, R.string.mix_with_other_apps_title, R.string.audio_output_reset,
     R.string.listening_interruption, R.string.manual_fade_title, R.string.effects_panel_title,
     R.string.settings_replay_gain, R.string.settings_replay_gain_mode, R.string.eq_preamp,
     R.string.settings_section_transition, R.string.settings_gapless, R.string.settings_track_fade,
@@ -202,8 +202,8 @@ private val indexedSettings = listOf(
     item(SettingsCategory.Playback, R.string.audio_output_title),
     item(SettingsCategory.Playback, R.string.audio_behavior_title),
     item(SettingsCategory.Playback, R.string.audio_reset_section),
-    item(SettingsCategory.Playback, R.string.audio_focus_title,
-        keywords = *intArrayOf(R.string.audio_focus_detail)),
+    item(SettingsCategory.Playback, R.string.mix_with_other_apps_title,
+        keywords = *intArrayOf(R.string.audio_focus_title, R.string.mix_with_other_apps_detail)),
     item(SettingsCategory.Playback, R.string.audio_output_reset,
         keywords = *intArrayOf(R.string.audio_output_reset_detail)),
     item(SettingsCategory.Playback, R.string.settings_gapless,

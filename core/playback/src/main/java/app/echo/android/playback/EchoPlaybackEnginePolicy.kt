@@ -56,6 +56,9 @@ class EchoPlaybackEnginePolicy(
     private val echoLinkRefreshAttemptAtMs = mutableMapOf<String, Long>()
     private val echoLinkRefreshInFlight = mutableSetOf<String>()
     private var echoLinkPrefetchJob: Job? = null
+    private val libraryQueue = EchoLibraryQueueContinuation(
+        EchoPlaybackProcessRuntime.scope, ::mergeQueueLookups, ::retainQueueLookups,
+    )
 
     fun attachTo(player: Player) {
         if (attachedPlayer === player) return
@@ -85,6 +88,7 @@ class EchoPlaybackEnginePolicy(
     }
 
     fun detach() {
+        libraryQueue.clear()
         attachedPlayer?.removeListener(this)
         attachedPlayer = null
         usbTransitionGeneration += 1
@@ -97,6 +101,7 @@ class EchoPlaybackEnginePolicy(
     }
 
     fun replaceQueueLookups(tracks: List<EchoTrack>) {
+        libraryQueue.clear()
         sampleRatesByMediaId.clear()
         replayGainUrisByMediaId.clear()
         replayGainTagsByMediaId.clear()
@@ -105,6 +110,10 @@ class EchoPlaybackEnginePolicy(
         echoLinkPrefetchJob = null
         resetEchoLinkStreamRefresh()
         tracks.forEach(::mergeQueueLookups)
+    }
+
+    fun continueLibraryQueue(items: List<MediaItem>, loadNext: suspend () -> EchoLibraryQueuePage) {
+        libraryQueue.replace(attachedPlayer, items, loadNext)
     }
 
     fun resetEchoLinkStreamRefresh(mediaId: String? = null) {
@@ -241,6 +250,12 @@ class EchoPlaybackEnginePolicy(
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.containsAny(
+                Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+            )) {
+            libraryQueue.onPlayerChanged(player, timelineChanged = events.contains(Player.EVENT_TIMELINE_CHANGED))
+        }
         if (events.contains(Player.EVENT_AUDIO_SESSION_ID)) {
             applyReplayGain()
         }
@@ -558,6 +573,7 @@ class EchoPlaybackEnginePolicy(
             repeatAll = player.repeatMode == Player.REPEAT_MODE_ALL,
             consecutiveErrorSkips = consecutiveErrorSkips,
             shuffledNextIndex = shuffledNextIndex,
+            shuffleEnabled = player.shuffleModeEnabled,
         ) ?: return
         consecutiveErrorSkips += 1
         player.seekTo(targetIndex, 0L)

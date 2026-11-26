@@ -52,7 +52,7 @@ internal fun LibraryTrackEntity.expandLocalCue(
         mimeType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT) in
         setOf("audio/ape", "audio/x-ape", "audio/x-monkeys-audio", "audio/x-wavpack", "audio/wavpack", "audio/tta", "audio/x-tta", "audio/tak", "audio/x-tak")
     if (!isFlac && !isApeTagContainer) null else {
-        val input = resolver.openInputStream(Uri.parse(CueSheetPolicy.playbackUri(contentUri)))
+        val input = resolver.openLocalTagInput(Uri.parse(CueSheetPolicy.playbackUri(contentUri)))
             ?: throw IOException("Cannot open embedded CUE metadata")
         input.use { if (isFlac) FlacEmbeddedCueReader.readChecked(it) else ApeTagReader.readCueChecked(it) }
     }

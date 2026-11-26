@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">Параметры аудио</string>
     <string name="track_info_section_file">Сведения о файле</string>
     <string name="track_info_missing_fields">Незаполненные поля (%1$d)</string>
+    <string name="track_info_album_replay_gain">ReplayGain альбома</string>
+    <string name="track_info_embedded_rating">Встроенная оценка</string>
+    <string name="track_info_tag_tail_unavailable">Не удалось прочитать теги в конце файла</string>
 </resources>

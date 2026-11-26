@@ -25,6 +25,8 @@ internal object AudioFileTagRewriter {
         mimeType: String? = null,
     ): AudioTagRewriteStatus {
         if (fields.title.isBlank() || fields.artist.isBlank()) return AudioTagRewriteStatus.InvalidSource
+        val ape = source.inputStream().use { input -> isApeTagSource(input.tagBytes(10) ?: return@use false, input) }
+        if (ape) return ApeTagRewriter.rewrite(source, destination, fields)
         ContainerTagRewrite.rewriteFile(source, destination, fields)?.let { return it }
         if (WavTagRewriter.isWavFile(source, mimeType)) {
             return WavTagRewriter.rewriteFile(source, destination, fields)
@@ -53,7 +55,7 @@ internal object AudioFileTagRewriter {
                 WavTagRewriter.rewrite(PrefixInputStream(peek.copyOf(peeked), input), output, fields)
             looksLikeMp4(peek, peeked) || looksLikeOgg(peek, peeked) ->
                 ContainerTagRewrite.rewrite(PrefixInputStream(peek.copyOf(peeked), input), output, fields)
-            looksLikeMp3Frame(peek, peeked) || mimeLooksLikeMp3(mimeType) -> {
+            looksLikeMp3Frame(peek, peeked) -> {
                 output.write(buildId3Tag(majorVersion = 4, frames = emptyList(), fields = fields))
                 copyMp3WithUpdatedLegacyTags(PrefixInputStream(peek.copyOf(peeked), input), output, fields)
                 AudioTagRewriteStatus.Written
@@ -62,12 +64,19 @@ internal object AudioFileTagRewriter {
         }
     }
 
-    fun readFields(input: InputStream): AudioTagFields? {
+    fun readFields(
+        input: InputStream,
+        onApe: ((EchoApeScanInfo?) -> Unit)? = null,
+        onApeFailure: ((java.io.IOException) -> Unit)? = null,
+    ): AudioTagFields? {
         val peek = ByteArray(10)
         val peeked = readFully(input, peek)
         if (peeked <= 0) return null
         if (peeked >= 4 && peek.decodeToString(0, 4) in setOf("MAC ", "wvpk", "TTA1", "tBaK")) {
-            val ape = try { ApeTagReader.read(input) } catch (_: java.io.IOException) { null }
+            if (onApe != null && peek.decodeToString(0, 4) == "MAC ") {
+                onApe(EchoApeMetadata.read(PrefixInputStream(peek.copyOf(peeked), input)))
+            }
+            val ape = readApeFields(input, onApeFailure)
             return mergeAudioTags(ape, readId3v1(input, peek.copyOf(peeked)))
         }
         if (peeked >= 4 && peek.copyOfRange(0, 4).contentEquals(LocalAudioContainerMetadata.AsfHeader.copyOfRange(0, 4))) {
@@ -81,7 +90,7 @@ internal object AudioFileTagRewriter {
             return EchoDsdMetadata.read(PrefixInputStream(peek.copyOf(peeked), input))?.tags
         }
         val id3v1 = readId3v1(input, peek.copyOf(peeked))
-        val id3 = if (isId3(peek, peeked)) readId3ThenMaybeWav(peek, input) else null
+        val id3 = if (isId3(peek, peeked)) readId3ThenMaybeWav(peek, input, onApe, onApeFailure) else null
         return mergeAudioTags(id3, id3v1)
     }
 
@@ -167,6 +176,18 @@ internal object AudioFileTagRewriter {
 
     private fun String.hanCount(): Int = count { it in '\u3400'..'\u4DBF' || it in '\u4E00'..'\u9FFF' }
 
+    /** Update an existing legacy header so it cannot reintroduce APE fields the user clears. */
+    internal fun updatedLeadingApeId3(input: InputStream, fields: AudioTagFields): ByteArray? {
+        val header = input.tagBytes(10) ?: throw java.io.IOException("Incomplete APE header")
+        if (!isId3(header, header.size)) return null
+        val parsed = parseId3(header, input) ?: throw java.io.IOException("Invalid leading APE ID3 tag")
+        if (hasId3Footer(header) && !input.skipTagBytes(10)) throw java.io.IOException("Incomplete APE ID3 footer")
+        return buildId3Tag(parsed.majorVersion, parsed.frames, fields)
+    }
+
+    private fun hasId3Footer(header: ByteArray): Boolean =
+        header[3].toInt() == 4 && header[5].toInt() and 16 != 0
+
     private fun rewriteId3(
         header: ByteArray,
         input: InputStream,
@@ -201,14 +222,31 @@ internal object AudioFileTagRewriter {
         return fieldsFromId3Frames(parsed.frames.map { Id3Frame(it.id, it.flags, it.payload) }, parsed.version)
     }
 
-    private fun readId3ThenMaybeWav(header: ByteArray, input: InputStream): AudioTagFields? {
+    private fun readApeFields(input: InputStream, onFailure: ((java.io.IOException) -> Unit)?): AudioTagFields? =
+        try {
+            ApeTagReader.readChecked(input)
+        } catch (error: java.io.IOException) {
+            onFailure?.invoke(error)
+            null
+        }
+
+    private fun readId3ThenMaybeWav(
+        header: ByteArray,
+        input: InputStream,
+        onApe: ((EchoApeScanInfo?) -> Unit)?,
+        onApeFailure: ((java.io.IOException) -> Unit)?,
+    ): AudioTagFields? {
         val id3 = readId3Fields(header, input)
+        if (hasId3Footer(header) && !input.skipTagBytes(10)) return id3
         val next = ByteArray(12)
         val read = try { readFully(input, next) } catch (_: java.io.IOException) { return id3?.takeUnless { it.isBlank() } }
         if (isFlac(next, read)) return mergeAudioTags(id3, readFlacFields(next, read, input))
         if (read >= 4 && next.decodeToString(0, 4) in setOf("MAC ", "wvpk", "TTA1", "tBaK")) {
-            val ape = try { ApeTagReader.read(input) } catch (_: java.io.IOException) { null }
-            return mergeAudioTags(id3, ape)
+            if (onApe != null && next.decodeToString(0, 4) == "MAC ") {
+                onApe(EchoApeMetadata.read(PrefixInputStream(next.copyOf(read), input)))
+            }
+            val ape = readApeFields(input, onApeFailure)
+            return if (next.decodeToString(0, 4) == "MAC ") mergeAudioTags(ape, id3) else mergeAudioTags(id3, ape)
         }
         if (!looksLikeWaveContainer(next, read)) return id3?.takeUnless { it.isBlank() }
         val wav = readWavFields(PrefixInputStream(next.copyOf(read), input))
@@ -935,11 +973,13 @@ internal object AudioFileTagRewriter {
             bytes[2] == 'a'.code.toByte() &&
             bytes[3] == 'C'.code.toByte()
 
-    private fun looksLikeMp3Frame(bytes: ByteArray, n: Int): Boolean {
-        if (n < 2) return false
-        val first = bytes[0].toInt() and 0xFF
+    internal fun looksLikeMp3Frame(bytes: ByteArray, n: Int): Boolean {
+        if (n < 4) return false
         val second = bytes[1].toInt() and 0xFF
-        return first == 0xFF && (second and 0xE0) == 0xE0
+        val third = bytes[2].toInt() and 0xFF
+        return bytes[0] == (-1).toByte() && second and 0xE0 == 0xE0 &&
+            second and 0x18 != 0x08 && second and 0x06 != 0 &&
+            third and 0xF0 != 0xF0 && third and 0x0C != 0x0C
     }
 
     private fun looksLikeMp4(bytes: ByteArray, n: Int): Boolean =
@@ -966,10 +1006,6 @@ internal object AudioFileTagRewriter {
             bytes[2] == 'F'.code.toByte() &&
             bytes[3] == 'F'.code.toByte()
 
-    private fun mimeLooksLikeMp3(mimeType: String?): Boolean {
-        val mime = mimeType.orEmpty().lowercase()
-        return mime.contains("mpeg") || mime == "audio/mp3" || mime == "audio/x-mpeg"
-    }
 
     private fun decodeUnsync(data: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(data.size)

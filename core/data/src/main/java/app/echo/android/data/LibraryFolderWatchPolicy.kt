@@ -15,6 +15,7 @@ data class WatchedLibraryTree(
     val excludeNonMusicFolders: Boolean = LibraryScanOptions().excludeNonMusicFolders,
     val excludeHiddenFolders: Boolean = LibraryScanOptions().excludeHiddenFolders,
     val rules: LibraryFolderScanRules = LibraryFolderScanRules(),
+    val lastScanAttemptEpochMs: Long = lastScanEpochMs,
 )
 
 object LibraryFolderWatchPolicy {
@@ -23,6 +24,7 @@ object LibraryFolderWatchPolicy {
     const val ForegroundDebounceMs = 1_200L
     const val AutoRescanMinIntervalMs = 30_000L
     const val LightweightAutoRescanMinIntervalMs = 120_000L
+    const val FailedScanRetryDelayMs = 10_000L
 
     fun autoRescanMinIntervalMs(lightweight: Boolean): Long =
         if (lightweight) LightweightAutoRescanMinIntervalMs else AutoRescanMinIntervalMs
@@ -58,7 +60,10 @@ object LibraryFolderWatchPolicy {
         if (parent != null) {
             return existing.map { tree ->
                 if (tree.uri == parent.uri) {
-                    tree.copy(lastScanEpochMs = maxOf(tree.lastScanEpochMs, nextIncoming.lastScanEpochMs))
+                    tree.copy(
+                        lastScanEpochMs = maxOf(tree.lastScanEpochMs, nextIncoming.lastScanEpochMs),
+                        lastScanAttemptEpochMs = maxOf(tree.lastScanAttemptEpochMs, nextIncoming.lastScanAttemptEpochMs),
+                    )
                 } else {
                     tree
                 }
@@ -102,17 +107,21 @@ object LibraryFolderWatchPolicy {
         if (!enabled || storageBusy || trees.isEmpty()) return emptyList()
         val minInterval = autoRescanMinIntervalMs(lightweight)
         return trees
-            .filter { it.rules.watch && nowEpochMs - it.lastScanEpochMs >= minInterval }
-            .sortedBy { it.lastScanEpochMs }
+            .filter { it.rules.watch && nowEpochMs - it.lastScanAttemptEpochMs >= minInterval }
+            .sortedBy { it.lastScanAttemptEpochMs }
     }
 
     fun markScanned(
         trees: List<WatchedLibraryTree>,
         uri: String,
         nowEpochMs: Long,
+        succeeded: Boolean = true,
     ): List<WatchedLibraryTree> =
         trees.map { tree ->
-            if (tree.uri == uri) tree.copy(lastScanEpochMs = nowEpochMs) else tree
+            if (tree.uri == uri) tree.copy(
+                lastScanEpochMs = if (succeeded) nowEpochMs else tree.lastScanEpochMs,
+                lastScanAttemptEpochMs = nowEpochMs,
+            ) else tree
         }
 
     fun scanMadeLibraryChanges(inserted: Int, updated: Int, deleted: Int): Boolean =
@@ -154,6 +163,8 @@ internal fun parseWatchedLibraryTrees(value: String?): List<WatchedLibraryTree> 
                         uri = uri,
                         documentId = LibraryFolderWatchPolicy.normalizeDocumentId(documentId),
                         lastScanEpochMs = obj.optLong("lastScanEpochMs", 0L).coerceAtLeast(0L),
+                        lastScanAttemptEpochMs = obj.optLong("lastScanAttemptEpochMs", obj.optLong("lastScanEpochMs", 0L))
+                            .coerceAtLeast(0L),
                         minDurationMs = obj.optLong("minDurationMs", LibraryScanOptions().minDurationMs)
                             .coerceAtLeast(0L),
                         minSizeBytes = obj.optLong("minSizeBytes", LibraryScanOptions().minSizeBytes)
@@ -181,6 +192,7 @@ internal fun formatWatchedLibraryTrees(trees: List<WatchedLibraryTree>): String 
                 put("uri", tree.uri)
                 put("documentId", tree.documentId)
                 put("lastScanEpochMs", tree.lastScanEpochMs)
+                put("lastScanAttemptEpochMs", tree.lastScanAttemptEpochMs)
                 put("minDurationMs", tree.minDurationMs)
                 put("minSizeBytes", tree.minSizeBytes)
                 put("excludeNonMusicFolders", tree.excludeNonMusicFolders)

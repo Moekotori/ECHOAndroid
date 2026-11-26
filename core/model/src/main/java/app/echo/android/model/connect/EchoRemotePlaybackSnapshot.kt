@@ -16,4 +16,8 @@ data class EchoRemotePlaybackSnapshot(
     val supportsAtomicPhoneQueue: Boolean = false,
     val supportsSourceRanges: Boolean = false,
     val queueIdentityAvailable: Boolean = false,
+    val playbackId: String? = null,
+    val playbackRate: Float = 1f,
+    val playlistRevision: Long? = null,
+    val playbackEpoch: String? = null,
 )

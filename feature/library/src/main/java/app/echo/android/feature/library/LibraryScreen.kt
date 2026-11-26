@@ -211,6 +211,7 @@ fun LibraryScreen(
     linkedLibraryAvailable: Boolean,
     linkedLibraryState: StateFlow<EchoRemoteLibraryState>,
     linkedLibraryOnly: Boolean = false,
+    linkedPlaybackOnPc: Boolean = false,
     linkedEndpointId: String? = null,
     selectedLibrarySourceId: String,
     artists: Flow<PagingData<ArtistSummary>>,
@@ -269,7 +270,6 @@ fun LibraryScreen(
     onLoadMoreLinkedPlaylists: () -> Unit = {},
     onChangeLinkedFolderPage: (Int) -> Unit = {},
     onPlayLinkedQueue: (List<EchoRemoteTrack>, Int) -> Unit,
-    onPlayLinkedPlaylist: (List<EchoRemoteTrack>, Int) -> Unit,
     onPlayLinkedQueueOnPc: ((List<EchoRemoteTrack>, Int) -> Unit)? = null,
     onPlayTrack: (EchoTrack, LibraryPlaybackOrigin) -> Unit,
     onPlayNext: (EchoTrack) -> Unit = {},
@@ -1188,7 +1188,8 @@ fun LibraryScreen(
             is LibraryDetailTransitionTarget.LinkedPlaylist -> {
                 val close = { selectedLinkedPlaylist = null }
                 if (target.likedSongs) {
-                    LinkedLikedSongsPage(target.playlist, onLoadLinkedLikedTracks, close, onPlayLinkedPlaylist)
+                    LinkedLikedSongsPage(target.playlist, onLoadLinkedLikedTracks, close, onPlayLinkedQueue,
+                        playbackOnPc = linkedPlaybackOnPc)
                 } else {
                     val linkedState by linkedLibraryState.collectAsState()
                     val artwork = rememberLinkedPlaylistArtwork(target.playlist, LocalEchoPageInteractive.current, onLoadLinkedPlaylistArtwork)
@@ -1199,7 +1200,8 @@ fun LibraryScreen(
                         error = linkedState.error,
                         onBack = close,
                         onRetry = { onOpenLinkedPlaylist(target.playlist) },
-                        onPlay = onPlayLinkedPlaylist,
+                        onPlay = onPlayLinkedQueue,
+                        playbackOnPc = linkedPlaybackOnPc,
                     )
                 }
             }

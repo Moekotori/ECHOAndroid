@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">Détails audio</string>
     <string name="track_info_section_file">Détails du fichier</string>
     <string name="track_info_missing_fields">Champs non renseignés (%1$d)</string>
+    <string name="track_info_album_replay_gain">ReplayGain de l’album</string>
+    <string name="track_info_embedded_rating">Note intégrée</string>
+    <string name="track_info_tag_tail_unavailable">Impossible de lire les tags en fin de fichier</string>
 </resources>

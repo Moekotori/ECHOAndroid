@@ -21,7 +21,13 @@ import app.echo.android.model.library.LibraryScanProgress
 import app.echo.android.model.library.LibraryScanPhase
 
 /** Presentation of an already authorized directory; I/O and permissions belong to the app host. */
-data class AddMusicFolder(val uri: String, val path: String, val lastScanLabel: String?, val watch: Boolean)
+data class AddMusicFolder(
+    val uri: String,
+    val path: String,
+    val lastScanLabel: String?,
+    val watch: Boolean,
+    val lastAttemptFailed: Boolean = false,
+)
 
 @Composable
 fun AddMusicScreen(
@@ -36,6 +42,7 @@ fun AddMusicScreen(
     onScanFolder: () -> Unit,
     onScanAll: () -> Unit,
     onRescanFolder: (String) -> Unit,
+    onRereadFolderTags: (String) -> Unit,
     onRemoveFolder: (String) -> Unit,
     onEditFolder: (String) -> Unit,
     onSaveOptions: (LibraryScanOptions, onSaved: () -> Unit) -> Unit,
@@ -114,6 +121,7 @@ fun AddMusicScreen(
                 AddMusicFolderRow(folder, enabled, autoRescan && folder.watch,
                     onEdit = { onEditFolder(folder.uri) },
                     onRescan = { onRescanFolder(folder.uri) },
+                    onRereadTags = { onRereadFolderTags(folder.uri) },
                     onRemove = { folderToRemove = folder.uri })
             }
             item("other-imports") {

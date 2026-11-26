@@ -16,7 +16,11 @@ internal object EchoJsonLyricsParser {
         }
         val payload = root.optJSONObject("lyrics") ?: root
         val rows = payload.optJSONArray("lines")
-        if (rows != null) return parseLines(rows, source).copy(offsetMs = payload.milliseconds("offsetMs") ?: 0L)
+        if (rows != null) {
+            val lyrics = parseLines(rows, source)
+            val offset = payload.milliseconds("offsetMs") ?: 0L
+            return if (offset == 0L) lyrics else lyrics.withUserOffset(offset).copy(metadata = lyrics.metadata)
+        }
 
         fun embedded(key: String): EchoLyrics? {
             val raw = root.optJSONObject(key)?.string("lyric") ?: root.string(key)

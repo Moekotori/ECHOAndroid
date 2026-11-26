@@ -52,7 +52,11 @@ fun TrackInfoDialog(
     var rating by remember(track.id, track.rating) { mutableIntStateOf(track.rating) }
     var showRating by rememberSaveable(track.id) { mutableStateOf(false) }
     val artistLabel = stringResource(L10nR.string.feature_library_go_to_artist)
-    val sections = trackInfoSections(track, audioFormat)
+    val fileTags by produceState<TrackInfoFileTags?>(null, track.uri, track.dateModifiedSeconds, mediaTools) {
+        value = null
+        value = mediaTools?.inspectFileTags?.invoke(track)
+    }
+    val sections = trackInfoSections(track, audioFormat, fileTags)
     var playlistRetry by remember(track.id) { mutableIntStateOf(0) }
     val membership by rememberTrackInfoPlaylists(track, mediaTools, playlistRetry)
     val playlists = membership.playlists.orEmpty()

@@ -12,6 +12,8 @@ data class EchoRemoteEndpoint(
     val pairingSecret: String? = null,
     val supportsV2Events: Boolean = false,
     val libraryOnly: Boolean = false,
+    val usesGpuiCompanion: Boolean = false,
+    val supportsCompanionPlaybackControls: Boolean = false,
 ) {
     val needsV2PairExchange: Boolean
         get() = !pairingId.isNullOrBlank() && !pairingSecret.isNullOrBlank()

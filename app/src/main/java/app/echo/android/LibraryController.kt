@@ -46,6 +46,7 @@ import app.echo.android.model.library.LibraryTrackSortMode
 import app.echo.android.model.library.LibraryTrackFilter
 import app.echo.android.model.settings.EchoEffectivePerformanceMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -251,6 +252,7 @@ internal class LibraryController(
         clearingLocalIndex = true
         try {
             foregroundWatchJob?.cancelAndJoin()
+            clearWatchedFolderRetries()
             pendingAutoWatch = false
             pendingManualScan = null
             pendingMediaStoreRefresh = false
@@ -277,7 +279,10 @@ internal class LibraryController(
     private var remoteScanJob: Job? = null
     private var sampleRateBackfillJob: Job? = null
     private var foregroundWatchJob: Job? = null
-    private var autoWatchRunning = false
+    private var watchedFolderRetryJob: Job? = null
+    private val watchedFolderRetries = mutableMapOf<String, Long>()
+    private var activeAutoScan: AutomaticScan? = null
+    private enum class AutomaticScan { MediaStore, WatchedFolders }
     private var pendingAutoWatch = false
     private var pendingManualScan: (suspend () -> Unit)? = null
     private var pendingMediaStoreRefresh = false
@@ -381,6 +386,14 @@ internal class LibraryController(
         drainPendingScans()
     }
 
+    fun onPlaybackStorageBusy() {
+        sampleRateBackfillJob?.cancel()
+        val source = activeAutoScan ?: return
+        val job = scanJob?.takeIf { it.isActive } ?: return
+        deferAutomaticScan(source)
+        job.cancel()
+    }
+
     fun onForeground() {
         libraryForeground = true
         if (folderChangeObserverJob == null) {
@@ -401,6 +414,8 @@ internal class LibraryController(
         folderChangeObserverJob?.cancel()
         folderChangeObserverJob = null
         clearPendingFolderCheck()
+        watchedFolderRetryJob?.cancel()
+        if (activeAutoScan == AutomaticScan.WatchedFolders) scanJob?.cancel()
     }
 
     private fun onWatchedFolderChanged() {
@@ -420,7 +435,8 @@ internal class LibraryController(
 
     fun cancelWatchedFolderRescan() {
         clearPendingFolderCheck()
-        if (autoWatchRunning) scanJob?.cancel()
+        clearWatchedFolderRetries()
+        if (activeAutoScan == AutomaticScan.WatchedFolders) scanJob?.cancel()
     }
 
     private fun clearPendingFolderCheck() {
@@ -447,7 +463,7 @@ internal class LibraryController(
         settingsStore.rememberWatchedLibraryTree(treeUri.toString(), documentId, rules)
     }
 
-    fun refreshLibraryFolder(treeUri: Uri) {
+    fun refreshLibraryFolder(treeUri: Uri, forceMetadataRead: Boolean = false) {
         val folder = MediaStoreAudioFolder.fromTreeUri(treeUri)
         if (folder == null) {
             val message = "Unsupported folder source. Please choose a local music folder or scan all audio."
@@ -462,8 +478,8 @@ internal class LibraryController(
         if (folder.treeUri == null) {
             refreshLibrary(relativePathPrefix = folder.relativePathPrefix)
         } else {
-            startScanJob(auto = false) {
-                scanRegisteredFolder(treeUri, folder)
+            startScanJob {
+                scanRegisteredFolder(treeUri, folder, forceMetadataRead = forceMetadataRead)
             }
         }
     }
@@ -471,13 +487,13 @@ internal class LibraryController(
     fun refreshReceivedMusicFolder(treeUri: Uri) {
         val folder = MediaStoreAudioFolder.fromTreeUri(treeUri) ?: return
         // SAF has the completed files immediately, before MediaStore indexing catches up.
-        startScanJob(auto = false) {
+        startScanJob {
             scanRegisteredFolder(treeUri, folder.copy(treeUri = treeUri), freshListing = true)
         }
     }
 
     private fun refreshLibrary(relativePathPrefix: String?, auto: Boolean = false) {
-        startScanJob(auto = auto) {
+        startScanJob(automatic = AutomaticScan.MediaStore.takeIf { auto }) {
             try {
                 val managedFolders = settingsStore.watchedLibraryTrees()
                 val savedOptions = settingsStore.libraryScanOptions()
@@ -507,49 +523,63 @@ internal class LibraryController(
         }
     }
 
-    private fun startScanJob(auto: Boolean, block: suspend () -> Unit) {
+    private fun deferAutomaticScan(source: AutomaticScan) {
+        when (source) {
+            AutomaticScan.MediaStore -> pendingMediaStoreRefresh = true
+            AutomaticScan.WatchedFolders -> pendingAutoWatch = true
+        }
+    }
+
+    private fun startScanJob(automatic: AutomaticScan? = null, block: suspend () -> Unit) {
         if (clearingLocalIndex) return
-        val current = scanJob
-        if (current?.isActive == true) {
-            if (auto) {
-                pendingAutoWatch = true
-                return
-            }
-            // Keep the latest user scan. Cancelling a manual scan mid-write drops a partial library.
-            pendingManualScan = block
-            if (autoWatchRunning) current.cancel()
+        if (automatic != null && playbackOccupiesStorage()) {
+            deferAutomaticScan(automatic)
             return
         }
-        val job = scope.launch {
-            autoWatchRunning = auto
-            try {
-                if (auto && settingsStore.localLibraryIndexCleared()) return@launch
-                if (!auto) settingsStore.setLocalLibraryIndexCleared(false)
-                block()
-            } finally {
-                autoWatchRunning = false
+        val current = scanJob
+        if (current != null && !current.isCompleted) {
+            if (automatic != null) {
+                deferAutomaticScan(automatic)
+                return
             }
+            // Finish an in-flight manual scan before starting the latest requested one.
+            pendingManualScan = block
+            if (activeAutoScan != null && current.isActive) {
+                deferAutomaticScan(checkNotNull(activeAutoScan))
+                current.cancel()
+            }
+            return
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            if (automatic != null && settingsStore.localLibraryIndexCleared()) return@launch
+            if (automatic == null) settingsStore.setLocalLibraryIndexCleared(false)
+            block()
         }
         scanJob = job
+        activeAutoScan = automatic
         localScanJobs += job
         job.invokeOnCompletion {
             scope.launch {
                 localScanJobs -= job
-                if (scanJob === job) scanJob = null
+                if (scanJob === job) {
+                    scanJob = null
+                    activeAutoScan = null
+                }
                 drainPendingScans()
             }
         }
+        job.start()
     }
 
     private fun drainPendingScans() {
-        if (clearingLocalIndex || scanJob?.isActive == true) return
+        if (clearingLocalIndex || scanJob?.isCompleted == false) return
         val manual = pendingManualScan
         if (manual != null) {
             pendingManualScan = null
-            startScanJob(auto = false, manual)
+            startScanJob(block = manual)
             return
         }
-        if (pendingAutoWatch && !playbackOccupiesStorage()) {
+        if (pendingAutoWatch && libraryForeground && !playbackOccupiesStorage()) {
             pendingAutoWatch = false
             refreshWatchedTreesIfDue()
             return
@@ -564,6 +594,7 @@ internal class LibraryController(
         treeUri: Uri,
         folder: MediaStoreAudioFolder,
         freshListing: Boolean = false,
+        forceMetadataRead: Boolean = false,
     ) {
         try {
             val documentId = folder.documentId ?: return
@@ -573,9 +604,12 @@ internal class LibraryController(
             val normalizedId = LibraryFolderWatchPolicy.normalizeDocumentId(documentId)
             val configured = folders.firstOrNull { it.uri == uri || it.documentId == normalizedId }
             val options = settingsStore.libraryScanOptions().withFolderIgnoredPaths(folders)
-            if (scanDocumentTree(folder, options, configured?.rules ?: LibraryFolderScanRules(),
-                    quiet = false, freshListing = freshListing)
-            ) configured?.let { settingsStore.markWatchedLibraryTreeScanned(it.uri, System.currentTimeMillis()) }
+            val succeeded = scanDocumentTree(folder, options, configured?.rules ?: LibraryFolderScanRules(),
+                quiet = false, freshListing = freshListing, forceMetadataRead = forceMetadataRead)
+            configured?.let {
+                watchedFolderRetries.remove(it.uri)
+                settingsStore.markWatchedLibraryTreeScanned(it.uri, System.currentTimeMillis(), succeeded)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -589,7 +623,7 @@ internal class LibraryController(
             pendingAutoWatch = true
             return
         }
-        startScanJob(auto = true) {
+        startScanJob(automatic = AutomaticScan.WatchedFolders) {
             if (!settingsStore.watchedFolderRescanEnabled()) return@startScanJob
             val granted = resolver.persistedUriPermissions
                 .filter { it.isReadPermission }
@@ -597,24 +631,29 @@ internal class LibraryController(
                 .toSet()
             val pruned = withContext(Dispatchers.IO) { settingsStore.pruneWatchedLibraryTrees(granted) }
             val now = System.currentTimeMillis()
+            watchedFolderRetries.keys.retainAll(pruned.filter { it.rules.watch }.map { it.uri }.toSet())
+            val retryUris = watchedFolderRetries.filterValues { it <= now }.keys
             if (watchedFolderChangePending) {
-                val mostRecent = pruned.filter { it.rules.watch }.maxOfOrNull { it.lastScanEpochMs } ?: 0L
+                val mostRecent = pruned.filter { it.rules.watch }.maxOfOrNull { it.lastScanAttemptEpochMs } ?: 0L
                 val wait = LibraryFolderWatchPolicy.autoRescanMinIntervalMs(effectivePerformanceMode.isLightweight) -
                     (now - mostRecent).coerceAtLeast(0)
-                if (wait > 0 && libraryForeground) {
+                if (wait > 0 && retryUris.isEmpty() && libraryForeground) {
                     scheduleWatchedFolderCheck(wait)
                     return@startScanJob
                 }
                 watchedFolderChangePending = false
             }
-            val due = LibraryFolderWatchPolicy.treesDueForAutoScan(
+            val due = pruned.filter { it.uri in retryUris } + LibraryFolderWatchPolicy.treesDueForAutoScan(
                 trees = pruned,
                 nowEpochMs = now,
                 storageBusy = playbackOccupiesStorage(),
                 lightweight = effectivePerformanceMode.isLightweight,
                 enabled = true,
-            )
-            if (due.isEmpty()) return@startScanJob
+            ).filterNot { it.uri in watchedFolderRetries }
+            if (due.isEmpty()) {
+                scheduleWatchedFolderRetry()
+                return@startScanJob
+            }
             val globalOptions = settingsStore.libraryScanOptions().withFolderIgnoredPaths(pruned)
             for (tree in due) {
                 if (!libraryForeground) break
@@ -629,11 +668,31 @@ internal class LibraryController(
                 val managedChildren = pruned.filter {
                     it.uri != tree.uri && LibraryFolderWatchPolicy.documentIdCovers(tree.documentId, it.documentId)
                 }
-                scanDocumentTree(folder, globalOptions.skipManagedFolders(managedChildren), current.rules, quiet = true)
-                val now = System.currentTimeMillis()
-                withContext(Dispatchers.IO) { settingsStore.markWatchedLibraryTreeScanned(tree.uri, now) }
+                val succeeded = scanDocumentTree(
+                    folder, globalOptions.skipManagedFolders(managedChildren), current.rules, quiet = true,
+                )
+                val attemptedAt = System.currentTimeMillis()
+                settingsStore.markWatchedLibraryTreeScanned(tree.uri, attemptedAt, succeeded)
+                if (tree.uri in retryUris || succeeded) watchedFolderRetries.remove(tree.uri)
+                else watchedFolderRetries[tree.uri] = attemptedAt + LibraryFolderWatchPolicy.FailedScanRetryDelayMs
             }
+            scheduleWatchedFolderRetry()
         }
+    }
+
+    private fun scheduleWatchedFolderRetry() {
+        watchedFolderRetryJob?.cancel()
+        val next = watchedFolderRetries.values.minOrNull() ?: return
+        if (!libraryForeground || playbackOccupiesStorage()) return
+        watchedFolderRetryJob = scope.launch {
+            delay((next - System.currentTimeMillis()).coerceAtLeast(0L))
+            refreshWatchedTreesIfDue()
+        }
+    }
+
+    private fun clearWatchedFolderRetries() {
+        watchedFolderRetryJob?.cancel()
+        watchedFolderRetries.clear()
     }
 
     private suspend fun scanDocumentTree(
@@ -642,6 +701,7 @@ internal class LibraryController(
         rules: LibraryFolderScanRules,
         quiet: Boolean,
         freshListing: Boolean = false,
+        forceMetadataRead: Boolean = false,
     ): Boolean {
         val treeUri = folder.treeUri ?: return false
         var completed = false
@@ -653,9 +713,11 @@ internal class LibraryController(
                 options = options,
                 removeExcludedFromLibrary = !quiet,
                 reuseDirectoryListings = !freshListing && LibraryFolderWatchPolicy.shouldReuseCachedDirectoryListing(),
+                forceMetadataRead = forceMetadataRead,
             ).collect { snapshot ->
-                completed = snapshot.phase == LibraryScanPhase.Completed
-                val progress = if (completed && (rules.importITunes || rules.importOtherPlaylists)) {
+                val listingCompleted = snapshot.phase == LibraryScanPhase.Completed
+                completed = listingCompleted && snapshot.error == null
+                val progress = if (listingCompleted && (rules.importITunes || rules.importOtherPlaylists)) {
                     val (imported, partial) = try {
                         scannedPlaylists().importNew(treeUri.toString(), options, rules)
                     } catch (cancelled: CancellationException) {
@@ -713,11 +775,12 @@ internal class LibraryController(
     fun cancelScan() {
         pendingMediaStoreRefresh = false
         foregroundWatchJob?.cancel()
+        clearWatchedFolderRetries()
         pendingAutoWatch = false
         pendingManualScan = null
         val job = scanJob
         if (job?.isActive == true) {
-            val isAutomatic = autoWatchRunning
+            val isAutomatic = activeAutoScan != null
             job.cancel()
             _scanState.value = _scanState.value.copy(
                 phase = LibraryScanPhase.Cancelled,
@@ -874,15 +937,14 @@ internal class LibraryController(
         trackId: String,
         selectedLibrarySource: String,
         query: LibrarySongQuery = songQuerySnapshot(),
-    ): List<EchoTrack> = withContext(Dispatchers.IO) {
+    ): app.echo.android.data.LibrarySongQueuePage =
         repository.queueAroundTrack(
             query = query.text,
             anchorTrackId = trackId,
             selectedLibrarySource = selectedLibrarySource,
             sort = query.sort,
             filter = query.filter,
-        ).map { it.toEchoTrack() }
-    }
+        )
 
     fun artistNavigationTarget(name: String, artworkUri: String? = null): ArtistSummary? =
         app.echo.android.data.artistNavigationTarget(name, artworkUri)

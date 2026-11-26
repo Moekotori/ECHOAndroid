@@ -1552,10 +1552,12 @@ class EchoSettingsStore(
         return remaining
     }
 
-    suspend fun markWatchedLibraryTreeScanned(uri: String, epochMs: Long) {
+    suspend fun markWatchedLibraryTreeScanned(uri: String, epochMs: Long, succeeded: Boolean) {
         context.echoSettings.edit { prefs ->
             val current = parseWatchedLibraryTrees(prefs[Keys.WatchedLibraryTrees])
-            prefs[Keys.WatchedLibraryTrees] = formatWatchedLibraryTrees(LibraryFolderWatchPolicy.markScanned(current, uri, epochMs))
+            prefs[Keys.WatchedLibraryTrees] = formatWatchedLibraryTrees(
+                LibraryFolderWatchPolicy.markScanned(current, uri, epochMs, succeeded),
+            )
         }
     }
 

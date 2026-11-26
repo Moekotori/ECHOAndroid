@@ -188,9 +188,13 @@ class MediaStoreTrackScanner(
         ) {
             val filesUri = fallbackFilesUri(collection.volumeName) ?: return
             val (selection, selectionArgs) = fallbackFilesSelection(relativePathPrefix)
-            val cursor = runCatching {
-                contentResolver.query(filesUri, fallbackFilesProjection(), selection, selectionArgs, null)
-            }.getOrNull()
+            val cursor = try {
+                contentResolver.queryForLibraryScan(filesUri, fallbackFilesProjection(), selection, selectionArgs, null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                null
+            }
             if (cursor == null) {
                 val keep = existingTracks.values.mapNotNull { fingerprint ->
                     fingerprint.id.takeIf { id ->
@@ -574,7 +578,7 @@ class MediaStoreTrackScanner(
                 val chunkTracks = chunk.flatMap { byNumeric[it].orEmpty() }
                 try {
                     val args = chunk.toTypedArray()
-                    val cursor = contentResolver.query(
+                    val cursor = contentResolver.queryForLibraryScan(
                         collection.uri,
                         projection().filterNot { it == SampleRateColumn }.toTypedArray(),
                         "${MediaStore.Audio.Media._ID} IN (${args.joinToString(",") { "?" }})",
@@ -650,7 +654,7 @@ class MediaStoreTrackScanner(
                 val chunkTracks = chunk.flatMap { byNumeric[it].orEmpty() }
                 try {
                     val args = chunk.toTypedArray()
-                    val cursor = contentResolver.query(
+                    val cursor = contentResolver.queryForLibraryScan(
                         filesUri,
                         fallbackFilesProjection(),
                         "${MediaStore.Files.FileColumns._ID} IN (${args.joinToString(",") { "?" }})",
@@ -840,16 +844,21 @@ class MediaStoreTrackScanner(
             if (LocalAudioContainerMetadata.supports(mimeType, fileName)) {
                 val container = readScanMetadata(openMetadataInput(contentUri), LocalAudioContainerMetadata::read)
                     ?: throw IOException("Cannot read audio container metadata")
-                val tags = mergeAudioTags(container.tags, if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, fileName)) {
-                    readAudioTagsFromUriChecked(contentUri, mimeType)
-                } else null)
-                return entity.copy(
+                val inspection = if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, fileName)) {
+                    readScanMetadata(openMetadataInput(contentUri), ::inspectLocalAudioTags)
+                } else null
+                val tags = mergeAudioTags(container.tags, inspection?.tags)
+                val updated = entity.copy(
+                    mimeType = container.mimeType ?: mimeType,
                     durationMs = container.durationMs.takeIf { it > 0 } ?: durationMs,
                     sampleRateHz = container.sampleRateHz.takeIf { readSampleRate } ?: entity.sampleRateHz,
                 ).withAudioTags(tags).copy(
                     embeddedRating = tags?.rating ?: 0,
                     artworkUri = persistLocalArtwork(tags?.artworkBytes) ?: entity.artworkUri,
                 ).withFingerprint().withFastPathSampleRate(existingTrack, readSampleRate, ::readSampleRateHz)
+                return if (inspection?.tailReadFailed == true) updated.copy(
+                    fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,
+                ) else updated
             }
             if (EchoDsdMetadata.isDsd(mimeType, fileName) || EchoDsdMetadata.isDsd(mimeType, contentUri)) {
                 val dsd = readScanMetadata(openMetadataInput(contentUri), EchoDsdMetadata::read)
@@ -863,11 +872,18 @@ class MediaStoreTrackScanner(
                 ).withFingerprint()
             }
             val tagged = if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, fileName ?: contentUri)) {
-                val tags = readAudioTagsFromUriChecked(contentUri, mimeType)
-                entity.withAudioTags(tags).copy(
+                val inspection = readScanMetadata(openMetadataInput(contentUri), ::inspectLocalAudioTags)
+                val tags = inspection.tags
+                val ape = inspection.ape
+                val updated = entity.withAudioTags(tags).copy(
+                    mimeType = ape?.let { EchoApeMetadata.MimeType } ?: entity.mimeType,
+                    durationMs = ape?.durationMs ?: entity.durationMs,
+                    sampleRateHz = ape?.sampleRateHz?.takeIf { readSampleRate } ?: entity.sampleRateHz,
                     embeddedRating = tags?.rating ?: 0,
                     artworkUri = persistLocalArtwork(tags?.artworkBytes) ?: entity.artworkUri,
                 ).withFingerprint()
+                if (inspection.tailReadFailed) return updated.copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)
+                updated
             } else {
                 entity.copy(embeddedRating = 0)
             }
@@ -895,17 +911,11 @@ class MediaStoreTrackScanner(
 
 
     private fun openMetadataInput(contentUri: String) =
-        contentResolver.openInputStream(Uri.parse(contentUri)) ?: throw IOException("Cannot open audio metadata")
-
-    private fun readAudioTagsFromUriChecked(contentUri: String, mimeType: String?): AudioTagFields? =
-        readScanMetadata(openMetadataInput(contentUri)) { input ->
-            if (EchoDsdMetadata.isDsd(mimeType, contentUri)) EchoDsdMetadata.read(input)?.tags
-            else readLocalAudioTags(input)
-        }
+        contentResolver.openLocalTagInput(Uri.parse(contentUri)) ?: throw IOException("Cannot open audio metadata")
 
     internal fun readAudioTagsFromUri(contentUri: String, mimeType: String? = null): AudioTagFields? =
         runCatching {
-            contentResolver.openInputStream(Uri.parse(contentUri))?.use { input ->
+            contentResolver.openLocalTagInput(Uri.parse(contentUri))?.use { input ->
                 if (EchoDsdMetadata.isDsd(mimeType, contentUri)) {
                     EchoDsdMetadata.read(input)?.tags
                 } else {
@@ -1120,7 +1130,7 @@ class MediaStoreTrackScanner(
     }
 
     // 注意:异常必须上抛(与全量查询一致),吞掉会让该卷被当成空卷而触发误删
-    private fun queryChangeProbe(
+    private suspend fun queryChangeProbe(
         collection: MediaStoreCollection,
         selection: String,
         selectionArgs: Array<String>?,
@@ -1131,7 +1141,7 @@ class MediaStoreTrackScanner(
             ChangeProbeProjection
         }
         return try {
-            contentResolver.query(
+            contentResolver.queryForLibraryScan(
                 collection.uri,
                 projection,
                 selection,
@@ -1142,7 +1152,7 @@ class MediaStoreTrackScanner(
             if (!includeChangeProbePathColumns) throw error
             Log.w(TAG, "MediaStore change probe path columns unavailable; retrying without them.", error)
             includeChangeProbePathColumns = false
-            contentResolver.query(
+            contentResolver.queryForLibraryScan(
                 collection.uri,
                 ChangeProbeProjection,
                 selection,
@@ -1193,13 +1203,13 @@ class MediaStoreTrackScanner(
         }
     }
 
-    private fun queryAudioListing(
+    private suspend fun queryAudioListing(
         collection: MediaStoreCollection,
         selection: String,
         selectionArgs: Array<String>?,
     ): Cursor? {
         return try {
-            contentResolver.query(
+            contentResolver.queryForLibraryScan(
                 collection.uri,
                 projection(),
                 selection,
@@ -1215,7 +1225,7 @@ class MediaStoreTrackScanner(
             }
             Log.w(TAG, "MediaStore sample_rate column is unavailable; retrying without it.", error)
             includeSampleRateColumn = false
-            contentResolver.query(
+            contentResolver.queryForLibraryScan(
                 collection.uri,
                 projection(),
                 selection,

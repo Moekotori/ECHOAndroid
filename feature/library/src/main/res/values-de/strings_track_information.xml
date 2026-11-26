@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">Audioinformationen</string>
     <string name="track_info_section_file">Dateiinformationen</string>
     <string name="track_info_missing_fields">Fehlende Felder (%1$d)</string>
+    <string name="track_info_album_replay_gain">Album-ReplayGain</string>
+    <string name="track_info_embedded_rating">Eingebettete Bewertung</string>
+    <string name="track_info_tag_tail_unavailable">Tags am Dateiende konnten nicht gelesen werden</string>
 </resources>

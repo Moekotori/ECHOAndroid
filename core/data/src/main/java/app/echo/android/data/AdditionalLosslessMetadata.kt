@@ -37,7 +37,7 @@ internal object AdditionalLosslessMetadata {
             "riff" -> wave64(magic, input)
             "fLaC" -> LocalAudioContainerMetadata.read(SequenceInputStream(ByteArrayInputStream(magic), input))
             "MAC " -> EchoApeMetadata.read(SequenceInputStream(ByteArrayInputStream(magic), input))
-                ?.let { LocalAudioContainerInfo(it.durationMs, it.sampleRateHz) }
+                ?.let { LocalAudioContainerInfo(it.durationMs, it.sampleRateHz, mimeType = EchoApeMetadata.MimeType) }
             else -> null
         }
     }

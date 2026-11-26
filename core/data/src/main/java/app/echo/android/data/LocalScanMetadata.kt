@@ -19,6 +19,8 @@ internal fun <T> readScanMetadata(input: InputStream, reader: (InputStream) -> T
         override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
             checkRead { `in`.read(bytes, offset, length) }
         override fun skip(count: Long): Long = checkRead { `in`.skip(count) }
+        override val canReadTail: Boolean get() =
+            input is java.io.FileInputStream || (input as? TagTailReader)?.canReadTail == true
         override fun tail(count: Int): ByteArray? = checkRead { readTagTail(input, count) }
     }
     return checked.use {
@@ -37,6 +39,7 @@ internal fun retainFailedScanMetadata(
         contentUri = incoming.contentUri,
         relativePath = incoming.relativePath,
         fileName = incoming.fileName ?: existing.fileName,
+        mimeType = incoming.mimeType?.takeIf { it == EchoApeMetadata.MimeType } ?: existing.mimeType,
         sizeBytes = incoming.sizeBytes,
         dateModifiedSeconds = incoming.dateModifiedSeconds,
         fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,

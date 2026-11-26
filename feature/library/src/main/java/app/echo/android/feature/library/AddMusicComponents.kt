@@ -169,7 +169,7 @@ internal fun AddMusicToggle(
 @Composable
 internal fun AddMusicFolderRow(
     folder: AddMusicFolder, enabled: Boolean, watching: Boolean,
-    onEdit: () -> Unit, onRescan: () -> Unit, onRemove: () -> Unit,
+    onEdit: () -> Unit, onRescan: () -> Unit, onRereadTags: () -> Unit, onRemove: () -> Unit,
 ) {
     val name = folder.path.substringAfterLast('/').substringAfterLast(':').ifBlank { folder.path }
     val path = folder.path.substringAfter(':', folder.path)
@@ -198,10 +198,15 @@ internal fun AddMusicFolderRow(
                         AddMusicBadge(watchLabel, highlighted = watching)
                         if (scanLabel != null) Text(scanLabel, style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (folder.lastAttemptFailed) Text(
+                            stringResource(R.string.add_music_last_attempt_failed),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }
-            AddMusicFolderMenu(name, enabled, onEdit, onRescan, onRemove)
+            AddMusicFolderMenu(name, enabled, onEdit, onRescan, onRereadTags, onRemove)
         }
     }
 }
@@ -209,7 +214,7 @@ internal fun AddMusicFolderRow(
 @Composable
 private fun AddMusicFolderMenu(
     name: String, enabled: Boolean,
-    onEdit: () -> Unit, onRescan: () -> Unit, onRemove: () -> Unit,
+    onEdit: () -> Unit, onRescan: () -> Unit, onRereadTags: () -> Unit, onRemove: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -226,6 +231,11 @@ private fun AddMusicFolderMenu(
                 text = { Text(stringResource(R.string.add_music_rescan)) },
                 leadingIcon = { EchoIcon(Icons.Rounded.Refresh, null, modifier = Modifier.size(20.dp)) },
                 enabled = enabled, onClick = { menuOpen = false; onRescan() },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.add_music_reread_tags)) },
+                leadingIcon = { EchoIcon(Icons.Rounded.Refresh, null, modifier = Modifier.size(20.dp)) },
+                enabled = enabled, onClick = { menuOpen = false; onRereadTags() },
             )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.add_music_remove)) },

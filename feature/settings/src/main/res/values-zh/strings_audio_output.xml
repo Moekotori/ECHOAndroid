@@ -2,8 +2,9 @@
 <resources>
     <string name="audio_output_title">音频输出</string>
     <string name="audio_focus_title">音频焦点</string>
-    <string name="audio_focus_detail">其他应用取得焦点时暂停，关闭可同时播放。</string>
-    <string name="audio_focus_disabled_detail">开启音频焦点后生效。</string>
+    <string name="mix_with_other_apps_title">与其他应用同时播放</string>
+    <string name="mix_with_other_apps_detail">通过系统音频输出，同时听到 ECHO 和其他应用的声音。</string>
+    <string name="audio_focus_disabled_detail">关闭同时播放后可调整此设置。</string>
     <string name="audio_replay_gain_detail">按 ReplayGain 标签平衡音量，无标签时仅用前置增益。</string>
     <string name="audio_output_reset">重置音频设置</string>
     <string name="audio_output_reset_detail">恢复音频焦点、音量平衡和渐变的默认值。</string>

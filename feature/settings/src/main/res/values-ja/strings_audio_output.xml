@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_focus_title">オーディオフォーカス</string>
+    <string name="mix_with_other_apps_title">他のアプリと同時に再生</string>
+    <string name="mix_with_other_apps_detail">Android の音声出力で、ECHO と他のアプリの音声を同時に再生します。</string>
+    <string name="audio_focus_disabled_detail">同時再生をオフにすると変更できます。</string>
+</resources>

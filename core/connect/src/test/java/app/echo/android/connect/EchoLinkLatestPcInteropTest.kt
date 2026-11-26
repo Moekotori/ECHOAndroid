@@ -1,6 +1,7 @@
 package app.echo.android.connect
 
 import app.echo.android.model.connect.EchoRemoteEndpoint
+import app.echo.android.model.connect.EchoRemoteCommand
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.concurrent.LinkedBlockingQueue
@@ -9,8 +10,97 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Wire shapes verified against echosteam a8f1bd0, including the two different queue APIs. */
+/** Wire shapes for GPUI and previously supported companion routes. */
 class EchoLinkLatestPcInteropTest {
+    @Test
+    fun updatedGpuiOffersQueueEditsAndGuardedSeekOnDirectConnections() = runBlocking {
+        val commands = LinkedBlockingQueue<JSONObject>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/echo-link/v1/") { exchange ->
+            assertEquals("1", exchange.requestHeaders.getFirst("X-ECHO-Link-Direct"))
+            val body = when (exchange.requestURI.path) {
+                "/echo-link/v1/status" -> """{"device":{"name":"ECHO"},"capabilities":{"companionPlaybackControls":true},"playback":{"state":"playing"}}"""
+                "/echo-link/v1/queue" -> """{"revision":15,"page":1,"pageSize":50,"total":1,"items":[{"queueId":"15:1","id":"item","title":"Song"}]}"""
+                "/echo-link/v1/playback/command" -> {
+                    commands.add(JSONObject(exchange.requestBody.bufferedReader().use { it.readText() }))
+                    """{"playback":{"state":"playing"}}"""
+                }
+                else -> error("Unexpected route ${exchange.requestURI.path}")
+            }.toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val transport = OkHttpEchoLinkTransport()
+            val direct = EchoPairingParser.parseManual("127.0.0.1:${server.address.port}")!!
+            assertTrue(transport.fetchStatus(direct).supportsCompanionPlaybackControls)
+            val target = direct.copy(usesGpuiCompanion = true, supportsCompanionPlaybackControls = true)
+            val queue = transport.fetchPlaybackQueue(target, 1)
+            assertTrue(queue.supportsEditing)
+            assertTrue(queue.supportsPlayingItems)
+            assertTrue(queue.supportsRemovingItems)
+            transport.sendCommand(target, EchoRemoteCommand.QueueMove("15:1", 0, 15))
+            transport.sendCommand(target, EchoRemoteCommand.SeekTo(2_000, "epoch:3"))
+            transport.sendCommand(target, EchoRemoteCommand.QueueReplace(listOf("item"), "item", 0, 1_500))
+            assertEquals(listOf("queueMove", "seekTo", "queueReplace"), commands.map { it.getString("command") })
+            assertEquals(15L, commands.poll().getLong("expectedRevision"))
+            assertEquals("epoch:3", commands.poll().getString("playbackId"))
+            assertEquals(1_500L, commands.poll().getLong("positionMs"))
+        } finally { server.stop(0) }
+    }
+
+    @Test
+    fun gpuiUsesOccurrenceActionsAndRetainsStructuredLyrics() = runBlocking {
+        val actions = LinkedBlockingQueue<JSONObject>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/echo-link/") { exchange ->
+            val payload = when (exchange.requestURI.path) {
+                "/echo-link/v1/status" -> """{"device":{"name":"ECHO"},"capabilities":{"queueOccurrences":true,"sourceRanges":true},"playback":{"state":"playing","playlistRevision":4,"playbackRate":1.5,"playbackId":"epoch:3"}}"""
+                "/echo-link/v2/queue" -> """{"revision":9,"currentQueueId":"9:1","page":1,"pageSize":24,"total":2,"items":[{"queueId":"9:1","trackId":"1","title":"Song"},{"queueId":"9:2","trackId":"1","title":"Song"}]}"""
+                "/echo-link/v2/actions/playback" -> {
+                    actions.add(JSONObject(exchange.requestBody.bufferedReader().use { it.readText() }))
+                    """{"ok":true}"""
+                }
+                "/echo-link/peer/v1/lyrics" -> """{"lyrics":{"kind":"synced","offsetMs":125,"lines":[{"timeMs":1000,"text":"Song","translation":"Translation","words":[{"startMs":1000,"endMs":1200,"text":"Song"}]}]}}"""
+                else -> error("Unexpected route ${exchange.requestURI.path}")
+            }.toByteArray()
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            val transport = OkHttpEchoLinkTransport()
+            val paired = EchoRemoteEndpoint("pc", "PC", "127.0.0.1", server.address.port, "token",
+                supportsV2Events = true)
+            val status = transport.fetchStatus(paired)
+            assertTrue(status.usesGpuiCompanion)
+            val playback = checkNotNull(status.playback)
+            assertEquals(1.5f, playback.playbackRate, 0f)
+            assertTrue(playback.supportsAtomicPhoneQueue)
+            val gpui = paired.copy(usesGpuiCompanion = true)
+            val queue = transport.fetchPlaybackQueue(gpui, 1)
+            assertFalse(queue.supportsEditing)
+            assertTrue(queue.supportsPlayingItems)
+            assertTrue(queue.supportsRemovingItems)
+            transport.sendCommand(gpui, EchoRemoteCommand.PlayQueueItem("9:2"))
+            transport.sendCommand(gpui, EchoRemoteCommand.RemoveQueueItem("9:2"))
+            transport.sendCommand(gpui, EchoRemoteCommand.SeekTo(500L, playback.playbackId))
+            transport.sendCommand(gpui, EchoRemoteCommand.SetPlaybackRate(1.25f))
+            val sent = actions.toList()
+            assertEquals(listOf("playQueueItem", "removeQueueItem", "seek", "setPlaybackRate"), sent.map { it.getString("action") })
+            assertEquals(4, sent.map { it.getString("requestId") }.toSet().size)
+            assertEquals("9:2", sent[0].getString("queueId"))
+            assertEquals("9:2", sent[1].getString("queueId"))
+            assertEquals("epoch:3", sent[2].getString("playbackId"))
+            assertEquals(500L, sent[2].getLong("positionMs"))
+            assertEquals(1.25, sent[3].getDouble("rate"), 0.0)
+            val lyrics = JSONObject(checkNotNull(transport.fetchLyrics(gpui, "1")).rawText)
+            assertEquals(125, lyrics.getInt("offsetMs"))
+            assertEquals("Translation", lyrics.getJSONArray("lines").getJSONObject(0).getString("translation"))
+        } finally { server.stop(0) }
+    }
+
     @Test
     fun eventHandshakeRetainsCredentialRejectionStatus() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

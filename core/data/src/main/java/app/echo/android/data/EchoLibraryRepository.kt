@@ -62,6 +62,8 @@ class EchoLibraryRepository(
 ) {
     fun musicRelations() = LibraryMusicRelations(database, scanner::readAudioTagsFromUri)
 
+    fun persistIncomingArtwork(bytes: ByteArray?): String? = scanner.persistLocalArtwork(bytes)
+
     val filePlaylists by lazy { FilePlaylistStore(appContext, database) }
     internal val playlistOrderStore by lazy { PlaylistOrderStore(appContext) }
     private fun text(@StringRes id: Int, vararg args: Any): String =
@@ -795,7 +797,8 @@ class EchoLibraryRepository(
         limit: Int = TRACK_QUEUE_LIMIT,
         sort: LibraryTrackSortMode = LibraryTrackSortMode.Title,
         filter: LibraryTrackFilter = LibraryTrackFilter(),
-    ): List<LibraryTrackEntity> = withContext(Dispatchers.IO) {
+        after: LibrarySongQueuePage.Cursor? = null,
+    ): LibrarySongQueuePage = withContext(Dispatchers.IO) {
         // Membership and the window must see the same favorites/hidden/stats snapshot.
         database.withTransaction {
             val dao = database.trackDao()
@@ -805,18 +808,29 @@ class EchoLibraryRepository(
             val trimmed = query?.trim().orEmpty()
             val match = substringFtsQuery(trimmed)
             val useFts = match != null && canUseFts(dao, match, trimmed)
-            val orderedIds = LibraryTrackQueryBuilder.boundQuery(
-                trimmed, match.takeIf { useFts }, sort, localSources = local,
-                idsOnly = true, filter = activeFilter,
-            )
-            // Do not put an excluded or hidden stale UI item back into a filtered queue.
-            val index = findLibraryTrackIndex(database, orderedIds, anchorTrackId)
-                ?: return@withTransaction emptyList()
-            dao.queryOrderedTrackWindow(LibraryTrackQueryBuilder.boundQuery(
+            fun orderedIds(limit: Int? = null, offset: Int = 0) = LibraryTrackQueryBuilder.boundQuery(
                 trimmed, match.takeIf { useFts }, sort, localSources = local, filter = activeFilter,
-                idsOnly = true,
-                limit = safeLimit, offset = LibraryPlaybackQueuePolicy.windowOffset(index, safeLimit),
-            ))
+                idsOnly = true, limit = limit, offset = offset,
+            )
+            val offset = if (after == null) {
+                // Do not put an excluded or hidden stale UI item back into a filtered queue.
+                val index = findLibraryTrackIndex(database, orderedIds(), anchorTrackId)
+                    ?: return@withTransaction LibrarySongQueuePage(emptyList())
+                LibraryPlaybackQueuePolicy.windowOffset(index, safeLimit)
+            } else {
+                val previousOffset = (after.nextOffset - 1).coerceAtLeast(0)
+                val atPreviousOffset = database.query(orderedIds(limit = 1, offset = previousOffset)).use { cursor ->
+                    cursor.moveToFirst() && cursor.getString(0) == after.lastTrackId
+                }
+                if (atPreviousOffset) after.nextOffset
+                else findLibraryTrackIndex(database, orderedIds(), after.lastTrackId)?.plus(1) ?: previousOffset
+            }
+            val candidates = dao.queryOrderedTrackWindow(orderedIds(limit = safeLimit + 1, offset = offset))
+            val tracks = candidates.take(safeLimit).map(LibraryTrackEntity::toEchoTrack)
+            val next = if (candidates.size > safeLimit) {
+                LibrarySongQueuePage.Cursor(tracks.last().id, offset + tracks.size)
+            } else null
+            LibrarySongQueuePage(tracks, next)
         }
     }
 
@@ -1385,6 +1399,7 @@ class EchoLibraryRepository(
         options: LibraryScanOptions = LibraryScanOptions(),
         removeExcludedFromLibrary: Boolean = true,
         reuseDirectoryListings: Boolean = false,
+        forceMetadataRead: Boolean = false,
     ): Flow<LibraryScanProgress> = flow {
         val dao = database.trackDao()
         val rejectedFiles = scanner.rejectedFileCache
@@ -1482,7 +1497,8 @@ class EchoLibraryRepository(
                 onSkippedDetail = skipReport::record,
                 onUnchangedIds = { ids -> seenIds.addAll(ids) },
                 listings = documentListings,
-                reuseDirectoryListings = reuseDirectoryListings,
+                reuseDirectoryListings = reuseDirectoryListings && !forceMetadataRead,
+                forceMetadataRead = forceMetadataRead,
                 persistArtwork = scanner::persistLocalArtwork,
                 onFolderArtwork = { ids, uri -> applyFolderArtwork(ids, uri) },
                 onDuplicate = { oldId, targetId ->

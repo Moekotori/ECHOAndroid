@@ -155,6 +155,8 @@ fun ConnectScreen(
     phonePresenceEnabled: Boolean = false,
     phonePresenceSupported: Boolean = false,
     onPhonePresenceChange: (Boolean) -> Unit = {},
+    openSourcesRequested: Boolean = false,
+    onSourcesOpened: () -> Unit = {},
 ) {
     val pagerState = rememberPagerState { 3 }
     val scrollStates = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState())
@@ -189,6 +191,12 @@ fun ConnectScreen(
     }
     LaunchedEffect(openPcTabNonce, openPcQueueNonce) {
         if (openPcTabNonce > 0 || openPcQueueNonce > 0) pagerState.animateSilkToPage(0, lightweight)
+    }
+    LaunchedEffect(openSourcesRequested) {
+        if (openSourcesRequested) {
+            pagerState.scrollToPage(1)
+            onSourcesOpened()
+        }
     }
     val tabs = listOf(
         stringResource(L10nR.string.feature_connect_pc_link_4ca6bd),

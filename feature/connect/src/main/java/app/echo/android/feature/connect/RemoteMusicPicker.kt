@@ -42,6 +42,7 @@ internal fun RemoteMusicPicker(
     onSearchLibrary: (String) -> Unit,
     onLoadMoreLibrary: () -> Unit = {},
     onPlayTrack: (String) -> Unit,
+    onOpenFullQueue: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var showQueue by rememberSaveable { mutableStateOf(initialQueue) }
@@ -120,7 +121,13 @@ internal fun RemoteMusicPicker(
             CompositionLocalProvider(LocalRippleConfiguration provides null) {
                 SecondaryTabRow(selectedTabIndex = if (showQueue) 1 else 0) {
                     Tab(selected = !showQueue, onClick = { showQueue = false }, text = { Text(stringResource(R.string.remote_pc_library)) })
-                    Tab(selected = showQueue, onClick = { showQueue = true }, text = { Text(stringResource(R.string.feature_connect_pc_queue_2e91c4)) })
+                    Tab(selected = showQueue, onClick = {
+                        if (onOpenFullQueue == null) showQueue = true
+                        else {
+                            onDismiss()
+                            onOpenFullQueue()
+                        }
+                    }, text = { Text(stringResource(R.string.feature_connect_pc_queue_2e91c4)) })
                 }
             }
             OutlinedTextField(

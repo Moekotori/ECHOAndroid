@@ -78,7 +78,7 @@ internal class EchoPhoneCastTransfer(
                     return@launch
                 }
                 checkTarget(target)
-                if (plan is EchoLinkCastPlan.HandoffPcLibrary && plan.tracks.size > 1) {
+                if (plan is EchoLinkCastPlan.HandoffPcLibrary && plan.tracks.size > 1 && !target.usesGpuiCompanion) {
                     issue = EchoPhoneCastIssue.AtomicPcQueueUnavailable
                     return@launch
                 }

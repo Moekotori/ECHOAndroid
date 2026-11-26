@@ -42,6 +42,8 @@ internal data class EchoLinkStatusResponse(
     val libraryOnly: Boolean = false,
     // Null for partial updates such as playback commands or SSE snapshots.
     val supportsPhonePresence: Boolean? = null,
+    val usesGpuiCompanion: Boolean = false,
+    val supportsCompanionPlaybackControls: Boolean = false,
 )
 
 internal data class EchoLinkTrackPage(
@@ -336,23 +338,24 @@ internal class OkHttpEchoLinkTransport(
         command: EchoRemoteCommand,
     ): EchoLinkStatusResponse? = withContext(responseDispatcher) {
         if (endpoint.libraryOnly) throw EchoLinkHttpException("library_read_only", 405)
-        if (command is EchoRemoteCommand.SetPlaybackOrder && endpoint.supportsV2Events) {
-            // Paired V2 PCs already support this action, even before V1 added the command.
+        val action = command.toV2PlaybackAction(endpoint)
+        if (action != null) {
             val acknowledgement = executeJson(
                 Request.Builder()
                     .url(endpoint.versionedUrl(2, "actions", "playback"))
                     .authorized(endpoint)
-                    .post(JSONObject()
-                        .put("requestId", java.util.UUID.randomUUID().toString())
-                        .put("action", "setPlaybackOrder")
-                        .put("mode", command.mode.wireValue)
-                        .toString().toRequestBody(JsonMediaType))
+                    .post(action.toString().toRequestBody(JsonMediaType))
                     .build(),
             )
             if (!acknowledgement.optBoolean("ok", false)) {
                 throw EchoLinkHttpException("PC ECHO did not acknowledge the playback action")
             }
             return@withContext null
+        }
+        if (!endpoint.supportsCompanionPlaybackControls &&
+            (command is EchoRemoteCommand.RemoveQueueItem || command is EchoRemoteCommand.SetPlaybackRate ||
+                command is EchoRemoteCommand.SetPlaybackOrder && endpoint.usesGpuiCompanion)) {
+            throw EchoLinkHttpException("unsupported_playback_action", 405)
         }
         val json = executeJson(
             Request.Builder()
@@ -394,10 +397,13 @@ internal class OkHttpEchoLinkTransport(
                 add(it.copy(queueIndex = it.queueIndex ?: offset + index))
             }
         }
+        val gpuiQueueActions = (endpoint.supportsV2Events && endpoint.usesGpuiCompanion ||
+            endpoint.supportsCompanionPlaybackControls) && !supportsEditing
         app.echo.android.model.connect.EchoRemoteQueueState(items = items,
             totalCount = json.optInt("totalCount", json.optInt("total", items.size)).coerceAtLeast(items.size),
             revision = json.optLong("revision", -1).takeIf { it >= 0 }, currentQueueId = json.optText("currentQueueId"),
-            offset = offset, pageSize = pageSize, supportsEditing = supportsEditing)
+            offset = offset, pageSize = pageSize, supportsEditing = supportsEditing || endpoint.supportsCompanionPlaybackControls,
+            supportsPlayingItems = supportsEditing || gpuiQueueActions, supportsRemovingItems = gpuiQueueActions)
     }
 
     override suspend fun fetchTracks(
@@ -581,6 +587,14 @@ internal class OkHttpEchoLinkTransport(
         trackId: String,
     ): EchoRemoteLyrics? = withContext(responseDispatcher) {
         if (endpoint.libraryOnly) return@withContext bridge.lyrics(endpoint, trackId)
+        if (endpoint.usesGpuiCompanion) {
+            try {
+                return@withContext bridge.lyrics(endpoint, trackId)
+            } catch (error: EchoLinkHttpException) {
+                // Oversized structured lyrics can still fit the companion's LRC response.
+                if (error.statusCode != 404 && error.statusCode != 413) throw error
+            }
+        }
         val requests = listOf(
             Request.Builder()
                 .url(endpoint.url("library", "tracks", trackId, "lyrics"))
@@ -693,11 +707,18 @@ internal class OkHttpEchoLinkTransport(
 private fun JSONObject.toStatusResponse(endpoint: EchoRemoteEndpoint): EchoLinkStatusResponse {
     val device = optJSONObject("device")
     val playbackJson = optJSONObject("playback") ?: this
+    val capabilities = optJSONObject("capabilities")
+    // GPUI v1 exposes its v2 playback projection together with companion capabilities.
+    val gpui = capabilities?.optBoolean("queueOccurrences") == true &&
+        playbackJson.has("playlistRevision") && playbackJson.has("playbackRate") && playbackJson.has("playbackId")
     return EchoLinkStatusResponse(
         deviceName = device?.optText("name") ?: optText("deviceName"),
         playback = playbackJson.toPlaybackSnapshot(endpoint).copy(
-            supportsSourceRanges = optJSONObject("capabilities")?.optBoolean("sourceRanges", false) == true,
+            supportsSourceRanges = capabilities?.optBoolean("sourceRanges", false) == true,
+            supportsAtomicPhoneQueue = gpui || playbackJson.optBoolean("supportsAtomicPhoneQueue"),
         ),
+        usesGpuiCompanion = gpui,
+        supportsCompanionPlaybackControls = capabilities?.optBoolean("companionPlaybackControls") == true,
     )
 }
 

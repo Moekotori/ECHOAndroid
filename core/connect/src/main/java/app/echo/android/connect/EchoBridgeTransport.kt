@@ -44,7 +44,7 @@ internal class EchoBridgeTransport(private val execute: suspend (Request) -> JSO
         val rows = entries(catalog).map { EchoRemoteAlbum(id = it.getString("id"),
             title = it.optText("title").orEmpty(), artist = it.optText("subtitle").orEmpty(),
             trackCount = it.optInt("count").coerceAtLeast(0),
-            artworkUrl = EchoBridgeArtwork.url(endpoint, it.optText("coverId"))) }
+            artworkUrl = peerArtwork(endpoint, it)) }
         return EchoLinkAlbumPage(rows, catalog.optInt("total", rows.size))
     }
 
@@ -55,7 +55,7 @@ internal class EchoBridgeTransport(private val execute: suspend (Request) -> JSO
         return rows.localPlaylistPage(page, 50, catalog.optInt("total", rows.length()), includeUnlabelled = true) {
             EchoRemotePlaylist(id = it.getString("id"), name = it.optText("title").orEmpty(),
                 trackCount = it.optInt("count").coerceAtLeast(0), sourceLabel = "local",
-                artworkUrl = EchoBridgeArtwork.url(endpoint, it.optText("coverId")))
+                artworkUrl = peerArtwork(endpoint, it))
         }
     }
 
@@ -92,14 +92,18 @@ internal class EchoBridgeTransport(private val execute: suspend (Request) -> JSO
 
     suspend fun lyrics(endpoint: EchoRemoteEndpoint, id: String): EchoRemoteLyrics? {
         val json = get(endpoint, "lyrics") { addQueryParameter("id", id) }.optJSONObject("lyrics") ?: return null
+        val label = if (endpoint.libraryOnly) "ECHO Bridge" else "PC ECHO"
         if (json.optString("kind") in listOf("empty", "instrumental")) return null
+        if (json.optString("kind") == "plain") {
+            json.optText("plainText")?.let { return EchoRemoteLyrics(rawText = it, sourceLabel = label) }
+        }
         val lines = json.optJSONArray("lines")
         if (lines != null && lines.length() > 0) {
             require(lines.length() <= 4000) { "Bridge returned too many lyric lines" }
-            return EchoRemoteLyrics(rawText = json.toString(), sourceLabel = "ECHO Bridge")
+            return EchoRemoteLyrics(rawText = json.toString(), sourceLabel = label)
         }
         val text = json.optText("syncedText") ?: json.optText("plainText") ?: return null
-        return EchoRemoteLyrics(rawText = text, sourceLabel = "ECHO Bridge")
+        return EchoRemoteLyrics(rawText = text, sourceLabel = label)
     }
 
     private suspend fun catalog(endpoint: EchoRemoteEndpoint, kind: String, query: String, page: Int,
@@ -118,9 +122,15 @@ internal class EchoBridgeTransport(private val execute: suspend (Request) -> JSO
         return List(rows.length()) { rows.getJSONObject(it) }
     }
 
-    // The image loader can read direct peer artwork without holding a pairing credential.
-    private fun peerArtwork(endpoint: EchoRemoteEndpoint, row: JSONObject): String? =
-        if (endpoint.token.isBlank()) EchoBridgeArtwork.url(endpoint, row.optText("coverId")) else null
+    private fun peerArtwork(endpoint: EchoRemoteEndpoint, row: JSONObject): String? {
+        val cover = row.optText("coverId") ?: return null
+        // GPUI issues the same peer-bound artwork grant for the companion and peer routes.
+        if (endpoint.usesGpuiCompanion && endpoint.token.isNotBlank()) {
+            return HttpUrl.Builder().scheme(endpoint.scheme).host(endpoint.host).port(endpoint.port)
+                .addPathSegments("echo-link/v1/artwork").addPathSegment(cover).build().toString()
+        }
+        return if (endpoint.token.isBlank()) EchoBridgeArtwork.url(endpoint, cover) else null
+    }
 
     private suspend fun get(endpoint: EchoRemoteEndpoint, route: String,
         query: HttpUrl.Builder.() -> Unit = {}): JSONObject {

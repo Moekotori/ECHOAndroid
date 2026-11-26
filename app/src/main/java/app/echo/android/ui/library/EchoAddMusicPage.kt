@@ -51,7 +51,8 @@ internal fun EchoAddMusicPage(
         trees.orEmpty().map { tree ->
             AddMusicFolder(tree.uri, tree.documentId,
                 tree.lastScanEpochMs.takeIf { it > 0 }?.let { formatter.format(Date(it)) },
-                tree.rules.watch)
+                tree.rules.watch,
+                lastAttemptFailed = tree.lastScanAttemptEpochMs > tree.lastScanEpochMs)
         }
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -90,6 +91,12 @@ internal fun EchoAddMusicPage(
         onRescanFolder = { uri ->
             val current = viewModel.scanState.value
             if (!current.isScanning || current.isAutomatic) viewModel.refreshLibraryFolder(Uri.parse(uri))
+        },
+        onRereadFolderTags = { uri ->
+            val current = viewModel.scanState.value
+            if (!current.isScanning || current.isAutomatic) {
+                viewModel.refreshLibraryFolder(Uri.parse(uri), forceMetadataRead = true)
+            }
         },
         onRemoveFolder = { uri -> updateSettings {
             val current = viewModel.scanState.value

@@ -7,4 +7,7 @@
     <string name="track_info_section_audio">音声情報</string>
     <string name="track_info_section_file">ファイル情報</string>
     <string name="track_info_missing_fields">未入力の項目（%1$d 件）</string>
+    <string name="track_info_album_replay_gain">アルバムの ReplayGain</string>
+    <string name="track_info_embedded_rating">埋め込み評価</string>
+    <string name="track_info_tag_tail_unavailable">ファイル末尾のタグを読み込めませんでした</string>
 </resources>

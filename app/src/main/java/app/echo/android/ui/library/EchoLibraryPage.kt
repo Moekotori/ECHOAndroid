@@ -276,6 +276,7 @@ internal fun EchoLibraryPage(
             linkedLibraryAvailable = remoteStatus.connectionState == EchoRemoteConnectionState.Connected,
             linkedLibraryState = remoteClient.library,
             linkedLibraryOnly = remoteStatus.endpoint?.libraryOnly == true,
+            linkedPlaybackOnPc = remotePlayback,
             linkedEndpointId = remoteStatus.endpoint?.id,
             selectedLibrarySourceId = appSettings.librarySelectedSource,
             artists = viewModel.artists,
@@ -338,10 +339,6 @@ internal fun EchoLibraryPage(
                     viewModel = viewModel,
                     playbackRouter = playbackRouter,
                 )
-            },
-            onPlayLinkedPlaylist = { tracks, startIndex ->
-                playbackRouter.selectRemoteMode(false)
-                playLinkedEchoTracks(tracks, startIndex, viewModel, playbackRouter)
             },
             onPlayLinkedQueueOnPc = if (remoteStatus.endpoint?.libraryOnly == true) null else { tracks, startIndex ->
                 playbackRouter.selectRemoteMode(true)
