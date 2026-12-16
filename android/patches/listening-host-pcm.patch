@@ -1,0 +1,37 @@
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
+@@ -79,5 +79,5 @@
+     override fun getOutput(): ByteBuffer {
+         val buffered = super.getOutput()
+-        if (buffered.hasRemaining() || tailFramesRemaining == 0) return buffered
++        if (buffered.hasRemaining() || tailFramesRemaining == 0) return listen(buffered)
+         val frames = minOf(1024, tailFramesRemaining)
+         tailInput.clear(); tailInput.limit(frames * inputAudioFormat.channelCount * bytesPerSample)
+@@ -85,5 +85,11 @@
+         try { queueInput(tailInput) } finally { drainingTail = false }
+         tailFramesRemaining = minOf((tailFramesRemaining - frames).coerceAtLeast(0), soundEffects.tailFrames)
+-        return super.getOutput()
++        return listen(super.getOutput())
++    }
++
++    private fun listen(buffer: ByteBuffer): ByteBuffer {
++        if (buffer.hasRemaining()) EchoRoomPcmTap.sink?.offer(buffer, inputAudioFormat.sampleRate,
++            inputAudioFormat.channelCount, inputAudioFormat.encoding)
++        return buffer
+     }
+ 
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRoomPcmTap.kt
+@@ -0,0 +1,12 @@
++package app.echo.android.playback
++
++import java.nio.ByteBuffer
++
++/** Optional sink for an explicitly started Listen Together room. The PCM lane is bounded. */
++object EchoRoomPcmTap {
++    fun interface Sink {
++        fun offer(input: ByteBuffer, sampleRate: Int, channels: Int, encoding: Int)
++    }
++
++    @Volatile var sink: Sink? = null
++}

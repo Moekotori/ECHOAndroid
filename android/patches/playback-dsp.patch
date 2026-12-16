@@ -1,0 +1,82 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceController.kt
+@@ -16,8 +16,6 @@
+     private val _state = MutableStateFlow(EchoChannelBalanceState())
+     val state: StateFlow<EchoChannelBalanceState> = _state.asStateFlow()
+ 
+-    private var lastShouldProcess: Boolean = false
+-
+     fun setState(state: EchoChannelBalanceState) {
+         publish(state.normalized)
+     }
+@@ -33,13 +31,6 @@
+ 
+     private fun publish(state: EchoChannelBalanceState) {
+         processor.setRuntime(state)
+-        val shouldProcess = state.enabled
+-        if (shouldProcess != lastShouldProcess) {
+-            lastShouldProcess = shouldProcess
+-            if (!EchoPlaybackProcessRuntime.usbBitPerfectEnabled) {
+-                EchoPlaybackProcessRuntime.reconfigureAudioPipeline(forceSinkReset = true)
+-            }
+-        }
+         _state.update { state.copy(processingSampleRateHz = it.processingSampleRateHz) }
+     }
+ }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceAudioProcessor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceAudioProcessor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoChannelBalanceAudioProcessor.kt
+@@ -59,12 +59,12 @@
+         runtime = state.normalized
+     }
+ 
+-    override fun isActive(): Boolean = EchoChannelBalance.shouldProcess(runtime) && super.isActive()
++    override fun isActive(): Boolean =
++        (EchoChannelBalance.shouldProcess(runtime) || enabledMix > 0.001f) && super.isActive()
+ 
+     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+-        if (!EchoChannelBalance.shouldProcess(runtime)) {
+-            return AudioProcessor.AudioFormat.NOT_SET
+-        }
++        // The containing PCM processor calls isActive for each buffer, so balance
++        // can fade in or out without stopping and preparing the player again.
+         if (!isSupportedEncoding(inputAudioFormat.encoding)) {
+             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+         }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -458,7 +458,9 @@
+         if (!EchoPlaybackProcessRuntime.replayGainEnabled) return
+         if (trackId.isNullOrBlank() || replayGainTagsByMediaId.containsKey(trackId)) return
+         if (replayGainJobs[trackId]?.isActive == true) return
+-        val uri = replayGainUriForMediaId(trackId, replayGainUrisByMediaId) ?: return
++        val uri = replayGainUriForMediaId(trackId, replayGainUrisByMediaId)
++            ?: localQueueReplayGainUri(trackId)
++            ?: return
+         replayGainJobs[trackId] = EchoPlaybackProcessRuntime.scope.launch {
+             try {
+                 val outcome = withContext(Dispatchers.IO) {
+@@ -492,6 +494,21 @@
+         }
+     }
+ 
++    // MediaController clients submit items directly to the session without populating
++    // the application's queue lookups. Recover the current and prefetched local URIs.
++    private fun localQueueReplayGainUri(trackId: String): String? {
++        val player = attachedPlayer ?: return null
++        val current = player.currentMediaItem
++        val item = if (current?.mediaId == trackId) current else {
++            val next = player.nextMediaItemIndex
++            if (next !in 0 until player.mediaItemCount) return null
++            player.getMediaItemAt(next).takeIf { it.mediaId == trackId }
++        }
++        return item?.localConfiguration?.uri
++            ?.takeIf { it.scheme == "content" || it.scheme == "file" }
++            ?.toString()
++    }
++
+     private fun openReplayGainStream(uri: String): InputStream? {
+         val parsed = runCatching { uri.toUri() }.getOrNull() ?: return null
+         val webDavReady = EchoRemotePlaybackAuthRegistry.isWebDavAuthReadyForUris(listOf(uri))

@@ -1,0 +1,205 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+@@ -22,10 +22,10 @@
+     val readbackVerified: Boolean, val hardwareDb: Float?, val handoff: Boolean, val reason: String?, val sessionClosed: Boolean = false)
+ 
+ enum class EchoUsbDsdMode(val id: String) {
+-    Native("native"), Dop("dop"), Pcm("pcm");
++    Auto("auto"), Native("native"), Dop("dop"), Pcm("pcm");
+ 
+     companion object {
+-        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Dop
++        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Auto
+     }
+ }
+ 
+@@ -45,7 +45,7 @@
+     val deviceVolumeSteps: Map<String, Int> = emptyMap(),
+     /** Pause keep-alive overrides by USB VID:PID; missing devices use the saved default. */
+     val keepAliveByDevice: Map<String, Boolean> = emptyMap(),
+-    val dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Dop,
++    val dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Auto,
+     val pcmUpsampling: EchoUsbPcmUpsamplingMode = EchoUsbPcmUpsamplingMode.Off,
+     val pcmVoicing: EchoUsbPcmVoicing = EchoUsbPcmVoicing.Reference,
+     val pcmReconstruction: EchoUsbPcmReconstruction = EchoUsbPcmReconstruction.Kaiser,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+@@ -29,7 +29,9 @@
+ @UnstableApi
+ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRendererEventListener,
+     private val sink: EchoBitPerfectAudioSink, outputSink: AudioSink,
+-    private val selectStrict: (Format) -> Boolean) :
++    private val selectStrict: (Format) -> Boolean,
++    private val selectDsdMode: (Format) -> EchoUsbDsdMode?,
++) :
+     DecoderAudioRenderer<Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, FfmpegDecoderException>>(handler, listener, outputSink) {
+     private var input = Format.Builder().build()
+     override fun getName() = "EchoBitPerfectAudioRenderer"
+@@ -43,7 +45,8 @@
+         EchoPlaybackProcessRuntime.bitPerfectStatus = EchoBitPerfectSnapshot()
+         if (format.cryptoType != C.CRYPTO_TYPE_NONE) unsupported()
+         if (EchoDsdMime.isDecoderMime(format.sampleMimeType)) {
+-            return EchoDsdUsbDecoder(format, nativeDsd = EchoPlaybackProcessRuntime.usbOutputOptions.dsdMode == EchoUsbDsdMode.Native)
++            val mode = selectDsdMode(sourceFormat) ?: unsupported()
++            return EchoDsdUsbDecoder(format, nativeDsd = mode == EchoUsbDsdMode.Native)
+         }
+         return when (format.sampleMimeType) {
+             MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC -> FfmpegAudioDecoder(format, 4, 4,
+@@ -90,41 +93,55 @@
+ }
+ 
+ @UnstableApi
++internal fun Format.selectStrictDsdMode(
++    device: UsbAudioDeviceSnapshot,
++    dopLimits: Map<String, Int>,
++    preference: EchoUsbDsdMode,
++): EchoUsbDsdMode? {
++    val source = (customData as? EchoCueFormat)?.source ?: this
++    if (!EchoDsdMime.isDecoderMime(source.sampleMimeType) || source.cryptoType != C.CRYPTO_TYPE_NONE ||
++        encoderDelay != 0 || encoderPadding != 0 || source.channelCount !in 1..2 || !device.permissionGranted ||
++        preference == EchoUsbDsdMode.Pcm) return null
++
++    if (preference != EchoUsbDsdMode.Dop) {
++        val rate = dsdUsbSampleRate(source.sampleRate, nativeDsd = true) ?: return null
++        val spec = UsbPcmFormatSpec(rate, source.channelCount, UsbNativeDsd.BitsPerWord)
++        if (UsbNativeDsd.chooseFormat(device.descriptor, spec) != null) return EchoUsbDsdMode.Native
++    }
++    if (preference == EchoUsbDsdMode.Native) return null
++
++    val rate = dsdUsbSampleRate(source.sampleRate, nativeDsd = false) ?: return null
++    val vendor = device.vendorId ?: return null
++    val product = device.productId ?: return null
++    if (!UsbDopPolicy.permits(dopLimits, vendor, product, rate)) return null
++    val spec = UsbPcmFormatSpec(rate, source.channelCount, EchoDsdDop.SourceBits)
++    return EchoUsbDsdMode.Dop.takeIf { UsbPcmFormatSelector.chooseBitPerfectFormat(device.descriptor, spec) != null }
++}
++
++@UnstableApi
+ internal fun Format.canUseStrictUsb(
+     device: UsbAudioDeviceSnapshot = UsbAudioDeviceSnapshot(),
+     dopLimits: Map<String, Int> = emptyMap(),
+-    dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Dop,
++    dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Auto,
+ ): Boolean {
+     val source = (customData as? EchoCueFormat)?.source ?: this
++    if (EchoDsdMime.isDecoderMime(source.sampleMimeType)) {
++        return selectStrictDsdMode(device, dopLimits, dsdMode) != null
++    }
+     if (source.cryptoType != C.CRYPTO_TYPE_NONE || encoderDelay != 0 || encoderPadding != 0) return false
+     if (source.channelCount != Format.NO_VALUE && source.channelCount !in 1..2) return false
+-    val rate: Int
+-    val bits: Int
+-    if (EchoDsdMime.isDecoderMime(source.sampleMimeType)) {
+-        if (dsdMode == EchoUsbDsdMode.Pcm) return false
+-        val nativeDsd = dsdMode == EchoUsbDsdMode.Native
+-        rate = dsdUsbSampleRate(source.sampleRate, nativeDsd) ?: return false
+-        if (nativeDsd) return device.permissionGranted && UsbNativeDsd.chooseFormat(
+-            device.descriptor, UsbPcmFormatSpec(rate, source.channelCount, UsbNativeDsd.BitsPerWord),
+-        ) != null
+-        val vendor = device.vendorId ?: return false
+-        val product = device.productId ?: return false
+-        if (!UsbDopPolicy.permits(dopLimits, vendor, product, rate)) return false
+-        bits = EchoDsdDop.SourceBits
+-    } else {
+-        rate = source.sampleRate
+-        val precision = when (source.sampleMimeType) {
+-            MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_FLAC -> pcmBits(source.pcmEncoding)
+-            // Media3 exposes the 24-byte ALAC cookie with source precision at byte 5.
+-            MimeTypes.AUDIO_ALAC -> source.initializationData.firstOrNull()?.takeIf { it.size == 24 }
+-                ?.let { it[5].toInt() and 0xff } ?: pcmBits(source.pcmEncoding)
+-            else -> return false
+-        }
+-        if (precision == null && (source.sampleMimeType == MimeTypes.AUDIO_RAW || source.pcmEncoding != Format.NO_VALUE)) return false
+-        if (precision != null && precision != 16 && precision != 24) return false
+-        // An unknown lossless source may still be eligible. The strict decoder verifies its precision.
+-        bits = precision ?: 16
++    val rate = source.sampleRate
++    val precision = when (source.sampleMimeType) {
++        MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_FLAC -> pcmBits(source.pcmEncoding)
++        // Media3 exposes the 24-byte ALAC cookie with source precision at byte 5.
++        MimeTypes.AUDIO_ALAC -> source.initializationData.firstOrNull()?.takeIf { it.size == 24 }
++            ?.let { it[5].toInt() and 0xff } ?: pcmBits(source.pcmEncoding)
++        else -> return false
+     }
++    if (precision == null && (source.sampleMimeType == MimeTypes.AUDIO_RAW || source.pcmEncoding != Format.NO_VALUE)) return false
++    if (precision != null && precision != 16 && precision != 24) return false
++    // An unknown lossless source may still be eligible. The strict decoder verifies its precision.
++    val bits = precision ?: 16
+     if (!device.permissionGranted || device.descriptor.streamingFormats.isEmpty() ||
+         rate <= 0 || source.channelCount == Format.NO_VALUE) return true
+     return UsbPcmFormatSelector.chooseBitPerfectFormat(
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+@@ -38,7 +38,10 @@
+             runtime.usbBitPerfectEnabled && format.canUseStrictUsb(usb.playbackSnapshot, options.dopDeviceLimits, options.dsdMode)
+         }
+         val strict = EchoBitPerfectAudioSink(context)
+-        out.add(EchoBitPerfectAudioRenderer(eventHandler, eventListener, strict, EchoCuePcmAudioSink(strict), selectStrict))
++        out.add(EchoBitPerfectAudioRenderer(eventHandler, eventListener, strict, EchoCuePcmAudioSink(strict), selectStrict) { format ->
++            val options = runtime.usbOutputOptions
++            format.selectStrictDsdMode(usb.playbackSnapshot, options.dopDeviceLimits, options.dsdMode)
++        })
+         out.add(EchoCueAudioRenderer(eventHandler, eventListener, audioSink, selectStrict))
+         val normal = ArrayList<Renderer>()
+         super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector.withAlacWorkaround(), enableDecoderFallback,
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
+@@ -4,13 +4,17 @@
+ import androidx.media3.common.Format
+ import androidx.media3.common.MimeTypes
+ import androidx.media3.common.util.UnstableApi
++import app.echo.android.model.playback.EchoUsbDsdMode
+ import app.echo.android.usbaudio.UsbAudioClassVersion
+ import app.echo.android.usbaudio.UsbAudioDescriptorInfo
+ import app.echo.android.usbaudio.UsbAudioDeviceSnapshot
+ import app.echo.android.usbaudio.UsbAudioStreamingFormat
+ import app.echo.android.usbaudio.UsbEndpointDirection
+ import app.echo.android.usbaudio.UsbEndpointTransferType
++import app.echo.android.usbaudio.UsbDsdWordOrder
++import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+@@ -53,6 +57,36 @@
+         assertFalse(alac32.canUseStrictUsb(device))
+     }
+ 
++    @Test
++    fun automaticDsdPrefersNativeAndFallsBackOnlyToEligibleDop() {
++        val pcm = UsbAudioStreamingFormat(
++            1, 1, UsbAudioClassVersion.Uac2, formatType = 1, pcmIntegerSupported = true,
++            channelCount = 2, subslotSize = 3, bitResolution = 24, sampleRates = listOf(176_400),
++            endpointDirection = UsbEndpointDirection.Out, endpointTransferType = UsbEndpointTransferType.Isochronous,
++        )
++        val native = pcm.copy(alternateSetting = 2, pcmIntegerSupported = false,
++            subslotSize = 4, bitResolution = 32, sampleRates = listOf(88_200, 352_800),
++            nativeDsdWordOrder = UsbDsdWordOrder.BigEndian)
++        val device = UsbAudioDeviceSnapshot(connected = true, vendorId = 1, productId = 2, permissionGranted = true,
++            descriptor = UsbAudioDescriptorInfo(streamingFormats = listOf(pcm, native)))
++        val dsd = format(EchoDsdMime.LsbfPlanar).buildUpon()
++            .setSampleRate(EchoDsdPcm.decoderPcmRateHz(2_822_400)).build()
++        val dsd256 = dsd.buildUpon().setSampleRate(EchoDsdPcm.decoderPcmRateHz(11_289_600)).build()
++        val dsd512 = dsd.buildUpon().setSampleRate(EchoDsdPcm.decoderPcmRateHz(22_579_200)).build()
++        val allowDop64 = mapOf("1:2" to 2_822_400)
++        val pcmOnly = device.copy(descriptor = device.descriptor.copy(streamingFormats = listOf(pcm)))
++
++        assertEquals(EchoUsbDsdMode.Native, dsd.selectStrictDsdMode(device, allowDop64, EchoUsbDsdMode.Auto))
++        assertEquals(EchoUsbDsdMode.Native, dsd256.selectStrictDsdMode(device, emptyMap(), EchoUsbDsdMode.Auto))
++        assertNull(dsd512.selectStrictDsdMode(device, allowDop64, EchoUsbDsdMode.Auto))
++        assertEquals(EchoUsbDsdMode.Dop, dsd.selectStrictDsdMode(pcmOnly, allowDop64, EchoUsbDsdMode.Auto))
++        assertNull(dsd.selectStrictDsdMode(pcmOnly, emptyMap(), EchoUsbDsdMode.Auto))
++        assertNull(dsd.selectStrictDsdMode(device.copy(permissionGranted = false), allowDop64, EchoUsbDsdMode.Auto))
++        assertEquals(EchoUsbDsdMode.Dop, dsd.selectStrictDsdMode(device, allowDop64, EchoUsbDsdMode.Dop))
++        assertNull(dsd.selectStrictDsdMode(device, allowDop64, EchoUsbDsdMode.Pcm))
++        assertNull(dsd.selectStrictDsdMode(pcmOnly, allowDop64, EchoUsbDsdMode.Native))
++    }
++
+     private fun format(mime: String, encoding: Int = Format.NO_VALUE): Format =
+         Format.Builder().setSampleMimeType(mime).setPcmEncoding(encoding).setChannelCount(2).build()
+ }

@@ -1,0 +1,8 @@
+name: echo_link
+description: ECHO mobile client for the GPUI companion protocol.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+dependencies:
+  http: ^1.6.0

@@ -1,0 +1,287 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryShuffleSampler.kt b/core/data/src/main/java/app/echo/android/data/LibraryShuffleSampler.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryShuffleSampler.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryShuffleSampler.kt
+@@ -6,7 +6,11 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ 
+ /** Probe random row IDs using indexed lookups. Sparse or exhausted libraries get one fallback query. */
+-suspend fun LibraryTrackDao.sampleLocalShuffleTrack(currentId: String, recentIds: List<String>): EchoTrack? =
++suspend fun LibraryTrackDao.sampleLocalShuffleTrack(
++    currentId: String,
++    recentIds: List<String>,
++    repeatSingleTrack: Boolean = false,
++): EchoTrack? =
+     withContext(Dispatchers.IO) {
+         val first = firstShuffleRowId() ?: return@withContext null
+         val last = lastShuffleRowId() ?: return@withContext null
+@@ -29,11 +33,16 @@ suspend fun LibraryTrackDao.sampleLocalShuffleTrack(currentId: String, recentIds
+             "$eligible AND id NOT IN ($placeholders) ORDER BY RANDOM() LIMIT 1", excluded.toTypedArray(),
+         )).firstOrNull()
+         if (fresh != null) return@withContext fresh.toEchoTrack()
+-        if (recent.isEmpty()) return@withContext null
+-        val available = queryTracks(SimpleSQLiteQuery(
+-            "$eligible AND id IN (${recent.joinToString { "?" }})", recent.toTypedArray(),
+-        )).associateBy { it.id }
+-        recent.firstNotNullOfOrNull(available::get)?.toEchoTrack()
++        if (recent.isNotEmpty()) {
++            val available = queryTracks(SimpleSQLiteQuery(
++                "$eligible AND id IN (${recent.joinToString { "?" }})", recent.toTypedArray(),
++            )).associateBy { it.id }
++            val oldest = recent.firstNotNullOfOrNull(available::get)
++            if (oldest != null) return@withContext oldest.toEchoTrack()
++        }
++        if (!repeatSingleTrack) return@withContext null
++        queryTracks(SimpleSQLiteQuery("$eligible AND id = ? LIMIT 1", arrayOf(currentId)))
++            .firstOrNull()?.toEchoTrack()
+     }
+ 
+ private fun List<String>.distinctLastPlayed(): List<String> = asReversed().distinct().asReversed()
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoShuffleOptions.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoShuffleOptions.kt
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoShuffleOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoShuffleOptions.kt
+@@ -4,12 +4,16 @@ data class EchoShuffleOptions(
+     val mode: EchoShuffleMode = EchoShuffleMode.AvoidRecent,
+     val spreadArtists: Boolean = true,
+     val recentTrackCount: Int = 5,
++    val libraryWideRecentCount: Int = 25,
+     val playNextBehavior: EchoPlayNextBehavior = EchoPlayNextBehavior.Repeat,
+ ) {
+     val normalized: EchoShuffleOptions
+         get() {
+             val count = recentTrackCount.coerceIn(0, MaxRecentTracks)
+-            return copy(recentTrackCount = RecentTrackCounts.minBy { kotlin.math.abs(it - count) })
++            return copy(
++                recentTrackCount = RecentTrackCounts.minBy { kotlin.math.abs(it - count) },
++                libraryWideRecentCount = libraryWideRecentCount.takeIf { it == 0 || it == 100 } ?: 25,
++            )
+         }
+ 
+     companion object {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/DesktopShufflePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/DesktopShufflePolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/DesktopShufflePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/DesktopShufflePolicy.kt
+@@ -7,21 +7,32 @@ internal data class ShuffleTrackTags(val artist: String?, val album: String?, va
+ 
+ /** A draw stays locked until it is played, removed, or invalidated by an explicit mode change. */
+ internal class DesktopShufflePolicy(private val random: Random = Random.Default) {
+-    private val history = ArrayDeque<String>()
++    private val history = ArrayDeque<Pair<String, ShuffleTrackTags?>>()
+     private var currentKey: String? = null
+     private var currentId: String? = null
++    private var currentTags: ShuffleTrackTags? = null
+     private var plannedKey: String? = null
+ 
+-    fun observe(key: String, id: String, manual: Boolean) {
++    fun observe(key: String, id: String, manual: Boolean, tags: ShuffleTrackTags? = null) {
+         if (key == currentKey) return
+-        currentId?.let(history::addLast)
++        currentId?.let { history.addLast(it to currentTags) }
+         if (history.size > 100) history.removeFirst()
+         currentKey = key
+         currentId = id
++        currentTags = tags
+         if (!manual || key == plannedKey) plannedKey = null
+     }
+ 
+-    fun recent(count: Int): List<String> = history.takeLast(count)
++    fun recent(count: Int): List<String> = history.takeLast(count).map { it.first }
++
++    fun restoreRecent(trackIds: List<String>) {
++        history.clear()
++        trackIds.takeLast(100).forEach { history.addLast(it to null) }
++        currentKey = null
++        currentId = null
++        currentTags = null
++        plannedKey = null
++    }
+ 
+     fun preferNext(key: String?) { plannedKey = key }
+ 
+@@ -35,9 +46,14 @@ internal class DesktopShufflePolicy(private val random: Random = Random.Default)
+         val lastPlayed = recent(count).withIndex().associate { (index, id) -> id to index }
+         val oldest = eligible.minOfOrNull { lastPlayed[mediaIds[it]] ?: -1 } ?: return null
+         val available = eligible.filter { (lastPlayed[mediaIds[it]] ?: -1) == oldest }
+-        val preferred = if (count == 25 && available.size > 1) {
+-            val previous = tagsAt(current)
+-            val scores = available.groupBy { diversityScore(previous, tagsAt(it)) }
++        val preferred = if (count > 0 && oldest < 0 && available.size > 1) {
++            val previous = listOf(tagsAt(current)) + history.takeLast(2).asReversed().map { it.second }
++            val scores = available.groupBy { index ->
++                val tags = tagsAt(index)
++                previous.zip(listOf(16, 4, 1)).sumOf { (prior, weight) ->
++                    if (prior == null) 0 else weight * diversityScore(prior, tags)
++                }
++            }
+             scores.getValue(scores.keys.min())
+         } else available
+         return preferred.random(random).also { plannedKey = keys[it] }
+@@ -47,11 +63,12 @@ internal class DesktopShufflePolicy(private val random: Random = Random.Default)
+         fun String?.key() = orEmpty().trim().lowercase(Locale.ROOT)
+         val artist = previous.artist.key()
+         val nextArtist = next.artist.key()
+-        if (artist.isNotEmpty() && artist == nextArtist) return 2
++        val artistScore = if (artist.isNotEmpty() && artist == nextArtist) 2 else 0
+         val album = previous.album.key()
+         val albumArtist = previous.albumArtist.key().ifEmpty { artist }
+-        return if (album.isNotEmpty() && album == next.album.key() &&
++        val albumScore = if (album.isNotEmpty() && album == next.album.key() &&
+             albumArtist == next.albumArtist.key().ifEmpty { nextArtist }) 1 else 0
++        return artistScore + albumScore
+     }
+ 
+     companion object {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt b/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
+@@ -28,6 +28,7 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+     private val history = ShufflePlaybackHistory()
+     var requestedRepeatMode = player.repeatMode
+         private set
++    private var repeatSingleTrackFrom: String? = null
+     private var reshuffle = false
+     private var spreadUpcoming = false
+ 
+@@ -49,7 +50,7 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+     }
+ 
+     fun seekToHistoryPrevious(restartCurrent: Boolean): Boolean {
+-        if (!player.shuffleModeEnabled || shuffleMode != EchoShuffleMode.LibraryWide) return false
++        if (!player.shuffleModeEnabled || shuffleMode.desktopRecentCount == null) return false
+         if (restartCurrent && player.currentPosition > player.maxSeekToPreviousPosition && player.isCurrentMediaItemSeekable) {
+             player.seekTo(0L)
+             return true
+@@ -232,6 +233,8 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+         val saved = resume?.takeIf { it.entryId == context?.entryId }
+         history.restore(context?.entryId, context?.nextUp == true, saved?.previousEntryIds.orEmpty(),
+             played = player.isPlaying || player.currentPosition > 0L)
++        desktopShuffle.restoreRecent(saved?.takeIf { it.pureRemaining == null }?.recentTrackIds.orEmpty())
++        repeatSingleTrackFrom = null
+         if (!NextUpQueuePolicy.validOrder(order, player.mediaItemCount)) return
+         if (shuffleMode == EchoShuffleMode.PureRandom) {
+             val hasSavedNext = order.drop(order.indexOf(player.currentMediaItemIndex) + 1).any {
+@@ -259,6 +262,13 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+         val key = next?.let { shuffleKey(player.getMediaItemAt(it), it) }
+         if (shuffleMode == EchoShuffleMode.PureRandom) pureRandom.preferNext(key)
+         else desktopShuffle.preferNext(key)
++        if (shuffleMode == EchoShuffleMode.LibraryWide && next != null) {
++            val active = player.currentMediaItem ?: return
++            val upcoming = player.getMediaItemAt(next)
++            if (upcoming.queueContext()?.automaticShuffle == true && upcoming.mediaId == active.mediaId) {
++                repeatSingleTrackFrom = shuffleKey(active, player.currentMediaItemIndex)
++            }
++        }
+     }
+ 
+     private fun indexOf(entry: String): Int? = (0 until player.mediaItemCount).firstOrNull {
+@@ -416,7 +426,7 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+                 val manualSet = manual.toSet()
+                 val libraryWide = shuffleMode == EchoShuffleMode.LibraryWide
+                 val next = if (libraryWide) {
+-                    planLibraryShuffle(active, current, existing, desktopCount)
++                    planLibraryShuffle(active, current, existing, shuffleOptions.libraryWideRecentCount)
+                 } else {
+                     val items = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+                     val group = items.getOrNull(anchor)?.queueContext()?.shuffleGroup
+@@ -424,8 +434,7 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+                         (group == null || items[it].queueContext()?.shuffleGroup == group) }
+                     desktopShuffle.next(candidates, items.mapIndexed { index, item -> shuffleKey(item, index) },
+                         items.map { it.mediaId }, current, desktopCount) { index ->
+-                        val tags = items[index].mediaMetadata
+-                        ShuffleTrackTags(tags.artist?.toString(), tags.albumTitle?.toString(), tags.albumArtist?.toString())
++                        items[index].shuffleTags()
+                     }
+                 }
+                 val order = if (reshuffle && !libraryWide) listOf(current) + existing.filterNot { it == current } else existing
+@@ -469,32 +478,39 @@ internal class NextUpQueueController(private val player: ExoPlayer, private val
+         val pure = player.shuffleModeEnabled && shuffleMode == EchoShuffleMode.PureRandom
+         EchoPlaybackProcessRuntime.publishShuffleResume(entry?.let {
+             PlaybackShuffleResume(it, pureRandom.remainingDraws().takeIf { pure },
+-                if (pure) pureRandom.recentIds() else emptyList(), history.entries())
++                if (pure) pureRandom.recentIds() else desktopShuffle.recent(PlaybackShuffleResume.HistoryLimit),
++                history.entries())
+         })
+     }
+ 
+     private fun observeShuffleTrack(item: MediaItem, index: Int) =
+-        desktopShuffle.observe(shuffleKey(item, index), item.mediaId, item.queueContext()?.nextUp == true)
++        desktopShuffle.observe(shuffleKey(item, index), item.mediaId, item.queueContext()?.nextUp == true, item.shuffleTags())
++
++    private fun MediaItem.shuffleTags() = with(mediaMetadata) {
++        ShuffleTrackTags(artist?.toString(), albumTitle?.toString(), albumArtist?.toString())
++    }
+ 
+     private fun shuffleKey(item: MediaItem, index: Int): String = item.queueContext()?.entryId ?: "${item.mediaId}:$index"
+ 
+     private fun planLibraryShuffle(active: MediaItem, current: Int, existing: List<Int>, count: Int): Int? {
++        val key = shuffleKey(active, current)
+         val next = existing.drop(existing.indexOf(current) + 1).firstOrNull { index ->
+             val item = player.getMediaItemAt(index)
+-            item.queueContext()?.automaticShuffle == true && item.mediaId != active.mediaId
++            item.queueContext()?.automaticShuffle == true &&
++                (item.mediaId != active.mediaId || repeatSingleTrackFrom == key)
+         }
+         if (next != null) return next
+         if (EchoRadioStation.isRadio(active.mediaId) || active.mediaMetadata.extras?.getString(EchoPlaybackSourceExtra) == "podcast") {
+             libraryShuffle.cancel()
+             return null
+         }
+-        val key = shuffleKey(active, current)
+         libraryShuffle.request(key, active.mediaId, desktopShuffle.recent(count)) { track ->
+             var resumeAfterEnd = false
+             change {
+                 val now = player.currentMediaItem ?: return@change
+                 if (shuffleMode != EchoShuffleMode.LibraryWide || !player.shuffleModeEnabled ||
+                     shuffleKey(now, player.currentMediaItemIndex) != key) return@change
++                repeatSingleTrackFrom = key.takeIf { track.id == now.mediaId }
+                 trimLibraryShuffle()
+                 val activeIndex = player.currentMediaItemIndex
+                 val nextIndex = NextUpQueuePolicy.insertionIndex(activeIndex, player.mediaItemCount,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+@@ -239,7 +239,7 @@ fun Player.toPlaybackQueueState(): PlaybackQueueState {
+         )
+     }
+     val mode = activeDesktopShuffleMode()
+-    val previous = if (mode == EchoShuffleMode.LibraryWide) {
++    val previous = if (mode != null) {
+         val entry = items.getOrNull(currentIndex)?.queueContext?.entryId
+         val indices = items.mapIndexedNotNull { index, track -> track.queueContext?.entryId?.let { it to index } }.toMap()
+         EchoPlaybackProcessRuntime.shuffleResumeFor(entry)?.previousEntryIds.orEmpty()
+@@ -263,7 +263,7 @@ fun Player.toPlaybackControlsState(): PlaybackControlsState {
+     val canSkipNext = if (mode == null) hasNextMediaItem() else
+         index in 0 until currentTimeline.windowCount &&
+             currentTimeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, true) != C.INDEX_UNSET
+-    val canSkipPrevious = if (mode == EchoShuffleMode.LibraryWide) {
++    val canSkipPrevious = if (mode != null) {
+         val entry = currentMediaItem?.queueContext()?.entryId
+         val previous = EchoPlaybackProcessRuntime.shuffleResumeFor(entry)?.previousEntryIds.orEmpty().toHashSet()
+         previous.isNotEmpty() && (0 until mediaItemCount).any { it != index && getMediaItemAt(it).queueContext()?.entryId in previous }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/DesktopShufflePolicyTest.kt b/core/playback/src/test/java/app/echo/android/playback/DesktopShufflePolicyTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/DesktopShufflePolicyTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/DesktopShufflePolicyTest.kt
+@@ -37,6 +37,24 @@ class DesktopShufflePolicyTest {
+         assertEquals((19..118).map { "track-$it" }, policy.recent(100))
+     }
+ 
++    @Test fun restoredHistoryStillDistinguishesTheThreeQueueRules() {
++        val history = listOf("D", "C") + List(26) { "other-$it" } + "B"
++        val candidates = keys.indices.toList()
++        policy.observe("d", "D", manual = false)
++        policy.preferNext("b")
++        policy.restoreRecent(history)
++        policy.observe("a", "A", manual = false)
++
++        assertEquals(history, policy.recent(100))
++        val tagsWithRepeatedArtist: (Int) -> ShuffleTrackTags = { tags[if (it == 3) 0 else it] }
++        assertEquals(2, policy.next(candidates, keys, ids, 0, 25, tagsWithRepeatedArtist))
++        policy.preferNext(null)
++        assertEquals(3, policy.next(candidates, keys, ids, 0, 100, tagsWithRepeatedArtist))
++        policy.preferNext(null)
++        assertEquals(1, policy.next(listOf(0, 1), keys, ids, 0, 0, tags::get))
++        assertNull(policy.next(listOf(0), keys, ids, 0, 0, tags::get))
++    }
++
+     @Test fun restoringALockedNextTakesPrecedenceOverANewDraw() {
+         policy.observe("a", "A", manual = false)
+         policy.preferNext("b")

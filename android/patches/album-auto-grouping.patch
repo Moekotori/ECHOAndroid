@@ -1,0 +1,709 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -70,9 +70,12 @@
+         if (args.isEmpty()) appContext.getString(id) else appContext.getString(id, *args)
+     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val albumGroupingMaintenance by lazy {
+-        LibraryAlbumGroupingMaintenance(database.trackDao(), DATABASE_BATCH_SIZE) { keys ->
+-            rebuildSummariesIfNeeded(database.trackDao(), keys)
+-        }
++        LibraryAlbumGroupingMaintenance(
++            dao = database.trackDao(),
++            batchSize = DATABASE_BATCH_SIZE,
++            embeddedArtwork = scanner::albumGroupingArtworkFingerprint,
++            commit = { block -> database.withTransaction { block() } },
++        ) { keys -> rebuildSummariesIfNeeded(database.trackDao(), keys) }
+     }
+     private val documentListings by lazy {
+         DocumentTreeListingCache(java.io.File(appContext.cacheDir, "scan-saf-listings-v1.json"))
+@@ -95,6 +98,10 @@
+             }
+         }
+         backfillAggregationKeys()
++        val albumGroupingMarker = java.io.File(appContext.filesDir, "album-cross-folder-v1")
++        if (!albumGroupingMarker.isFile && albumGroupingMaintenance.reconcileAll()) {
++            runCatching { albumGroupingMarker.writeText("1") }
++        }
+     }
+ 
+     suspend fun clearLocalLibraryIndex() = withContext(Dispatchers.IO) {
+@@ -950,16 +957,19 @@
+                     updatedMetadata.copy(releaseDate = writtenTags.releaseDate)
+                 if (!latest.hasSameUserMetadata(next) || latest.releaseDate != next.releaseDate) {
+                     dao.upsertBatchWithFts(listOf(next))
+-                    var summaryKeys = latest.toSummaryKeySet() + next.toSummaryKeySet()
+-                    if (next.albumKey != latest.albumKey && LibraryScanPolicy.isLocalLibrarySource(next.source)) {
+-                        val regrouped = albumGroupingMaintenance.reconcileAlbums(
++                    val summaryKeys = latest.toSummaryKeySet() + next.toSummaryKeySet()
++                    if (LibraryScanPolicy.isLocalLibrarySource(next.source) &&
++                        (next.albumKey != latest.albumKey || next.artworkUri != latest.artworkUri ||
++                            next.discNumber != latest.discNumber || next.trackNumber != latest.trackNumber ||
++                            next.year != latest.year)
++                    ) {
++                        albumGroupingMaintenance.reconcileAlbums(
+                             listOfNotNull(
+                                 LibraryAlbumGrouping.albumNameForKey(latest.normalizedAlbum),
+                                 LibraryAlbumGrouping.albumNameForKey(next.normalizedAlbum),
+                             ).toSet(),
+                             LibraryAlbumGrouping.groupingFolders(listOf(latest.relativePath, next.relativePath)),
+                         )
+-                        summaryKeys += regrouped.toSummaryKeySet()
+                     }
+                     rebuildSummariesIfNeeded(dao, summaryKeys)
+                 }
+@@ -1200,7 +1210,7 @@
+         var lastProgressEmitCount = 0
+         var lastProgressEmitAtMs = 0L
+         var unmatchedCueCount = 0
+-        val changedGroupingFolders = HashSet<String>()
++        val changedGroupingAlbums = HashSet<String>()
+ 
+         suspend fun emitProgress(
+             phase: LibraryScanPhase = progress.phase,
+@@ -1299,6 +1309,10 @@
+                     )
+                     seenIds.addAll(classified.seenIds)
+                     emitProgress(phase = LibraryScanPhase.WritingDatabase)
++                    changedGroupingAlbums += albumGroupingMaintenance.indexedTitles(classified.updates.map { it.id })
++                    changedGroupingAlbums += (classified.inserts + classified.updates).mapNotNull {
++                        LibraryAlbumGrouping.albumNameForKey(it.normalizedAlbum)
++                    }
+                     writeClassifiedScanBatch(dao, classified)
+                     if (documentFingerprints.isNotEmpty()) (classified.inserts + classified.updates).forEach { track ->
+                         changedFingerprints[track.id] = TrackFingerprint(track.id, track.contentUri, track.sampleRateHz,
+@@ -1306,11 +1320,6 @@
+                     }
+                     insertedCount += classified.inserts.size
+                     updatedCount += classified.updates.size
+-                    changedGroupingFolders += LibraryAlbumGrouping.groupingFolders(
+-                        (classified.inserts + classified.updates).flatMap {
+-                            listOf(it.relativePath, existingFingerprints[it.id]?.relativePath)
+-                        },
+-                    )
+                     lastProgressEmitCount = scannedCount
+                     lastProgressEmitAtMs = System.currentTimeMillis()
+                     emitProgress(phase = LibraryScanPhase.QueryingMediaStore)
+@@ -1382,14 +1391,12 @@
+                         }
+                         .map { it.id }
+                     val missing = LibraryScanPolicy.unseenIds(candidateIds, seenIds)
+-                    changedGroupingFolders += LibraryAlbumGrouping.groupingFolders(
+-                        missing.map { id -> existingFingerprints[id]?.relativePath },
+-                    )
++                    changedGroupingAlbums += albumGroupingMaintenance.indexedTitles(missing)
+                     missing
+                 },
+             )
+             if (scanOutcome.querySucceeded) {
+-                albumGroupingMaintenance.reconcileFolders(changedGroupingFolders)
++                albumGroupingMaintenance.reconcileScannedAlbums(changedGroupingAlbums)
+                 if (scanOutcome.failedReadCount == 0) reconcileLocalFileMoves(seenIds)
+             }
+             scanner.pruneLocalArtwork(dao)
+@@ -1458,7 +1465,7 @@
+         var lastProgressEmitCount = 0
+         var lastProgressEmitAtMs = 0L
+         var unmatchedCueCount = 0
+-        val changedGroupingFolders = HashSet<String>()
++        val changedGroupingAlbums = HashSet<String>()
+ 
+         suspend fun emitProgress(
+             phase: LibraryScanPhase = progress.phase,
+@@ -1572,14 +1579,13 @@
+                     )
+                     seenIds.addAll(classified.seenIds)
+                     emitProgress(phase = LibraryScanPhase.WritingDatabase)
++                    changedGroupingAlbums += albumGroupingMaintenance.indexedTitles(classified.updates.map { it.id })
++                    changedGroupingAlbums += (classified.inserts + classified.updates).mapNotNull {
++                        LibraryAlbumGrouping.albumNameForKey(it.normalizedAlbum)
++                    }
+                     writeClassifiedScanBatch(dao, classified)
+                     insertedCount += classified.inserts.size
+                     updatedCount += classified.updates.size
+-                    changedGroupingFolders += LibraryAlbumGrouping.groupingFolders(
+-                        (classified.inserts + classified.updates).flatMap {
+-                            listOf(it.relativePath, existingFingerprints[it.id]?.relativePath)
+-                        },
+-                    )
+                     lastProgressEmitCount = scannedCount
+                     lastProgressEmitAtMs = System.currentTimeMillis()
+                     emitProgress(phase = LibraryScanPhase.QueryingMediaStore)
+@@ -1625,15 +1631,13 @@
+                         },
+                         seenIds,
+                     )
+-                    changedGroupingFolders += LibraryAlbumGrouping.groupingFolders(
+-                        missing.map { id -> existingFingerprints[id]?.relativePath },
+-                    )
++                    changedGroupingAlbums += albumGroupingMaintenance.indexedTitles(missing)
+                     missing
+                 },
+             )
+             deletedCount = deletion.deletedCount
+             if (scanOutcome.querySucceeded) {
+-                albumGroupingMaintenance.reconcileFolders(changedGroupingFolders)
++                albumGroupingMaintenance.reconcileScannedAlbums(changedGroupingAlbums)
+                 if (scanOutcome.failedReadCount == 0) reconcileLocalFileMoves(seenIds)
+             }
+             scanner.pruneLocalArtwork(dao)
+@@ -2421,7 +2425,7 @@
+             WHERE (source = 'mediastore' OR source = 'saf')
+               AND albumKey = ?
+             ORDER BY
+-                CASE WHEN discNumber > 0 THEN discNumber ELSE 1 END ASC,
++                ${LibraryAlbumDiscOrder.sql()} ASC,
+                 CASE WHEN trackNumber IS NULL THEN 0 ELSE trackNumber END ASC,
+                 title COLLATE NOCASE ASC
+             LIMIT ?
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryAlbumDiscOrder.kt b/core/data/src/main/java/app/echo/android/data/LibraryAlbumDiscOrder.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/LibraryAlbumDiscOrder.kt
+@@ -0,0 +1,43 @@
++package app.echo.android.data
++
++/** The stored DISCNUMBER takes precedence over a disc folder or an album title suffix. */
++object LibraryAlbumDiscOrder {
++    private val markers = listOf("disc", "disk", "cd", "光盘", "碟")
++    private val marker = "(?:${markers.joinToString("|")})"
++    private val number = """[ .]*(\d+)"""
++    internal val folder = Regex("^$marker$number$", RegexOption.IGNORE_CASE)
++    internal val suffix = Regex(
++        """(?:[\s\-_]+[\(\[\{]?\s*|[\(\[\{]\s*)$marker$number\s*[\)\]\}]?\s*$""",
++        RegexOption.IGNORE_CASE,
++    )
++
++    internal fun number(tag: Int?, path: String?, album: String?): Int =
++        tag?.takeIf { it > 0 }
++            ?: parse(folder, path?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\'))
++            ?: parse(suffix, album)
++            ?: 1
++
++    private fun parse(pattern: Regex, value: String?): Int? =
++        value?.let(pattern::find)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
++
++    /** A scalar expression so the disc order is applied before SQL LIMIT and queue anchors. */
++    fun sql(alias: String = ""): String {
++        val column = if (alias.isEmpty()) "" else "$alias."
++        val path = """lower(rtrim(replace(coalesce(${column}relativePath, ''), char(92), '/'), '/'))"""
++        val title = """lower(rtrim(coalesce(${column}album, ''), ' )]}' || char(9)))"""
++        val folderPatterns = markers.flatMap { listOf(it, "*/$it") }
++        val titlePatterns = markers.flatMap { name -> listOf(' ', '_', '-', '(', '[', '{').map { separator ->
++            if (separator == '[') "*[[]$name" else "*$separator$name"
++        } }
++        return """CASE WHEN ${column}discNumber > 0 THEN ${column}discNumber ELSE
++            COALESCE(${fromSuffix(path, folderPatterns)}, ${fromSuffix(title, titlePatterns)}, 1) END"""
++    }
++
++    private fun fromSuffix(raw: String, patterns: List<String>): String {
++        val matches = patterns.joinToString(" OR ") { "stem GLOB '$it'" }
++        return """(SELECT CASE WHEN n BETWEEN 1 AND 2147483647 AND ($matches) THEN n END
++            FROM (SELECT rtrim(rtrim(value, '0123456789'), ' .' || char(9)) AS stem,
++                         CAST(substr(value, length(rtrim(value, '0123456789')) + 1) AS INTEGER) AS n
++                  FROM (SELECT $raw AS value)))"""
++    }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryAlbumGrouping.kt b/core/data/src/main/java/app/echo/android/data/LibraryAlbumGrouping.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryAlbumGrouping.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryAlbumGrouping.kt
+@@ -23,6 +23,11 @@
+     val relativePath: String?,
+     val artworkUri: String?,
+     val metadataEditedAtEpochMs: Long?,
++    val discNumber: Int?,
++    val trackNumber: Int?,
++    val year: Int?,
++    val contentUri: String,
++    val mimeType: String?,
+ )
+ 
+ internal object LibraryAlbumGrouping {
+@@ -41,9 +46,17 @@
+         relativePath = relativePath,
+         artworkUri = artworkUri,
+         metadataEditedAtEpochMs = metadataEditedAtEpochMs,
++        discNumber = discNumber,
++        trackNumber = trackNumber,
++        year = year,
++        contentUri = contentUri,
++        mimeType = mimeType,
+     )
+ 
+-    fun reconcileRows(rows: List<LibraryAlbumRegroupRow>): List<LibraryAlbumRegroupRow> {
++    fun reconcileRows(
++        rows: List<LibraryAlbumRegroupRow>,
++        embeddedArtwork: ((LibraryAlbumRegroupRow) -> String?)? = null,
++    ): List<LibraryAlbumRegroupRow> {
+         val changed = ArrayList<LibraryAlbumRegroupRow>()
+         val previousKeys = rows.associate { it.id to it.albumKey }
+         val desired = rows
+@@ -64,15 +77,20 @@
+                     } else group
+                 }
+             }
+-            .associateBy { it.id }
++        val regrouped = if (embeddedArtwork == null) desired else
++            LibraryCrossFolderAlbums.reconcile(desired, previousKeys, embeddedArtwork)
++        val byId = regrouped.associateBy { it.id }
+         rows.forEach { row ->
+-            desired[row.id]?.takeIf { it.albumKey != row.albumKey }?.let(changed::add)
++            byId[row.id]?.takeIf { it.albumKey != row.albumKey }?.let(changed::add)
+         }
+         return changed
+     }
+ 
+-    fun reconcile(tracks: List<LibraryTrackEntity>): List<LibraryTrackEntity> {
+-        val changedRows = reconcileRows(tracks.map { it.toRegroupRow() })
++    fun reconcile(
++        tracks: List<LibraryTrackEntity>,
++        embeddedArtwork: ((LibraryAlbumRegroupRow) -> String?)? = null,
++    ): List<LibraryTrackEntity> {
++        val changedRows = reconcileRows(tracks.map { it.toRegroupRow() }, embeddedArtwork)
+         if (changedRows.isEmpty()) return emptyList()
+         val byId = tracks.associateBy { it.id }
+         return changedRows.mapNotNull { row -> byId[row.id]?.copy(albumKey = row.albumKey) }
+@@ -86,7 +104,7 @@
+         val parts = path.split('/').filter { it.isNotBlank() }
+         if (parts.isEmpty()) return null
+         val last = parts.last().lowercase()
+-        val folders = if (parts.size > 1 && DiscFolderRegex.matches(last)) parts.dropLast(1) else parts
++        val folders = if (parts.size > 1 && LibraryAlbumDiscOrder.folder.matches(last)) parts.dropLast(1) else parts
+         return folders.joinToString("/").lowercase()
+     }
+ 
+@@ -218,19 +236,9 @@
+ }
+ 
+ internal fun String.stripDiscSuffixForAlbumKey(): String {
+-    val stripped = DiscSuffixRegex.replace(this, "").trim()
++    val stripped = LibraryAlbumDiscOrder.suffix.replace(this, "").trim()
+     return stripped.ifBlank { this }
+ }
+-
+-private val DiscSuffixRegex = Regex(
+-    """(?:[\s\-_]+[\(\[\{]?\s*|[\(\[\{]\s*)(?:disc|disk|cd|光盘|碟)\s*\.?\s*\d+\s*[\)\]\}]?\s*$""",
+-    RegexOption.IGNORE_CASE,
+-)
+-
+-private val DiscFolderRegex = Regex(
+-    """^(?:disc|disk|cd|光盘|碟)\s*\.?\s*\d+$""",
+-    RegexOption.IGNORE_CASE,
+-)
+ 
+ private val SharedFolderNames = setOf("download", "downloads", "music", "audio", "音乐", "下载")
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryAlbumGroupingMaintenance.kt b/core/data/src/main/java/app/echo/android/data/LibraryAlbumGroupingMaintenance.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryAlbumGroupingMaintenance.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryAlbumGroupingMaintenance.kt
+@@ -1,107 +1,109 @@
+ package app.echo.android.data
+ 
++import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.yield
+-import kotlinx.coroutines.withContext
+-import kotlinx.coroutines.CoroutineDispatcher
+ import kotlin.coroutines.coroutineContext
+ 
+-/** Scan and tag edits load the same complete folder/disc siblings before regrouping. */
++/** Scans and tag edits use the same title candidates, including other directories. */
+ internal class LibraryAlbumGroupingMaintenance(
+     private val dao: LibraryTrackDao,
+     private val batchSize: Int,
+     private val dispatcher: CoroutineDispatcher = LibraryScanDispatchers.Limited,
++    private val embeddedArtwork: (LibraryAlbumRegroupRow) -> String? = { null },
++    private val commit: suspend (suspend () -> Unit) -> Unit = { it() },
+     private val rebuildSummaries: suspend (LibrarySummaryKeySet) -> Unit,
+ ) {
+-    suspend fun reconcileAlbums(albums: Set<String>, folders: Set<String>): List<LibraryTrackEntity> =
+-        withContext(dispatcher) {
+-            val tracks = LinkedHashMap<String, LibraryTrackEntity>()
+-            for (album in albums.filter { it.isNotBlank() && !LibraryMetadataSentinels.isUnknown(it) }) {
+-                coroutineContext.ensureActive()
+-                // All supported disc suffixes begin with a separator below U+FFFF.
+-                // The indexed prefix range is only a candidate set; the policy is authoritative.
+-                for (track in dao.getLocalAlbumGroupingCandidates(album, "$album\uFFFF")) {
+-                    val identity = LibraryAlbumGrouping.groupingIdentity(track.normalizedAlbum, track.album, track.relativePath)
+-                    if (identity.album == album && identity.folder in folders) tracks[track.id] = track
+-                }
+-                yield()
+-            }
+-            reconcile(tracks.values.toList())
+-        }
++    suspend fun indexedTitles(ids: List<String>): List<String> = ids.chunked(batchSize).flatMap { chunk ->
++        dao.getAlbumTitlesForGrouping(chunk).mapNotNull(LibraryAlbumGrouping::albumNameForKey)
++    }
+ 
+-    suspend fun reconcileFolders(folders: Set<String>): List<LibraryTrackEntity> = withContext(dispatcher) {
+-        if (folders.isEmpty()) return@withContext emptyList()
+-        if (LibraryScanPolicy.shouldRebuildLibrarySummariesIncrementally(
+-                changedKeyCount = folders.size,
+-                existingAlbumSummaryCount = dao.countAlbumSummaries(),
+-            )) {
+-            val ids = LibraryAlbumGrouping.trackIdsInGroupingFolders(dao.getLocalIdPaths(), folders)
+-            val loaded = ArrayList<LibraryTrackEntity>(ids.size)
+-            ids.chunked(batchSize).forEach { chunk ->
+-                coroutineContext.ensureActive()
+-                loaded += dao.getTracksByIds(chunk)
+-                yield()
+-            }
+-            reconcile(loaded)
++    suspend fun reconcileScannedAlbums(albums: Set<String>) = withContext(dispatcher) {
++        if (albums.isEmpty()) return@withContext
++        if (LibraryScanPolicy.shouldRebuildLibrarySummariesIncrementally(albums.size, dao.countAlbumSummaries())) {
++            reconcileAlbums(albums)
+         } else {
+-            // Full rebuilds keep only the grouping projection in memory; full rows are
+-            // fetched per chunk once regrouping has decided which tracks actually changed.
+-            reconcileRows(dao.getLocalLibraryRegroupRows())
++            reconcileAll()
+         }
+     }
+ 
+-    private suspend fun reconcile(tracks: List<LibraryTrackEntity>): List<LibraryTrackEntity> {
+-        val changed = LibraryAlbumGrouping.reconcile(tracks)
+-        if (changed.isEmpty()) return emptyList()
+-        val before = tracks.associateBy { it.id }
+-        val summaryKeys = LibrarySummaryKeyAccumulator()
+-        changed.forEach { next ->
+-            before[next.id]?.let { summaryKeys.add(it.toSummaryKeySet()) }
+-            summaryKeys.add(next.toSummaryKeySet())
++    suspend fun reconcileAll(): Boolean = withContext(dispatcher) {
++        // Work one title at a time so a rebuild can yield between file reads.
++        val titles = dao.getLocalLibraryRegroupRows().groupBy { row ->
++            LibraryAlbumGrouping.groupingIdentity(row.normalizedAlbum, row.album, row.relativePath).album
+         }
+-        return persistRegrouped(changed, summaryKeys)
++        var complete = true
++        for ((album, rows) in titles) {
++            coroutineContext.ensureActive()
++            if (!reconcile(rows) && !reconcileAlbum(album)) complete = false
++            yield()
++        }
++        complete
+     }
+ 
+-    private suspend fun reconcileRows(rows: List<LibraryAlbumRegroupRow>): List<LibraryTrackEntity> {
+-        val changed = LibraryAlbumGrouping.reconcileRows(rows)
+-        if (changed.isEmpty()) return emptyList()
+-        val before = rows.associateBy { it.id }
+-        val summaryKeys = LibrarySummaryKeyAccumulator()
+-        changed.forEach { row ->
+-            before[row.id]?.let { summaryKeys.add(it.toSummaryKeyRow().toSummaryKeySet()) }
+-            summaryKeys.add(row.toSummaryKeyRow().toSummaryKeySet())
+-        }
+-        val newKeys = changed.associate { it.id to it.albumKey }
+-        val regrouped = ArrayList<LibraryTrackEntity>(changed.size)
+-        changed.map { it.id }.chunked(batchSize).forEach { chunk ->
+-            coroutineContext.ensureActive()
+-            dao.getTracksByIds(chunk).forEach { entity ->
+-                newKeys[entity.id]?.let { regrouped += entity.copy(albumKey = it) }
+-            }
++    suspend fun reconcileAlbums(albums: Set<String>, folders: Set<String>? = null) = withContext(dispatcher) {
++        for (album in albums) {
++            reconcileAlbum(album, folders)
+             yield()
+         }
+-        return persistRegrouped(regrouped, summaryKeys)
+     }
+ 
+-    private suspend fun persistRegrouped(
+-        regrouped: List<LibraryTrackEntity>,
+-        summaryKeys: LibrarySummaryKeyAccumulator,
+-    ): List<LibraryTrackEntity> {
+-        regrouped.chunked(batchSize).forEach { chunk ->
++    private suspend fun reconcileAlbum(album: String, folders: Set<String>? = null): Boolean {
++        if (album.isBlank() || LibraryMetadataSentinels.isUnknown(album)) return true
++        repeat(2) {
+             coroutineContext.ensureActive()
+-            dao.upsertBatchWithFts(chunk)
+-            yield()
++            val rows = dao.getLocalAlbumGroupingCandidates(album, "$album\uFFFF").mapNotNull { track ->
++                val identity = LibraryAlbumGrouping.groupingIdentity(track.normalizedAlbum, track.album, track.relativePath)
++                if (identity.album != album) null else with(LibraryAlbumGrouping) { track.toRegroupRow() }
++            }
++            if (reconcile(rows, folders)) return true
+         }
+-        rebuildSummaries(summaryKeys.build())
+-        return regrouped
++        return false
+     }
+ 
+-    private fun LibraryAlbumRegroupRow.toSummaryKeyRow() = TrackSummaryKeyRow(
++    private suspend fun reconcile(rows: List<LibraryAlbumRegroupRow>, folders: Set<String>? = null): Boolean {
++        val context = coroutineContext
++        val changed = LibraryAlbumGrouping.reconcileRows(rows) {
++            context.ensureActive()
++            embeddedArtwork(it)
++        }
++        if (changed.isEmpty()) return true
++        val before = rows.associateBy { it.id }
++        try {
++            commit {
++                val summaryKeys = LibrarySummaryKeyAccumulator()
++                for (next in changed) {
++                    val old = before.getValue(next.id)
++                    if (folders != null && LibraryAlbumGrouping.groupingFolder(next.relativePath) !in folders &&
++                        !LibraryCrossFolderAlbums.isInferred(old.albumKey) &&
++                        !LibraryCrossFolderAlbums.isInferred(next.albumKey)
++                    ) continue
++                    val updated = dao.updateAlbumGroupingKey(
++                        old.id, next.albumKey, old.albumKey, old.contentUri, old.relativePath, old.artworkUri,
++                        old.normalizedAlbum, old.normalizedAlbumArtist, old.normalizedArtist, old.discNumber,
++                        old.trackNumber, old.year, old.metadataEditedAtEpochMs,
++                    )
++                    if (updated == 0) throw GroupingChanged()
++                    summaryKeys.add(old.toSummaryKeySet())
++                    summaryKeys.add(next.toSummaryKeySet())
++                }
++                rebuildSummaries(summaryKeys.build())
++            }
++        } catch (_: GroupingChanged) {
++            return false
++        }
++        return true
++    }
++
++    private class GroupingChanged : RuntimeException()
++
++    private fun LibraryAlbumRegroupRow.toSummaryKeySet() = TrackSummaryKeyRow(
+         albumKey = albumKey,
+         artistKey = artistKey,
+         relativePath = relativePath,
+         source = source,
+         genreKey = genreKey,
+         artist = artist,
+-    )
++    ).toSummaryKeySet()
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryCollectionPlaybackQuery.kt b/core/data/src/main/java/app/echo/android/data/LibraryCollectionPlaybackQuery.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryCollectionPlaybackQuery.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryCollectionPlaybackQuery.kt
+@@ -23,6 +23,7 @@
+                     args += remote[1]; args += remote[2]
+                     "t.source = ? AND t.albumKey = ?"
+                 } else {
++                    order = listOf(LibraryAlbumDiscOrder.sql("t")) + albumOrder.drop(1)
+                     args += origin.albumKey
+                     "$local AND t.albumKey = ?"
+                 }
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryCrossFolderAlbums.kt b/core/data/src/main/java/app/echo/android/data/LibraryCrossFolderAlbums.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/LibraryCrossFolderAlbums.kt
+@@ -0,0 +1,69 @@
++package app.echo.android.data
++
++import java.security.MessageDigest
++
++/** Cross-folder inference is limited to coherent compilations with identical embedded artwork. */
++internal object LibraryCrossFolderAlbums {
++    private const val keyMarker = "::across-folders-"
++
++    fun isInferred(key: String) = keyMarker in key && key.endsWith("::$VariousArtistsKey")
++
++    fun reconcile(
++        rows: List<LibraryAlbumRegroupRow>,
++        previousKeys: Map<String, String>,
++        embeddedArtwork: (LibraryAlbumRegroupRow) -> String?,
++    ): List<LibraryAlbumRegroupRow> {
++        val keys = HashMap<String, String>()
++        val membershipCounts = rows.groupingBy { it.albumKey }.eachCount()
++        val candidates = rows.groupBy { row ->
++            LibraryAlbumGrouping.groupingIdentity(row.normalizedAlbum, row.album, row.relativePath).album to row.artworkUri
++        }
++        for ((identity, tracks) in candidates) {
++            val (title, coverUri) = identity
++            if (coverUri.isNullOrBlank() || title.isBlank() || LibraryMetadataSentinels.isUnknown(title)) continue
++            if (tracks.mapNotNull { LibraryAlbumGrouping.groupingFolder(it.relativePath) }.distinct().size < 2) continue
++            // Existing unambiguous albums already have a usable ID.
++            if (tracks.all { it.albumKey == tracks.first().albumKey }) continue
++            if (tracks.any { !eligible(it) }) continue
++            if (tracks.mapNotNull { canonicalAlbumArtistKey(it.normalizedArtist ?: it.artist.normalizedForSearch()) }
++                    .distinct().size < 2
++            ) continue
++            if (tracks.mapNotNull { it.year?.takeIf { year -> year > 0 } }.distinct().size > 1) continue
++            if (tracks.groupingBy { it.albumKey }.eachCount().any { (key, count) -> count != membershipCounts[key] }) continue
++            if (!coherentTrackNumbers(tracks)) continue
++
++            val covers = tracks.map(embeddedArtwork)
++            val fingerprints = covers.filterNotNull().distinct()
++            val prior = tracks.map { previousKeys[it.id] }.distinct().singleOrNull()?.takeIf(::isInferred)
++            val key = when {
++                fingerprints.size > 1 -> continue
++                covers.all { it != null } -> "$title$keyMarker${fingerprints.single()}::$VariousArtistsKey"
++                prior != null && (fingerprints.isEmpty() ||
++                    prior == "$title$keyMarker${fingerprints.single()}::$VariousArtistsKey") -> prior
++                else -> continue
++            }
++            tracks.forEach { keys[it.id] = key }
++        }
++        return rows.map { row -> keys[row.id]?.let { row.copy(albumKey = it) } ?: row }
++    }
++
++    private fun eligible(row: LibraryAlbumRegroupRow): Boolean {
++        if (row.relativePath.isNullOrBlank() || (row.trackNumber ?: 0) <= 0) return false
++        val owner = canonicalAlbumArtistKey(row.normalizedAlbumArtist ?: row.albumArtist?.normalizedForSearch())
++        val artist = canonicalAlbumArtistKey(row.normalizedArtist ?: row.artist.normalizedForSearch())
++        return owner == null || owner == VariousArtistsKey || owner == artist
++    }
++
++    private fun coherentTrackNumbers(tracks: List<LibraryAlbumRegroupRow>): Boolean {
++        val discs = tracks.groupBy { LibraryAlbumDiscOrder.number(it.discNumber, it.relativePath, it.album) }
++        return discs.keys.sorted().withIndex().all { (index, disc) ->
++            disc == index + 1 && discs.getValue(disc).map { it.trackNumber }.sortedBy { it }.withIndex().all {
++                (trackIndex, number) -> number == trackIndex + 1
++            }
++        }
++    }
++
++    fun fingerprint(bytes: ByteArray?): String? = bytes?.takeIf { it.isNotEmpty() }?.let {
++        MessageDigest.getInstance("SHA-256").digest(it).joinToString("") { byte -> "%02x".format(byte) }
++    }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -1209,10 +1209,24 @@
+     @Query("""
+         SELECT id, source, albumKey, artistKey, genreKey, artist, album, albumArtist,
+                normalizedAlbum, normalizedAlbumArtist, normalizedArtist, relativePath,
+-               artworkUri, metadataEditedAtEpochMs
++               artworkUri, metadataEditedAtEpochMs, discNumber, trackNumber, year, contentUri, mimeType
+         FROM library_tracks WHERE source IN ('mediastore', 'saf')
+     """)
+     suspend fun getLocalLibraryRegroupRows(): List<LibraryAlbumRegroupRow>
++
++    @Query("SELECT DISTINCT normalizedAlbum FROM library_tracks WHERE id IN (:ids) AND normalizedAlbum IS NOT NULL")
++    suspend fun getAlbumTitlesForGrouping(ids: List<String>): List<String>
++
++    @Query("""
++        UPDATE library_tracks SET albumKey = :key WHERE id = :id AND albumKey = :oldKey
++          AND contentUri = :contentUri AND relativePath IS :path AND artworkUri IS :artwork
++          AND normalizedAlbum IS :album AND normalizedAlbumArtist IS :albumArtist AND normalizedArtist IS :artist
++          AND discNumber IS :disc AND trackNumber IS :track AND year IS :year AND metadataEditedAtEpochMs IS :editedAt
++    """)
++    suspend fun updateAlbumGroupingKey(
++        id: String, key: String, oldKey: String, contentUri: String, path: String?, artwork: String?,
++        album: String?, albumArtist: String?, artist: String?, disc: Int?, track: Int?, year: Int?, editedAt: Long?,
++    ): Int
+ 
+     @Query("SELECT id, relativePath FROM library_tracks WHERE source = 'mediastore' OR source = 'saf'")
+     suspend fun getLocalIdPaths(): List<TrackIdPathRow>
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -7,6 +7,7 @@
+ import android.content.ContentResolver
+ import android.content.Context
+ import android.database.Cursor
++import android.media.MediaMetadataRetriever
+ import android.net.Uri
+ import android.os.Build
+ import android.os.Environment
+@@ -980,6 +981,20 @@
+         null
+     }
+ 
++    internal fun albumGroupingArtworkFingerprint(row: LibraryAlbumRegroupRow): String? {
++        val tags = readAudioTagsFromUri(row.contentUri, row.mimeType)
++        val cover = tags?.artworkBytes ?: runCatching {
++            val retriever = MediaMetadataRetriever()
++            try {
++                retriever.setDataSource(appContext, Uri.parse(row.contentUri))
++                retriever.embeddedPicture
++            } finally {
++                retriever.release()
++            }
++        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
++        return LibraryCrossFolderAlbums.fingerprint(cover)
++    }
++
+     internal fun isLocalFileTagBackfillComplete(): Boolean = localFileTagBackfillMarker().exists()
+ 
+     internal fun readExtendedScanMetadata(track: LibraryTrackEntity): LocalAudioContainerInfo? {
+diff --git a/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingMaintenanceTest.kt b/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingMaintenanceTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingMaintenanceTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingMaintenanceTest.kt
+@@ -31,14 +31,19 @@
+                     queries += prefix
+                     store.values.filter { it.normalizedAlbum.orEmpty() >= prefix && it.normalizedAlbum.orEmpty() < end }
+                 }
+-                "upsertBatchWithFts" -> {
+-                    (args[0] as List<LibraryTrackEntity>).forEach { store[it.id] = it }
++                "updateAlbumGroupingKey" -> {
++                    val id = args[0] as String
++                    val row = store.getValue(id)
++                    assertEquals(row.albumKey, args[2])
++                    store[id] = row.copy(albumKey = args[1] as String)
++                    1
+                 }
+                 else -> error("Unexpected DAO call: ${method.name}")
+             }
+         } as LibraryTrackDao
+         val maintenance = LibraryAlbumGroupingMaintenance(dao, 2, Dispatchers.Unconfined) { changedSummaryKeys = it }
+-        val changes = maintenance.reconcileAlbums(setOf("live"), setOf("music/live"))
++        maintenance.reconcileAlbums(setOf("live"), setOf("music/live"))
++        val changes = store.values.filter { it != tracks.first { previous -> previous.id == it.id } }
+ 
+         assertEquals(listOf("live"), queries)
+         assertEquals(setOf("mediastore:1", "mediastore:2"), changes.map { it.id }.toSet())
+@@ -46,7 +51,9 @@
+         assertEquals(tracks[2], store.getValue("mediastore:3"))
+         assertEquals(tracks[3], store.getValue("mediastore:4"))
+         assertEquals(tracks.take(2).map { it.albumKey }.toSet() + "live::band", changedSummaryKeys.albumKeys)
+-        assertTrue(maintenance.reconcileAlbums(setOf("live"), setOf("music/live")).isEmpty())
++        changedSummaryKeys = LibrarySummaryKeySet()
++        maintenance.reconcileAlbums(setOf("live"), setOf("music/live"))
++        assertTrue(changedSummaryKeys.albumKeys.isEmpty())
+     }
+ 
+     private fun track(id: String, album: String, artist: String, path: String): LibraryTrackEntity =
+diff --git a/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingTest.kt b/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibraryAlbumGroupingTest.kt
+@@ -371,6 +371,42 @@
+             LibraryAlbumGrouping.trackIdsInGroupingFolders(rows, folders),
+         )
+         assertTrue(LibraryAlbumGrouping.trackIdsInGroupingFolders(rows, emptySet()).isEmpty())
++    }
++
++    @Test
++    fun numberedCompilationRegroupsAcrossFoldersWithVerifiedEmbeddedCover() {
++        val tracks = listOf(
++            track("1", "Collection", "Artist A", path = "Music/Part A").copy(trackNumber = 1, artworkUri = "file:cover"),
++            track("2", "Collection", "Artist B", path = "Music/Part B").copy(trackNumber = 2, artworkUri = "file:cover"),
++        ).map { it.withComputedSearchMetadata() }
++        val grouped = LibraryAlbumGrouping.reconcile(tracks) { "same-embedded-cover" }
++        assertEquals(2, grouped.size)
++        assertEquals(1, grouped.map { it.albumKey }.distinct().size)
++        assertTrue(grouped.all { LibraryCrossFolderAlbums.isInferred(it.albumKey) })
++        assertTrue(LibraryAlbumGrouping.reconcile(grouped) { "same-embedded-cover" }.isEmpty())
++        assertTrue(LibraryAlbumGrouping.reconcile(tracks) { null }.isEmpty())
++        assertTrue(LibraryAlbumGrouping.reconcile(tracks) { it.id }.isEmpty())
++
++        val selfCredited = tracks.map { it.copy(albumArtist = it.artist).withComputedSearchMetadata() }
++        assertEquals(1, LibraryAlbumGrouping.reconcile(selfCredited) { "same-embedded-cover" }
++            .map { it.albumKey }.distinct().size)
++        val alreadyGrouped = tracks.map { it.copy(albumArtist = "Various Artists").withComputedSearchMetadata() }
++        assertTrue(LibraryAlbumGrouping.reconcile(alreadyGrouped) { "same-embedded-cover" }.isEmpty())
++
++        val overlapping = tracks.map { it.copy(trackNumber = 1) }
++        assertTrue(LibraryAlbumGrouping.reconcile(overlapping) { "same-embedded-cover" }.isEmpty())
++        val missingMiddle = listOf(tracks.first(), tracks.last().copy(trackNumber = 3))
++        assertTrue(LibraryAlbumGrouping.reconcile(missingMiddle) { "same-embedded-cover" }.isEmpty())
++        assertTrue(LibraryAlbumGrouping.reconcile(grouped.take(1)) { "same-embedded-cover" }.single().albumKey ==
++            tracks.first().albumKey)
++    }
++
++    @Test
++    fun effectiveDiscPrefersTagThenDirectoryThenAlbumSuffix() {
++        assertEquals(3, LibraryAlbumDiscOrder.number(3, "Music/Collection/CD2", "Collection (Disc 4)"))
++        assertEquals(2, LibraryAlbumDiscOrder.number(null, "Music/Collection/CD2/", "Collection (Disc 4)"))
++        assertEquals(4, LibraryAlbumDiscOrder.number(0, "Music/Collection", "Collection [Disc 4]"))
++        assertEquals(1, LibraryAlbumDiscOrder.number(null, "Music/Collection", "CollectionCD4"))
+     }
+ 
+     private fun track(

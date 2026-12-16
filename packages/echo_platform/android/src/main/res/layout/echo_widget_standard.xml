@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 标准 4×2：内边距 12，封面圆角 14，封面随高度保持正方形。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/echo_widget_bg"
+    android:clipToOutline="true"
+    android:orientation="horizontal"
+    android:padding="12dp">
+
+    <ImageView
+        android:id="@+id/ew_cover"
+        android:layout_width="164dp"
+        android:layout_height="164dp"
+        android:layout_gravity="center_vertical"
+        android:importantForAccessibility="no"
+        android:scaleType="centerCrop"
+        android:src="@drawable/echo_widget_cover_blank" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="16dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingTop="4dp">
+
+        <include layout="@layout/echo_widget_meta" />
+
+        <TextView
+            android:id="@+id/ew_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="11dp"
+            android:ellipsize="end"
+            android:letterSpacing="-0.015"
+            android:maxLines="1"
+            android:text="@string/echo_widget_idle_title"
+            android:textColor="@color/echo_widget_fg"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ew_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/echo_widget_idle_subtitle"
+            android:textColor="@color/echo_widget_fg2"
+            android:textSize="13sp" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <include layout="@layout/echo_widget_progress_block" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/ew_fav"
+                style="@style/EchoWidgetButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:contentDescription="@string/echo_widget_favorite"
+                android:src="@drawable/echo_widget_ic_heart" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/ew_prev"
+                style="@style/EchoWidgetButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:contentDescription="@string/echo_widget_previous"
+                android:src="@drawable/echo_widget_ic_prev" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/ew_play"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/echo_widget_play_bg"
+                android:contentDescription="@string/echo_widget_play"
+                android:padding="11dp"
+                android:src="@drawable/echo_widget_ic_play"
+                android:tint="@color/echo_widget_btn_fg" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/ew_next"
+                style="@style/EchoWidgetButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:contentDescription="@string/echo_widget_next"
+                android:src="@drawable/echo_widget_ic_next" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

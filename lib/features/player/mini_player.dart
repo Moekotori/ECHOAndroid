@@ -1,0 +1,417 @@
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../design/colors.dart';
+import '../../design/cover_art.dart';
+import '../../design/cover_tint.dart';
+import '../../design/glass.dart';
+import '../../design/icon_button.dart';
+import '../../design/motion.dart';
+import '../../design/pressable.dart';
+import '../connect/hub/cast_outputs.dart';
+import '../library/track.dart';
+import '../lyrics/lyric_line.dart';
+import 'mini_lyrics.dart';
+import 'output_badge.dart';
+import 'player_controller.dart';
+import 'play_pause_ring.dart';
+import 'spinning_disc.dart';
+import '../../l10n/localization.dart';
+
+/// 悬浮迷你播放条：唱片、歌名与输出、进度环播放键、队列。底色混入封面色。
+///
+/// 左右滑动换曲：内容跟手并带阻尼，越过阈值或甩动时切歌，松手后回弹归位。
+class MiniPlayer extends StatefulWidget {
+  const MiniPlayer({
+    super.key,
+    required this.onOpen,
+    required this.onQueue,
+    this.cast,
+    this.trailing,
+    this.lyrics,
+  });
+  final VoidCallback onOpen;
+  final VoidCallback? onQueue;
+  final CastOutputs? cast;
+
+  /// 读取当前曲目歌词；给出时副标题在播放中显示当前句。
+  final Future<List<LyricLine>> Function(Track)? lyrics;
+
+  /// 放在队列键之后，由底部坞放入展开键。
+  final Widget? trailing;
+
+  static const height = 64.0;
+
+  @override
+  State<MiniPlayer> createState() => _MiniPlayerState();
+}
+
+class _MiniPlayerState extends State<MiniPlayer>
+    with SingleTickerProviderStateMixin {
+  late final _drag = AnimationController.unbounded(vsync: this);
+
+  /// 上滑打开播放页：累计的上滑距离。
+  double _lift = 0;
+
+  /// 可左右滑动的那一段；宽度在拖动时现取，不为它另起一层布局回调。
+  final _swipeArea = GlobalKey();
+
+  /// 这次触摸被系统收走（指针取消）。拖动识别器在取消时也走「结束」回调，
+  /// 靠它区分松手和被打断：被打断不切歌、不打开播放页。
+  bool _cancelled = false;
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
+
+  void _update(DragUpdateDetails d, PlayerController player) {
+    final width = _swipeArea.currentContext?.size?.width ?? 0;
+    if (width <= 0) return;
+    final delta = d.primaryDelta! / width;
+    final towardNext = _drag.value + delta < 0;
+    final session = widget.cast?.active;
+    final allowed = towardNext
+        ? session?.canNext ?? player.hasNext
+        : session?.canPrevious ?? player.hasPrevious;
+    // 越拖越沉；无下一首/上一首时阻尼更重，提示到头了。
+    final resistance = (1 - _drag.value.abs() * 1.6).clamp(.15, 1.0);
+    _drag.value = (_drag.value + delta * resistance * (allowed ? 1 : .3)).clamp(
+      -.5,
+      .5,
+    );
+  }
+
+  void _end(DragEndDetails d, PlayerController player) {
+    if (_cancelled) {
+      _settle();
+      return;
+    }
+    final v = d.primaryVelocity ?? 0;
+    final x = _drag.value;
+    final forward = x < -.18 || v < -600;
+    final back = x > .18 || v > 600;
+    final cast = widget.cast;
+    final session = cast?.active;
+    if (cast != null && session != null) {
+      if (forward && session.canNext || back && session.canPrevious) {
+        HapticFeedback.lightImpact();
+        cast.skip(forward && session.canNext ? 1 : -1);
+      }
+    } else if (forward && player.hasNext) {
+      HapticFeedback.lightImpact();
+      player.next();
+    } else if (back && player.hasPrevious) {
+      HapticFeedback.lightImpact();
+      player.previous();
+    }
+    _settle();
+  }
+
+  /// 回到原位；切歌手势被打断时也走这里，标题不会停在半透明的位置。
+  void _settle() {
+    if (!mounted) return;
+    _drag.animateTo(
+      0,
+      duration: Motion.of(context, const Duration(milliseconds: 520)),
+      curve: Motion.springOf(context),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = PlayerScope.of(context);
+    final track = player.track;
+    final cast = widget.cast;
+    final session = cast?.active;
+    final trackId = session?.trackId ?? track?.id;
+    final title = session?.title ?? track?.title;
+    final playing = session?.playing ?? player.playing;
+    final cover = cast?.nowPlaying?.cover ?? track?.cover ?? const CoverArt(0);
+    final c = EchoColors.of(context);
+    final output = session != null
+        ? null
+        : switch (player.audioOutput) {
+            LocalAudioOutput.usbReady => 'Exclsuive',
+            _ when player.onSystemOutput => null,
+            _ => player.outputLabel(context.l10n),
+          };
+
+    final canOpen = track != null || session != null;
+    return Pressable(
+      scale: .98,
+      onTap: canOpen ? widget.onOpen : null,
+      semanticLabel: canOpen ? context.l10n.openPlayer : null,
+      // 往上一推就打开播放页，和点按一样。只认往上：往下拉留给外层折叠导航。
+      child: Listener(
+        onPointerDown: (_) => _cancelled = false,
+        onPointerCancel: (_) => _cancelled = true,
+        child: RawGestureDetector(
+          // 打开播放页已由点按提供给读屏，这里不再加滚动动作，免得把播放键并进同一个节点。
+          excludeFromSemantics: true,
+          gestures: {
+            if (canOpen)
+              UpwardDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    UpwardDragGestureRecognizer
+                  >(UpwardDragGestureRecognizer.new, (r) {
+                    r
+                      // 和外层折叠导航用同一个触摸阈值，往上推时这里先接手。
+                      ..gestureSettings = MediaQuery.maybeGestureSettingsOf(
+                        context,
+                      )
+                      ..onStart = (_) {
+                        _lift = 0;
+                      }
+                      ..onUpdate = (d) {
+                        _lift += d.delta.dy;
+                      }
+                      ..onEnd = (d) {
+                        if (_cancelled) return;
+                        if (_lift < -18 || (d.primaryVelocity ?? 0) < -300) {
+                          HapticFeedback.selectionClick();
+                          widget.onOpen();
+                        }
+                      };
+                  }),
+          },
+          child: GlassSurface(
+            radius: MiniPlayer.height / 2,
+            child: SizedBox(
+              height: MiniPlayer.height,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 9, right: 8),
+                child: track == null && session == null
+                    ? Row(
+                        children: [
+                          Expanded(
+                            child: Center(
+                              child: Text(
+                                player.errorLabel(context.l10n) ??
+                                    context.l10n.selectTrackToPlay,
+                                style: TextStyle(color: c.fg2, fontSize: 14),
+                              ),
+                            ),
+                          ),
+                          ?widget.trailing,
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              key: _swipeArea,
+                              behavior: HitTestBehavior.translucent,
+                              dragStartBehavior: DragStartBehavior.down,
+                              onHorizontalDragUpdate: (d) => _update(d, player),
+                              onHorizontalDragEnd: (d) => _end(d, player),
+                              onHorizontalDragCancel: _settle,
+                              child: AnimatedBuilder(
+                                animation: _drag,
+                                builder: (context, child) {
+                                  final x = _drag.value;
+                                  return Opacity(
+                                    opacity: (1 - x.abs() * 1.3).clamp(
+                                      0.0,
+                                      1.0,
+                                    ),
+                                    child: FractionalTranslation(
+                                      translation: Offset(x * .55, 0),
+                                      child: child,
+                                    ),
+                                  );
+                                },
+                                child: Row(
+                                  children: [
+                                    SpinningDisc(
+                                      cover: cover,
+                                      playing: playing,
+                                    ),
+                                    const SizedBox(width: 11),
+                                    Expanded(
+                                      child: _titleSwitcher(
+                                        context,
+                                        ValueKey(trackId),
+                                        _TitleBlock(
+                                          key: ValueKey(trackId),
+                                          title: title?.isNotEmpty == true
+                                              ? title!
+                                              : context.l10n.unknownTrack,
+                                          output: output,
+                                          usb:
+                                              session == null &&
+                                              (player.exclusive ||
+                                                  !player.isNative),
+                                          // 本机播放、没出错也不在缓冲时才换成歌词。
+                                          lyrics:
+                                              session == null &&
+                                                  track != null &&
+                                                  player.errorLabel(
+                                                        context.l10n,
+                                                      ) ==
+                                                      null &&
+                                                  !player.buffering
+                                              ? (track, widget.lyrics)
+                                              : null,
+                                          status: session != null
+                                              ? session.renderer.name
+                                              : player.errorLabel(
+                                                      context.l10n,
+                                                    ) ??
+                                                    (player.buffering
+                                                        ? context.l10n.buffering
+                                                        : track?.artist ?? ''),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          // 只有进度环用封面色：换歌过渡的逐帧重建限制在这一小块，
+                          // 整条播放条不跟着重建。
+                          Builder(
+                            builder: (context) => PlayPauseRing(
+                              playing:
+                                  playing ||
+                                  session == null && player.buffering,
+                              progress: () => session == null
+                                  ? player.progress
+                                  : session.durationMs > 0
+                                  ? session.positionAt(DateTime.now()) /
+                                        session.durationMs
+                                  : 0,
+                              color: c.tintInk(CoverTint.of(context)),
+                              onToggle: session == null
+                                  ? player.toggle
+                                  : cast!.toggle,
+                            ),
+                          ),
+                          if (widget.onQueue case final openQueue?) ...[
+                            const SizedBox(width: 6),
+                            EchoIconButton(
+                              icon: Icons.playlist_play_rounded,
+                              label: context.l10n.playQueue,
+                              size: 44,
+                              iconSize: 26,
+                              color: c.fg2,
+                              onTap: openQueue,
+                            ),
+                          ],
+                          ?widget.trailing,
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 换歌时旧标题向上淡出、新标题从下方升起。每次构建传入新的 transitionBuilder，
+/// 让 AnimatedSwitcher 重建离场项的过渡，从而区分进场与离场方向。
+Widget _titleSwitcher(BuildContext context, Key current, Widget child) =>
+    AnimatedSwitcher(
+      duration: Motion.of(context, const Duration(milliseconds: 460)),
+      reverseDuration: Motion.of(context, const Duration(milliseconds: 260)),
+      switchInCurve: Motion.emphasized,
+      switchOutCurve: Curves.easeInCubic,
+      layoutBuilder: (cur, previous) =>
+          Stack(alignment: Alignment.centerLeft, children: [...previous, ?cur]),
+      transitionBuilder: (child, anim) {
+        final incoming = child.key == current;
+        return FadeTransition(
+          opacity: anim,
+          child: SlideTransition(
+            position: anim.drive(
+              Tween(begin: Offset(0, incoming ? .45 : -.45), end: Offset.zero),
+            ),
+            child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+
+class _TitleBlock extends StatelessWidget {
+  const _TitleBlock({
+    super.key,
+    required this.title,
+    required this.output,
+    required this.usb,
+    required this.status,
+    this.lyrics,
+  });
+  final String title, status;
+
+  /// 当前曲目与歌词读取入口；读取入口为空时只显示 [status]。
+  final (Track, Future<List<LyricLine>> Function(Track)?)? lyrics;
+  final String? output;
+  final bool usb;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -.15,
+            color: c.fg,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Row(
+          children: [
+            Flexible(
+              child: switch (lyrics) {
+                (final track, final load?) => MiniLyricLine(
+                  track: track,
+                  load: load,
+                  fallback: status,
+                  style: TextStyle(fontSize: 12, color: c.fg2),
+                ),
+                _ => Text(
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: c.fg2),
+                ),
+              },
+            ),
+            if (output case final label?) ...[
+              const SizedBox(width: 6),
+              OutputBadge(label: label, usb: usb),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// 只在往上拖过触摸阈值时接手的竖向拖动；往下的拖动不抢，留给外层。
+class UpwardDragGestureRecognizer extends VerticalDragGestureRecognizer {
+  UpwardDragGestureRecognizer({super.debugOwner});
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) =>
+      globalDistanceMoved < -computeHitSlop(pointerDeviceKind, gestureSettings);
+}

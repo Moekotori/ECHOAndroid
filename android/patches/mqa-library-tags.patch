@@ -1,0 +1,398 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+--- a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+@@ -27,6 +27,7 @@
+     val extraTags: Map<String, List<String>> = emptyMap(),
+     val extraTagEdits: Map<String, List<String>> = emptyMap(),
+     val editedFields: Set<String>? = null,
++    val mqa: Boolean = false,
+ ) {
+     internal fun writes(field: String): Boolean = editedFields == null || field in editedFields
+     internal val writesTrackNumber get() = writes("trackNumber") || "TRACKTOTAL" in extraTagEdits
+@@ -98,6 +99,7 @@
+         genre = genre,
+         musicRelations = decodeMusicRelationTags(musicRelationsJson),
+         rating = embeddedRating,
++        mqa = mqa,
+     )
+ 
+ internal fun AudioTagFields.isBlank(): Boolean =
+@@ -110,7 +112,7 @@
+         year == null &&
+         composer.isNullOrBlank() && genre.isNullOrBlank() && musicRelations.encoded() == null &&
+         lyrics.isNullOrBlank() && (artworkBytes == null || artworkBytes.isEmpty()) && replayGainTrackGainDb == null &&
+-        rating == null && trackTotal == null && discTotal == null && replayGainAlbumGainDb == null && extraTags.isEmpty()
++        rating == null && trackTotal == null && discTotal == null && replayGainAlbumGainDb == null && extraTags.isEmpty() && !mqa
+ 
+ internal fun mergeAudioTags(preferred: AudioTagFields?, fallback: AudioTagFields?): AudioTagFields? {
+     if (preferred == null || preferred.isBlank()) return fallback?.takeUnless { it.isBlank() }
+@@ -135,6 +137,7 @@
+         discTotal = preferred.discTotal ?: fallback.discTotal,
+         replayGainAlbumGainDb = preferred.replayGainAlbumGainDb ?: fallback.replayGainAlbumGainDb,
+         extraTags = if (fallback.extraTags.isEmpty()) preferred.extraTags else fallback.extraTags + preferred.extraTags,
++        mqa = preferred.mqa || fallback.mqa,
+     )
+ }
+ 
+@@ -150,7 +153,8 @@
+         next.trackNumber == trackNumber &&
+         next.discNumber == discNumber &&
+         next.year == year &&
+-        next.composer == composer && next.genre == genre && next.musicRelations.encoded() == musicRelationsJson && next.rating == embeddedRating
++        next.composer == composer && next.genre == genre && next.musicRelations.encoded() == musicRelationsJson &&
++        next.rating == embeddedRating && next.mqa == mqa
+     ) {
+         return this
+     }
+@@ -166,6 +170,7 @@
+         composer = next.composer ?: composer,
+         genre = next.genre ?: genre,
+         musicRelationsJson = next.musicRelations.encoded(),
++        mqa = next.mqa,
+     )
+ }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/MqaTag.kt b/core/data/src/main/java/app/echo/android/data/MqaTag.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/MqaTag.kt
+@@ -0,0 +1,19 @@
++package app.echo.android.data
++
++import java.util.Locale
++
++/** File metadata only. The encoder marker does not report the playback decoder or DAC state. */
++internal fun isPositiveMqaTag(key: String, value: String): Boolean {
++    val normalized = key.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
++        .lowercase(Locale.ROOT)
++    val marker = value.trim().lowercase(Locale.ROOT)
++    return when {
++        normalized.endsWith("mqaencoder") || normalized.endsWith("mqaencoderversion") ->
++            marker !in DisabledMqaValues
++        normalized == "mqa" || normalized == "mqastudio" -> marker in EnabledMqaValues
++        else -> false
++    }
++}
++
++private val DisabledMqaValues = setOf("", "0", "false", "no", "off", "none")
++private val EnabledMqaValues = setOf("1", "true", "yes", "on", "mqa", "studio", "mqa studio")
+diff --git a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+@@ -50,6 +50,7 @@
+             if (picture.type == 3) break
+         }
+         return AudioTagFields(
++            mqa = comments.any { (key, value) -> isPositiveMqaTag(key, value) },
+             extraTags = if (includeExtraTags) editableExtraTags(
+                 comments.filterNot { editableExtraTagName(it.first) in setOf("DATE", "TRACKTOTAL", "DISCTOTAL") } +
+                     listOfNotNull(tagPair("DATE", values["DATE"] ?: values["YEAR"]),
+diff --git a/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt b/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
+@@ -49,6 +49,9 @@
+             }
+         }
+         return AudioTagFields(
++            mqa = block.items.any { item ->
++                item.text()?.split('\u0000')?.any { isPositiveMqaTag(item.key, it) } == true
++            },
+             extraTags = if (includeExtraTags) editableExtraTags(
+                 block.items.flatMap { item -> item.text()?.split('\u0000').orEmpty().map { item.key to it } }
+                     .filterNot { editableExtraTagName(it.first) in setOf("DATE", "TRACKTOTAL", "DISCTOTAL") } +
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -733,6 +733,7 @@
+             }
+         return AudioTagFields(
+             title = text("TIT2").orEmpty(),
++            mqa = custom.any { (key, value) -> isPositiveMqaTag(key, value) },
+             extraTags = extras,
+             rating = frames.asSequence().filter { it.id == "POPM" }.mapNotNull { readableId3Payload(it, majorVersion)?.let(AudioTagRating::popm) }.firstOrNull()
+                 ?: AudioTagRating.fields(custom.associate { it.first.uppercase(java.util.Locale.ROOT) to it.second }) ?: 0,
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+@@ -80,7 +80,7 @@
+             var freeName: String? = null
+             var freeMean: String? = null
+             var freeValue: String? = null
+-            val freeValues = if (includeExtraTags) mutableListOf<String>() else null
++            val freeValues = if (key == "----") mutableListOf<String>() else null
+             while (input.remaining >= 8 && atoms++ < 4096) {
+                 val header = input.tagBytes(8) ?: return
+                 val size = header.tagU32(0) - 8
+@@ -106,8 +106,12 @@
+                 }
+                 if (!body.skipTagBytes(body.remaining)) return
+             }
++            if (freeName != null && freeValue != null &&
++                freeValues?.any { isPositiveMqaTag(freeName, it) } == true) {
++                fields = (fields ?: Empty).copy(mqa = true)
++            }
+             if (freeMean == "com.apple.iTunes" && freeName != null && freeValue != null) {
+-                freeValues?.forEach { extra += freeName to it }
++                if (includeExtraTags) freeValues?.forEach { extra += freeName to it }
+                 val name = freeName.uppercase(java.util.Locale.ROOT)
+                 if (isMusicRelationTag(name) && relationFields.size < 128) relationFields += name to freeValue.take(2000)
+                 val old = fields ?: Empty
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
+@@ -72,4 +72,5 @@
+     @ColumnInfo(defaultValue = "NULL") val localRating: Int? = null,
+     @ColumnInfo(defaultValue = "NULL") val remoteAlbumId: String? = null,
+     val dsdChannelCount: Int? = null,
++    @ColumnInfo(defaultValue = "0") val mqa: Boolean = false,
+ )
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+@@ -34,7 +34,7 @@
+         LibraryHiddenBuiltinPlaylistEntity::class,
+     ],
+     views = [VisibleLibraryTrackView::class],
+-    version = 32,
++    version = 33,
+     exportSchema = true,
+ )
+ abstract class EchoLibraryDatabase : RoomDatabase() {
+@@ -93,9 +93,16 @@
+                         LibraryUserMetadataMigration,
+                         LibraryCollectionPreferencesMigration,
+                         Migration31To32,
++                        Migration32To33,
+                     )
+                     .build()
+                     .also { instance = it }
++            }
++        }
++
++        internal val Migration32To33 = object : Migration(32, 33) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("ALTER TABLE library_tracks ADD COLUMN mqa INTEGER NOT NULL DEFAULT 0")
+             }
+         }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -579,6 +579,7 @@
+             musicRelationsJson = metadata.musicRelations.encoded(),
+             mimeType = metadata.verifiedMimeType ?: mimeType,
+             dsdChannelCount = metadata.dsdChannelCount,
++            mqa = metadata.mqa,
+             sizeBytes = sizeBytes,
+             sampleRateHz = metadata.sampleRateHz,
+             dateModifiedSeconds = lastModifiedMs.toEpochSeconds(),
+@@ -659,6 +660,7 @@
+                 DocumentAudioMetadata(
+                     readSucceeded = !reads.failed && inspection?.tailReadFailed != true,
+                     verifiedMimeType = verifiedMimeType,
++                    mqa = fileTags?.mqa == true,
+                     title = fileTags?.title?.takeIf { it.isNotBlank() }
+                         ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                     artist = fileTags?.artist?.takeIf { it.isNotBlank() }
+@@ -704,6 +706,7 @@
+     private fun AudioTagFields?.toDocumentMetadata(readSucceeded: Boolean): DocumentAudioMetadata =
+         DocumentAudioMetadata(
+             readSucceeded = readSucceeded,
++            mqa = this?.mqa == true,
+             title = this?.title?.takeIf { it.isNotBlank() },
+             artist = this?.artist?.takeIf { it.isNotBlank() },
+             album = this?.album?.takeIf { it.isNotBlank() },
+@@ -756,6 +759,7 @@
+         val readSucceeded: Boolean = true,
+         val verifiedMimeType: String? = null,
+         val dsdChannelCount: Int? = null,
++        val mqa: Boolean = false,
+         val rating: Int? = null,
+         val title: String? = null,
+         val artist: String? = null,
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -885,6 +885,7 @@
+                     artworkUri = metadata.artworkUri ?: entity.artworkUri,
+                     mimeType = metadata.verifiedMimeType ?: mimeType,
+                     dsdChannelCount = metadata.dsdChannelCount,
++                    mqa = metadata.mqa,
+                 ).withInspectedMp4Codec().withFingerprint()
+                 return if (metadata.readSucceeded) updated else updated.copy(
+                     fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -88,6 +88,11 @@
+         withContext(LibraryScanDispatchers.Limited) {
+             backfillExtendedAudioMetadata(database, appContext.filesDir,
+                 scanner::readExtendedScanMetadata, scanner::persistLocalArtwork)
++            backfillMqaTags(database, appContext.filesDir) { row, sourceUri ->
++                if (LocalAudioTagReadPolicy.prefersFileTags(row.mimeType, row.fileName ?: sourceUri)) {
++                    scanner.readAudioTagsFromUri(sourceUri, row.mimeType)?.mqa == true
++                } else false
++            }
+         }
+         backfillAggregationKeys()
+     }
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -1084,6 +1084,20 @@
+           ))) ORDER BY id LIMIT :limit
+     """)
+     suspend fun getExtendedAudioBackfillPage(afterId: String, limit: Int, apeOnly: Boolean, dsdOnly: Boolean): List<LibraryTrackEntity>
++
++    @Query("""
++        SELECT * FROM library_tracks WHERE id > :afterId AND source IN ('mediastore', 'saf')
++          AND mqa = 0 ORDER BY id LIMIT :limit
++    """)
++    suspend fun getMqaBackfillPage(afterId: String, limit: Int): List<LibraryTrackEntity>
++
++    @Query("""
++        UPDATE library_tracks SET mqa = 1 WHERE id = :id AND contentUri = :contentUri
++          AND sizeBytes = :sizeBytes AND dateModifiedSeconds = :dateModified
++          AND lastSeenScanRunId = :scanRun AND source IN ('mediastore', 'saf')
++    """)
++    suspend fun markMqaIfUnchanged(id: String, contentUri: String, sizeBytes: Long, dateModified: Long, scanRun: Long)
++
+ 
+     @Query("SELECT * FROM library_tracks WHERE id IN (:ids)")
+     suspend fun getTracksByIds(ids: List<String>): List<LibraryTrackEntity>
+diff --git a/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt b/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt
+@@ -0,0 +1,42 @@
++package app.echo.android.data
++
++import app.echo.android.model.library.CueSheetPolicy
++import androidx.room.withTransaction
++import java.io.File
++import kotlin.coroutines.coroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.yield
++
++/** Restore MQA flags for installed libraries without rewriting titles, edits, or CUE ranges. */
++internal suspend fun backfillMqaTags(
++    database: EchoLibraryDatabase,
++    directory: File,
++    read: (LibraryTrackEntity, String) -> Boolean,
++) {
++    val marker = File(directory, "local-mqa-tags-v1")
++    if (marker.exists()) return
++    val dao = database.trackDao()
++    var after = ""
++    while (true) {
++        coroutineContext.ensureActive()
++        val page = dao.getMqaBackfillPage(after, 32)
++        if (page.isEmpty()) break
++
++        val checked = HashMap<String, Boolean>()
++        val tagged = page.filter { track ->
++            coroutineContext.ensureActive()
++            val sourceUri = CueSheetPolicy.playbackUri(track.contentUri)
++            checked.getOrPut(sourceUri) { read(track, sourceUri) }
++        }
++        if (tagged.isNotEmpty()) database.withTransaction {
++            for (track in tagged) {
++                dao.markMqaIfUnchanged(
++                    track.id, track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.lastSeenScanRunId,
++                )
++            }
++        }
++        after = page.last().id
++        yield()
++    }
++    runCatching { marker.writeText("1") }
++}
+diff --git a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
+@@ -8,6 +8,21 @@
+ import org.junit.Test
+ 
+ class EmbeddedTagReadRegressionTest {
++    @Test fun mqaMatchesEncoderTagsAndExplicitFlagsWithoutLookingAtTitle() {
++        fun tagged(vararg tags: String) = read(flac(block(0x84, comments(*tags))))
++        assertTrue(tagged("MQA Encoder Version=1.2")?.mqa == true)
++        assertTrue(tagged("MQA=Studio")?.mqa == true)
++        assertFalse(tagged("TITLE=MQA track", "MQAENCODER=off", "MQA=0")?.mqa == true)
++        assertFalse(tagged("ORIGINALSAMPLERATE=96000")?.mqa == true)
++    }
++
++    @Test fun mqaInId3OrVorbisSurvivesCombiningTagSources() {
++        val mqaId3 = id3(frame("TXXX", byteArrayOf(3) + "MQAENCODER\u00001.3".toByteArray()))
++        assertTrue(read(mqaId3 + flac(block(0x84, comments("TITLE=Track"))))?.mqa == true)
++        assertTrue(read(id3(text("TIT2", "Track")) +
++            flac(block(0x84, comments("MQAENCODERVERSION=1.3"))))?.mqa == true)
++    }
++
+     @Test fun id3PrefixedFlacKeepsVorbisTagsAndId3Priority() {
+         val bytes = id3(text("TIT2", "ID3 title")) +
+             flac(block(0x84, comments("TITLE=Vorbis title", "ARTIST=Vorbis artist", "LYRICS=Words")))
+@@ -137,6 +152,18 @@
+         assertEquals(2, tags.discNumber)
+         assertArrayEquals(image, tags.artworkBytes)
+         assertTrue("mdat is skipped with range reads", transferred < 600_000)
++    }
++
++    @Test fun mp4MqaFreeformTagIsReadWithoutLoadingOtherExtraTags() {
++        val freeform = atom("----",
++            atom("mean", be(0) + "com.apple.iTunes".toByteArray()) +
++                atom("name", be(0) + "MQAENCODER".toByteArray()) +
++                atom("data", be(1) + be(0) + "Encoder".toByteArray()))
++        val bytes = atom("ftyp", ByteArray(8)) +
++            atom("moov", atom("udta", atom("meta", be(0) + atom("ilst", freeform))))
++        val tags = read(bytes)!!
++        assertTrue(tags.mqa)
++        assertTrue(tags.extraTags.isEmpty())
+     }
+ 
+     @Test fun mp4MalformedAtomLengthIsRejectedWithoutAllocation() {
+diff --git a/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json b/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/33.json
+copy from core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json
+copy to core/data/schemas/app.echo.android.data.EchoLibraryDatabase/33.json
+--- a/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json
++++ b/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/33.json
+@@ -1,12 +1,12 @@
+ {
+   "formatVersion": 1,
+   "database": {
+-    "version": 32,
+-    "identityHash": "cc3672e8d260dfdd96f8fe5a3f894fba",
++    "version": 33,
++    "identityHash": "e5d9af6a04ff9ad338ffd22fe1f8fcf4",
+     "entities": [
+       {
+         "tableName": "library_tracks",
+-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `contentUri` TEXT NOT NULL, `title` TEXT NOT NULL COLLATE NOCASE, `artist` TEXT NOT NULL, `album` TEXT, `albumArtist` TEXT, `artworkUri` TEXT, `durationMs` INTEGER NOT NULL, `trackNumber` INTEGER, `discNumber` INTEGER, `year` INTEGER, `mimeType` TEXT, `sizeBytes` INTEGER NOT NULL, `sampleRateHz` INTEGER, `dateModifiedSeconds` INTEGER NOT NULL, `source` TEXT NOT NULL, `relativePath` TEXT, `metadataEditedAtEpochMs` INTEGER, `lastSeenScanRunId` INTEGER NOT NULL, `fingerprint` TEXT, `normalizedTitle` TEXT, `normalizedArtist` TEXT, `normalizedAlbum` TEXT, `normalizedAlbumArtist` TEXT, `pinyinTitle` TEXT, `pinyinArtist` TEXT, `pinyinAlbum` TEXT, `albumKey` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `genre` TEXT, `genreKey` TEXT NOT NULL, `composer` TEXT, `composerKey` TEXT NOT NULL, `clipStartMs` INTEGER NOT NULL, `clipEndMs` INTEGER NOT NULL, `fileName` TEXT DEFAULT NULL, `musicRelationsJson` TEXT DEFAULT NULL, `rating` INTEGER NOT NULL DEFAULT 0, `embeddedRating` INTEGER DEFAULT NULL, `localRating` INTEGER DEFAULT NULL, `remoteAlbumId` TEXT DEFAULT NULL, `dsdChannelCount` INTEGER, PRIMARY KEY(`id`))",
++        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `contentUri` TEXT NOT NULL, `title` TEXT NOT NULL COLLATE NOCASE, `artist` TEXT NOT NULL, `album` TEXT, `albumArtist` TEXT, `artworkUri` TEXT, `durationMs` INTEGER NOT NULL, `trackNumber` INTEGER, `discNumber` INTEGER, `year` INTEGER, `mimeType` TEXT, `sizeBytes` INTEGER NOT NULL, `sampleRateHz` INTEGER, `dateModifiedSeconds` INTEGER NOT NULL, `source` TEXT NOT NULL, `relativePath` TEXT, `metadataEditedAtEpochMs` INTEGER, `lastSeenScanRunId` INTEGER NOT NULL, `fingerprint` TEXT, `normalizedTitle` TEXT, `normalizedArtist` TEXT, `normalizedAlbum` TEXT, `normalizedAlbumArtist` TEXT, `pinyinTitle` TEXT, `pinyinArtist` TEXT, `pinyinAlbum` TEXT, `albumKey` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `genre` TEXT, `genreKey` TEXT NOT NULL, `composer` TEXT, `composerKey` TEXT NOT NULL, `clipStartMs` INTEGER NOT NULL, `clipEndMs` INTEGER NOT NULL, `fileName` TEXT DEFAULT NULL, `musicRelationsJson` TEXT DEFAULT NULL, `rating` INTEGER NOT NULL DEFAULT 0, `embeddedRating` INTEGER DEFAULT NULL, `localRating` INTEGER DEFAULT NULL, `remoteAlbumId` TEXT DEFAULT NULL, `dsdChannelCount` INTEGER, `mqa` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
+         "fields": [
+           {
+             "fieldPath": "id",
+@@ -239,6 +239,13 @@
+             "fieldPath": "dsdChannelCount",
+             "columnName": "dsdChannelCount",
+             "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "mqa",
++            "columnName": "mqa",
++            "affinity": "INTEGER",
++            "notNull": true,
++            "defaultValue": "0"
+           }
+         ],
+         "primaryKey": {
+@@ -1861,7 +1868,7 @@
+     ],
+     "setupQueries": [
+       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'cc3672e8d260dfdd96f8fe5a3f894fba')"
++      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e5d9af6a04ff9ad338ffd22fe1f8fcf4')"
+     ]
+   }
+ }
+\ No newline at end of file

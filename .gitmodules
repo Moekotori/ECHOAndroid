@@ -1,0 +1,3 @@
+[submodule "echoandroid-library"]
+	path = third_party/echoandroid
+	url = https://github.com/Moekotori/echoandroid.git

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_link_sharing_title">Echo Link</string>
+    <string name="echo_link_sharing_text">Sharing the phone music library</string>
+    <string name="echo_link_sharing_stop">Stop sharing</string>
+    <string name="echo_open_audio_failed">Could not open this audio file</string>
+    <string name="echo_share_audio">Share original audio</string>
+
+</resources>

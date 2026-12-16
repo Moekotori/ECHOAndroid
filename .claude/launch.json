@@ -1,0 +1,640 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "echo-balance-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8812",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/4436dcc685b496c2/8e54dda7-3be8-42ff-ac67-b382c3b2f50a/scratchpad/balanceweb"
+      ],
+      "port": 8812,
+      "autoPort": false
+    },
+    {
+      "name": "echo-web-build",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--directory",
+        "build/web"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "mockups",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8767",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/476f6ef4bc2f4952/71857836-09de-4fc4-ba28-3d297f1b5def/scratchpad"
+      ],
+      "port": 8767
+    },
+    {
+      "name": "echo-web-scratch",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8766",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/476f6ef4bc2f4952/71857836-09de-4fc4-ba28-3d297f1b5def/scratchpad/echo-build/build/web"
+      ],
+      "port": 8766
+    },
+    {
+      "name": "echo-dock-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8768",
+        "--directory",
+        "/private/tmp/claude-501/-Users-moekotori--claude-spares-spare-OduYnW/a1a5b1b0-00a0-4b07-a0cb-496ebb41de93/scratchpad/dockweb"
+      ],
+      "port": 8768
+    },
+    {
+      "name": "echo-hub-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8791",
+        "--directory",
+        "/private/tmp/claude-501/-Users-moekotori--claude-spares-spare-WWCajr/8dd2a750-085f-4862-b516-3c31474c12ff/scratchpad/hubweb"
+      ],
+      "port": 8791
+    },
+    {
+      "name": "echo-library-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8793",
+        "--directory",
+        "/private/tmp/claude-501/-Users-moekotori--claude-spares-spare-DQGf1Y/a04593d5-06c3-4bbb-b210-8ed598d75ef3/scratchpad/libweb"
+      ],
+      "port": 8793
+    },
+    {
+      "name": "echo-web-build-mac",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8794",
+        "--directory",
+        "build/web"
+      ],
+      "port": 8794
+    },
+    {
+      "name": "echo-aurora-preview",
+      "runtimeExecutable": "C:/Users/Moe/AppData/Local/Programs/Python/Python312/python.exe",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8796",
+        "--directory",
+        "D:/echoflutter/build/aurora-web"
+      ],
+      "port": 8796
+    },
+    {
+      "name": "echo-tags-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8797",
+        "--directory",
+        "/private/tmp/claude-501/-Users-moekotori--claude-spares-spare-iEFAVG/7427c2bf-d52f-4e2d-b55e-3ea564c3a9de/scratchpad/tagsweb"
+      ],
+      "port": 8797
+    },
+    {
+      "name": "echo-terminal-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8798",
+        "--directory",
+        "/private/tmp/claude-501/-Users-moekotori-echoforandroid/70e98c0c-2681-4a8b-ae05-e9ff66dd10ab/scratchpad/term/src/build/web"
+      ],
+      "port": 8798
+    },
+    {
+      "name": "echo-mseb-flutter",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8821",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/1a73211b39c77a82/ac8db9b9-d85c-4707-8786-87c50f63cf3c/scratchpad/msebflutter"
+      ],
+      "port": 8821,
+      "autoPort": false
+    },
+    {
+      "name": "echo-mseb-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8814",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/b25b56a807f9726f/ac8db9b9-d85c-4707-8786-87c50f63cf3c/scratchpad/msebweb"
+      ],
+      "port": 8814
+    },
+    {
+      "name": "echo-album-detail-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8811",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/1a73211b39c77a82/b1285232-674e-499d-8485-46136b8791ff/scratchpad/albumweb"
+      ],
+      "port": 8811
+    },
+    {
+      "name": "echo-signal-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8821",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/9405bb35ae8f75f2/7628a32f-76ff-4d01-9702-65d755e6c7a4/scratchpad/signalweb"
+      ],
+      "port": 8821,
+      "autoPort": false
+    },
+    {
+      "name": "echo-app-scratch",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8816",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/9405bb35ae8f75f2/7628a32f-76ff-4d01-9702-65d755e6c7a4/scratchpad/appweb"
+      ],
+      "port": 8816
+    },
+    {
+      "name": "echo-playlist-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8831",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/e52b0ddef3df4b83/291dfa2d-c95c-4d3f-bb39-cb03c0133625/scratchpad/playlistweb"
+      ],
+      "port": 8831,
+      "autoPort": false
+    },
+    {
+      "name": "echo-background-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8841",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/1a73211b39c77a82/f88b1a8b-f241-400d-9aa2-086fc3333183/scratchpad/bgweb"
+      ],
+      "port": 8841,
+      "autoPort": false
+    },
+    {
+      "name": "echo-lyrics-layouts-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8851",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/1645b9eb60ff4e86/4e75e5fe-4958-4aa8-bdb1-71a994465822/scratchpad/lyricsweb"
+      ],
+      "port": 8851,
+      "autoPort": false
+    },
+    {
+      "name": "echo-link-hub-flutter",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8861",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/61c40c74046f2784/7e458db5-2e8a-4918-ab56-568a68541bb1/scratchpad/hubweb"
+      ],
+      "port": 8861,
+      "autoPort": false
+    },
+    {
+      "name": "echo-libhead-before",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8871",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/40acbbaaacc1ab06/17cb4c37-25a4-4fd2-8c85-1c9c6c797c17/scratchpad/libweb_before"
+      ],
+      "port": 8871,
+      "autoPort": false
+    },
+    {
+      "name": "echo-radio-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8881",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/2f8e68003010fe8b/f1459fa7-ca53-4625-bdc8-0a90135596c4/scratchpad/radioweb"
+      ],
+      "port": 8881,
+      "autoPort": false
+    },
+    {
+      "name": "echo-libhead-after",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8872",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/40acbbaaacc1ab06/17cb4c37-25a4-4fd2-8c85-1c9c6c797c17/scratchpad/libweb_after"
+      ],
+      "port": 8872,
+      "autoPort": false
+    },
+    {
+      "name": "echo-side-menu-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8891",
+        "--directory",
+        "build/side-menu-preview"
+      ],
+      "port": 8891,
+      "autoPort": false
+    },
+    {
+      "name": "echo-radio-redesign",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8882",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/c1a76bc1d5e9aa61/9966a5e1-7e33-46b3-9c2e-68cda6a00e46/scratchpad/radio_web"
+      ],
+      "port": 8882,
+      "autoPort": false
+    },
+    {
+      "name": "echo-side-menu-app",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8892",
+        "--directory",
+        "build/side-menu-app"
+      ],
+      "port": 8892,
+      "autoPort": false
+    },
+    {
+      "name": "echo-tag-editor",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8893",
+        "--directory",
+        "build/tag-editor-preview"
+      ],
+      "port": 8893,
+      "autoPort": false
+    },
+    {
+      "name": "echo-plugins-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8895",
+        "--directory",
+        "build/plugins-preview"
+      ],
+      "port": 8895,
+      "autoPort": false
+    },
+    {
+      "name": "echo-history-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8894",
+        "--directory",
+        "build/history-preview"
+      ],
+      "port": 8894,
+      "autoPort": false
+    },
+    {
+      "name": "echo-about-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8896",
+        "--directory",
+        "build/about-preview"
+      ],
+      "port": 8896,
+      "autoPort": false
+    },
+    {
+      "name": "echo-usb-volume-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8898",
+        "--directory",
+        "build/usb-volume-preview"
+      ],
+      "port": 8898,
+      "autoPort": false
+    },
+    {
+      "name": "echo-artist-about",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8897",
+        "--directory",
+        "build/artist-about-preview"
+      ],
+      "port": 8897,
+      "autoPort": false
+    },
+    {
+      "name": "echo-player-flow",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8899",
+        "--directory",
+        "build/player-flow-preview"
+      ],
+      "port": 8899,
+      "autoPort": false
+    },
+    {
+      "name": "echo-switch-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8911",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/s/828739963528/scratchpad/switchweb"
+      ],
+      "port": 8911,
+      "autoPort": false
+    },
+    {
+      "name": "echo-onboarding-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8921",
+        "--directory",
+        "build/onboarding-preview"
+      ],
+      "port": 8921
+    },
+    {
+      "name": "echo-catbot-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8931",
+        "--directory",
+        "build/catbot-preview"
+      ],
+      "port": 8931,
+      "autoPort": false
+    },
+    {
+      "name": "echo-catbot-app",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8932",
+        "--directory",
+        "build/catbot-app"
+      ],
+      "port": 8932,
+      "autoPort": false
+    },
+    {
+      "name": "echo-latest-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8933",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/s/078980740337/scratchpad/latest-web"
+      ],
+      "port": 8933
+    },
+    {
+      "name": "echo-lyricsize-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8941",
+        "--directory",
+        "C:/Users/Moe/AppData/Local/Temp/claude/s/256051038733/scratchpad/lyricsize-web"
+      ],
+      "port": 8941,
+      "autoPort": false
+    },
+    {
+      "name": "echo-real-songs-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8951",
+        "--directory",
+        "build/real-songs-preview"
+      ],
+      "port": 8951,
+      "autoPort": false
+    },
+    {
+      "name": "echo-jizura-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8961",
+        "--directory",
+        "build/jizura-preview"
+      ],
+      "port": 8961,
+      "autoPort": false
+    },
+    {
+      "name": "echo-jizura-app",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8962",
+        "--directory",
+        "build/jizura-app"
+      ],
+      "port": 8962,
+      "autoPort": false
+    },
+    {
+      "name": "echo-aurora-gap-preview",
+      "runtimeExecutable": "C:/Users/Moe/AppData/Local/Programs/Python/Python312/python.exe",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8899",
+        "--directory",
+        "D:/echoflutter/build/aurora-gap-web"
+      ],
+      "port": 8899,
+      "autoPort": false
+    },
+    {
+      "name": "echo-aurora-size-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8971",
+        "--directory",
+        "/private/tmp/claude-501/s/875275243563/scratchpad/aurora-size"
+      ],
+      "port": 8971,
+      "autoPort": false
+    },
+    {
+      "name": "echo-metro-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8973",
+        "--directory",
+        "build/metro-preview"
+      ],
+      "port": 8973,
+      "autoPort": false
+    },
+    {
+      "name": "echo-signal-tag-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8972",
+        "--directory",
+        "/private/tmp/claude-501/s/875275243563/scratchpad/signal-tag"
+      ],
+      "port": 8972,
+      "autoPort": false
+    },
+    {
+      "name": "echo-chat-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8981",
+        "--directory",
+        "/private/tmp/claude-501/s/353999061167/scratchpad/chatweb"
+      ],
+      "port": 8981,
+      "autoPort": false
+    },
+    {
+      "name": "echo-poster-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8986",
+        "--directory",
+        "/private/tmp/claude-501/s/144455244337/scratchpad/poster"
+      ],
+      "port": 8986,
+      "autoPort": false
+    },
+    {
+      "name": "echo-artist-detail-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8991",
+        "--directory",
+        "build/artist-detail-preview"
+      ],
+      "port": 8991,
+      "autoPort": false
+    },
+    {
+      "name": "echo-poster-app",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8987",
+        "--directory",
+        "build/poster-preview"
+      ],
+      "port": 8987,
+      "autoPort": false
+    }
+  ]
+}

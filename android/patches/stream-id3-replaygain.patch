@@ -1,0 +1,143 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+@@ -1,7 +1,6 @@
+ package app.echo.android.playback
+ 
+ import app.echo.android.model.playback.EchoReplayGainTags
+-import java.io.ByteArrayInputStream
+ import java.io.InputStream
+ import java.nio.charset.Charset
+ import java.nio.charset.StandardCharsets
+@@ -36,28 +35,62 @@
+ 
+     private fun readId3Tags(input: InputStream, header: ByteArray): EchoReplayGainTags {
+         val majorVersion = header[3].toInt()
+-        if (majorVersion !in 2..4) return EchoReplayGainTags()
+-        val tagSize = syncSafeInt(header, 6).takeIf { it in 1..MAX_TAG_BYTES }
++        val flags = header[5].toInt() and 0xFF
++        val tagSize = syncSafeInt(header, 6).takeIf { it in 1..MAX_ID3_TAG_BYTES }
+             ?: return EchoReplayGainTags()
+-        val frames = ByteArrayInputStream(input.readExactly(tagSize) ?: return EchoReplayGainTags())
++        var remaining = tagSize
+         var trackGain: Float? = null
+         var albumGain: Float? = null
+-        while (frames.available() >= 10) {
+-            val frameHeader = frames.readExactly(10) ?: break
+-            val frameId = frameHeader.copyOfRange(0, 4).toString(StandardCharsets.ISO_8859_1)
+-            if (frameId.all { it.code == 0 }) break
+-            val frameSize = if (majorVersion == 4) syncSafeInt(frameHeader, 4) else int32(frameHeader)
+-            if (frameSize <= 0 || frameSize > frames.available()) break
+-            val payload = frames.readExactly(frameSize) ?: break
+-            if (frameId == "TXXX") {
+-                val entry = parseUserTextFrame(payload)
+-                when (entry?.description?.uppercase()) {
+-                    "REPLAYGAIN_TRACK_GAIN" -> trackGain = parseGainDb(entry.value)
+-                    "REPLAYGAIN_ALBUM_GAIN" -> albumGain = parseGainDb(entry.value)
+-                }
+-            }
+-        }
+-        return EchoReplayGainTags(trackGainDb = trackGain, albumGainDb = albumGain)
++        // Global unsynchronisation can change frame lengths before v2.4.
++        if (majorVersion in 2..4 && (majorVersion == 4 || flags and 0x80 == 0) &&
++            (majorVersion != 2 || flags and 0x40 == 0)) {
++            if (majorVersion >= 3 && flags and 0x40 != 0 && remaining >= 4) {
++                val extended = input.readExactly(4) ?: return EchoReplayGainTags()
++                remaining -= 4
++                val bodySize = if (majorVersion == 4) syncSafeInt(extended, 0) - 4 else int32(extended, 0)
++                if (bodySize !in 0..remaining) {
++                    input.skipFully(remaining)
++                    return EchoReplayGainTags()
++                }
++                if (!input.skipFully(bodySize)) return EchoReplayGainTags()
++                remaining -= bodySize
++            }
++            val idSize = if (majorVersion == 2) 3 else 4
++            val frameHeaderSize = if (majorVersion == 2) 6 else 10
++            var frameCount = 0
++            while (remaining >= frameHeaderSize && frameCount++ < MAX_ID3_FRAMES) {
++                val frameHeader = input.readExactly(frameHeaderSize) ?: return EchoReplayGainTags(trackGain, albumGain)
++                remaining -= frameHeaderSize
++                val frameId = frameHeader.copyOfRange(0, idSize).toString(StandardCharsets.ISO_8859_1)
++                if (frameId.any { it !in '0'..'9' && it !in 'A'..'Z' }) break
++                val frameSize = when (majorVersion) {
++                    2 -> ((frameHeader[3].toInt() and 255) shl 16) or
++                        ((frameHeader[4].toInt() and 255) shl 8) or (frameHeader[5].toInt() and 255)
++                    4 -> syncSafeInt(frameHeader, 4)
++                    else -> int32(frameHeader, 4)
++                }
++                if (frameSize !in 0..remaining) break
++                val flagsUnsupported = when (majorVersion) {
++                    3 -> frameHeader[9].toInt() and 0xE0 != 0
++                    4 -> frameHeader[9].toInt() and 0x4F != 0
++                    else -> false
++                }
++                if (frameId in setOf("TXX", "TXXX") && !flagsUnsupported && frameSize in 1..MAX_ID3_TEXT_BYTES) {
++                    val payload = input.readExactly(frameSize) ?: return EchoReplayGainTags(trackGain, albumGain)
++                    val entry = parseUserTextFrame(payload)
++                    when (entry?.description?.uppercase()) {
++                        "REPLAYGAIN_TRACK_GAIN" -> parseGainDb(entry.value)?.let { trackGain = it }
++                        "REPLAYGAIN_ALBUM_GAIN" -> parseGainDb(entry.value)?.let { albumGain = it }
++                    }
++                } else if (!input.skipFully(frameSize)) {
++                    return EchoReplayGainTags(trackGain, albumGain)
++                }
++                remaining -= frameSize
++            }
++        }
++        // Keep the input aligned so the caller can fall back to FLAC Vorbis comments.
++        if (input.skipFully(remaining) && majorVersion == 4 && flags and 0x10 != 0) input.skipFully(10)
++        return EchoReplayGainTags(trackGain, albumGain)
+     }
+ 
+     private fun parseUserTextFrame(payload: ByteArray): UserTextEntry? {
+@@ -200,11 +233,11 @@
+             ((bytes[start + 2].toInt() and 0x7F) shl 7) or
+             (bytes[start + 3].toInt() and 0x7F)
+ 
+-    private fun int32(bytes: ByteArray): Int =
+-        ((bytes[4].toInt() and 0xFF) shl 24) or
+-            ((bytes[5].toInt() and 0xFF) shl 16) or
+-            ((bytes[6].toInt() and 0xFF) shl 8) or
+-            (bytes[7].toInt() and 0xFF)
++    private fun int32(bytes: ByteArray, start: Int): Int =
++        ((bytes[start].toInt() and 0xFF) shl 24) or
++            ((bytes[start + 1].toInt() and 0xFF) shl 16) or
++            ((bytes[start + 2].toInt() and 0xFF) shl 8) or
++            (bytes[start + 3].toInt() and 0xFF)
+ 
+     private fun littleEndianInt32(bytes: ByteArray, start: Int): Int? {
+         if (start + 4 > bytes.size) return null
+@@ -237,6 +270,9 @@
+         val terminatorSize: Int,
+     )
+ 
++    private const val MAX_ID3_TAG_BYTES = 64 * 1024 * 1024
++    private const val MAX_ID3_TEXT_BYTES = 64 * 1024
++    private const val MAX_ID3_FRAMES = 1024
+     private const val MAX_TAG_BYTES = 2 * 1024 * 1024
+     private const val MAX_FLAC_METADATA_BLOCKS = 64
+     private const val MAX_VORBIS_COMMENTS = 256
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+@@ -38,6 +38,19 @@
+         )
+         assertEquals(-3.2f, tags.trackGainDb)
+         assertEquals(-5.1f, tags.albumGainDb)
++    }
++
++    @Test
++    fun largeId3PictureDoesNotHideReplayGainOrFlacFallback() {
++        val picture = ByteArray(3 * 1024 * 1024)
++        val frame = "APIC".toByteArray() + synchsafe(picture.size) + byteArrayOf(0, 0) + picture
++        val flac = flacFile(comments = listOf("REPLAYGAIN_ALBUM_GAIN=-3.00 dB"))
++        val mp3 = id3File(listOf(frame, txxxFrame("REPLAYGAIN_TRACK_GAIN", "-6.00 dB")))
++        val taggedFlac = id3File(listOf(frame, txxxFrame("REPLAYGAIN_TRACK_GAIN", "-6.00 dB")), flac)
++        assertEquals(-6f, EchoReplayGainReader.readTags(ByteArrayInputStream(mp3)).trackGainDb)
++        val tags = EchoReplayGainReader.readTags(ByteArrayInputStream(taggedFlac))
++        assertEquals(-6f, tags.trackGainDb)
++        assertEquals(-3f, tags.albumGainDb)
+     }
+ 
+     @Test

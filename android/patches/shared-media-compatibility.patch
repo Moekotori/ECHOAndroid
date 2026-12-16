@@ -1,0 +1,202 @@
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastPolicy.kt b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastPolicy.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastPolicy.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastPolicy.kt
+@@ -212,12 +212,27 @@
+         return total.toLongOrNull()?.takeIf { it > 0L }
+     }
+ 
++    fun suffixRangeLength(header: String): Long? {
++        val value = header.trim()
++        if (!value.startsWith("bytes=", ignoreCase = true)) return null
++        val spec = value.substring(6).trim()
++        if (!spec.startsWith('-')) return null
++        val size = spec.substring(1)
++        if (size.isEmpty() || size.any { it !in '0'..'9' }) return null
++        return size.toLongOrNull()?.takeIf { it > 0L }
++    }
++
+     fun parseRange(header: String?, totalLength: Long?): Pair<Long, Long?>? {
+         val raw = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+         if (!raw.startsWith("bytes=", ignoreCase = true)) return null
+         val spec = raw.substring("bytes=".length).trim()
+         val separator = spec.indexOf('-')
+-        if (separator <= 0) return null
++        if (separator == 0) {
++            val length = totalLength?.takeIf { it > 0L } ?: return null
++            val suffix = suffixRangeLength(raw) ?: return null
++            return (length - minOf(suffix, length)) to (length - 1L)
++        }
++        if (separator < 0) return null
+         val startText = spec.substring(0, separator)
+         val endText = spec.substring(separator + 1)
+         if (startText.any { it !in '0'..'9' } || endText.any { it !in '0'..'9' }) return null
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
+@@ -1,5 +1,6 @@
+ package app.echo.android.connect
+ 
++import app.echo.android.model.library.CueCdImagePcm
+ import app.echo.android.model.connect.EchoRemoteAudioFormat
+ import app.echo.android.model.connect.EchoRemoteStreamItem
+ import java.io.BufferedInputStream
+@@ -52,6 +53,7 @@
+     val peerHost: String? = null,
+     val sourceRange: app.echo.android.model.connect.EchoRemoteSourceRange? = null,
+     val mqa: Boolean? = null,
++    val cdImagePcm: CueCdImagePcm? = null,
+ )
+ 
+ data class EchoLinkHttpReply(val status: Int = 200, val body: String)
+@@ -304,33 +306,18 @@
+             return
+         }
+         lastActivityMs.set(nowMs())
+-        val range = EchoLinkCastPolicy.parseRange(request.headers["range"], null)
+-        if (request.headers["range"] != null && range == null) {
+-            reply(output, 416, "Range Not Satisfiable", 0)
+-            return
+-        }
++        val (range, body) = openRangedBody(output, request.headers["range"]) { start ->
++            openBody.open(publication.uri, start)
++        } ?: return
+         val start = range?.first ?: 0L
+-        val body = openBody.open(publication.uri, start) ?: run {
+-            reply(
+-                output,
+-                if (range != null) 416 else 404,
+-                if (range != null) "Range Not Satisfiable" else "Not Found",
+-                0,
+-            )
+-            return
+-        }
+         body.use { opened ->
+             val totalLength = opened.totalLength
+-            if (totalLength != null && start >= totalLength) {
+-                reply(output, 416, "Range Not Satisfiable", 0, extraHeaders = rangeUnsatisfiable(totalLength))
+-                return
+-            }
+             val source = if (start == 0L) {
+                 BufferedInputStream(opened.stream, EchoLinkCastPolicy.HeaderSniffBytes)
+             } else {
+                 opened.stream
+             }
+-            val sniffed = if (start == 0L && source is BufferedInputStream) {
++            val sniffed = if (start == 0L && publication.cdImagePcm == null && source is BufferedInputStream) {
+                 source.mark(EchoLinkCastPolicy.HeaderSniffBytes)
+                 val header = ByteArray(EchoLinkCastPolicy.HeaderSniffBytes)
+                 val read = source.read(header)
+@@ -415,22 +402,12 @@
+             reply(output, 404, "Not Found", 0)
+             return
+         }
+-        val range = EchoLinkCastPolicy.parseRange(rangeHeader, null)
+-        if (rangeHeader != null && range == null) {
+-            reply(output, 416, "Range Not Satisfiable", 0)
+-            return
+-        }
++        val (range, body) = openRangedBody(output, rangeHeader) { start ->
++            if (openArtwork != null) openArtwork.invoke(publication, start) else openBody.open(uri, start)
++        } ?: return
+         val start = range?.first ?: 0L
+-        val body = (if (openArtwork != null) openArtwork.invoke(publication, start) else openBody.open(uri, start)) ?: run {
+-            reply(output, 404, "Not Found", 0)
+-            return
+-        }
+         body.use { opened ->
+             val totalLength = opened.totalLength
+-            if (totalLength != null && start >= totalLength) {
+-                reply(output, 416, "Range Not Satisfiable", 0, extraHeaders = rangeUnsatisfiable(totalLength))
+-                return
+-            }
+             val end = rangeEnd(range, totalLength)
+             val mime = opened.mimeType.takeIf { it in setOf("image/jpeg", "image/png", "image/webp", "image/gif") }
+                 ?: EchoLinkCastPolicy.imageMimeType(uri)
+@@ -462,6 +439,46 @@
+             copyBody(client, opened.stream, output, contentLength, cast)
+             output.flush()
+         }
++    }
++
++    private fun openRangedBody(
++        output: OutputStream,
++        header: String?,
++        open: (Long) -> EchoLinkCastBody?,
++    ): Pair<Pair<Long, Long?>?, EchoLinkCastBody>? {
++        var range = EchoLinkCastPolicy.parseRange(header, null)
++        var suffixLength: Long? = null
++        if (header != null && range == null) {
++            if (EchoLinkCastPolicy.suffixRangeLength(header) == null) {
++                reply(output, 416, "Range Not Satisfiable", 0)
++                return null
++            }
++            val probe = open(0L)
++            if (probe == null) {
++                reply(output, 404, "Not Found", 0)
++                return null
++            }
++            suffixLength = probe.use { it.totalLength }
++            range = EchoLinkCastPolicy.parseRange(header, suffixLength)
++            if (range == null) {
++                reply(output, 416, "Range Not Satisfiable", 0, extraHeaders = rangeUnsatisfiable(suffixLength))
++                return null
++            }
++        }
++        val start = range?.first ?: 0L
++        val body = open(start)
++        if (body == null) {
++            reply(output, 404, "Not Found", 0)
++            return null
++        }
++        val length = body.totalLength
++        if (range != null && length != null && start >= length ||
++            suffixLength != null && suffixLength != length) {
++            body.close()
++            reply(output, 416, "Range Not Satisfiable", 0, extraHeaders = rangeUnsatisfiable(length))
++            return null
++        }
++        return range to body
+     }
+ 
+     private fun readRequest(input: InputStream): CastHttpRequest? {
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+@@ -7,6 +7,7 @@
+ import org.json.JSONObject
+ import app.echo.android.model.connect.EchoPhoneCatalogQuery
+ import app.echo.android.model.connect.EchoPhoneCatalogPage
++import app.echo.android.model.library.CueCdImagePcm
+ 
+ data class EchoPhoneLibraryPage(val tracks: List<EchoLinkCastPublication>, val totalCount: Int)
+ 
+@@ -18,6 +19,7 @@
+     private val track: (String) -> EchoLinkCastPublication?,
+     private val catalog: ((EchoPhoneCatalogQuery) -> EchoPhoneCatalogPage)? = null,
+     private val lyrics: ((String) -> EchoPhoneLyrics?)? = null,
++    private val canRead: (EchoLinkCastPublication) -> Boolean = { true },
+ ) {
+     /** A tunnel's socket peer is unrelated to the PC; authenticate only this session's routes. */
+     fun authenticatesPeer(path: String, headers: Map<String, String>): Boolean {
+@@ -80,6 +82,9 @@
+                 val item = track(params["id"].orEmpty()) ?: return EchoLinkHttpReply(404, "{\"error\":\"track_not_found\"}")
+                 if (item.sourceRange != null && params["sourceRange"] != "1")
+                     return EchoLinkHttpReply(415, "{\"error\":\"source_range_not_supported\"}")
++                if (item.cdImagePcm != null && params["cdImagePcm"] != "1")
++                    return EchoLinkHttpReply(415, "{\"error\":\"cd_image_pcm_not_supported\"}")
++                if (!canRead(item)) return EchoLinkHttpReply(404, "{\"error\":\"track_unreadable\"}")
+                 return EchoLinkHttpReply(body = JSONObject().put("track", json(item)).toString())
+             }
+             val pageNumber = params["page"]?.toIntOrNull()?.coerceIn(1, 100_000) ?: 1
+@@ -113,6 +118,11 @@
+             .put("streamUrl", "$baseUrl/echo-link/phone-stream/$token/$id")
+             .putOpt("sourceRange", item.sourceRange?.toJson())
+             .putOpt("mqa", item.mqa)
++            .putOpt("cdImagePcm", when (item.cdImagePcm) {
++                CueCdImagePcm.LittleEndian -> "le"
++                CueCdImagePcm.BigEndian -> "be"
++                null -> null
++            })
+             .putOpt("codec", item.format?.codec).putOpt("sampleRate", item.format?.sampleRateHz)
+             .putOpt("bitDepth", item.format?.bitDepth).putOpt("channelCount", item.format?.channelCount)
+             .putOpt("artworkUrl", item.artworkUrl?.let { "$baseUrl/echo-link/phone-art/$token/$id" })

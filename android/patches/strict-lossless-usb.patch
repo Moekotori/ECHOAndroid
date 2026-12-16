@@ -1,0 +1,293 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+@@ -6,6 +6,7 @@
+ import androidx.media3.common.ParserException
+ import androidx.media3.common.util.ParsableByteArray
+ import androidx.media3.common.util.UnstableApi
++import androidx.media3.common.util.Util
+ import androidx.media3.datasource.DataSource
+ import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+ import androidx.media3.extractor.Extractor
+@@ -25,6 +26,7 @@
+     private val source = EchoFfmpegInput(uri, sources)
+     private val demuxer = EchoFfmpegDemuxer()
+     private var container: String? = null
++    private var integerWavPack = false
+     private var output: ExtractorOutput? = null
+     private var track: TrackOutput? = null
+     private var opened = false
+@@ -47,6 +49,12 @@
+                 input.peekFully(header, 0, header.size)
+             }
+             container = echoFfmpegContainer(header)
++            if (container == "wv") {
++                input.advancePeekPosition(8)
++                val flags = ByteArray(4)
++                integerWavPack = input.peekFully(flags, 0, flags.size, true) &&
++                    (ByteBuffer.wrap(flags).order(ByteOrder.LITTLE_ENDIAN).int and 0x80000088.toInt()) == 0
++            }
+             val frameBytes = if (container == null) echoLoasFrameBytes(header) else null
+             if (frameBytes != null) {
+                 if (frameBytes >= header.size) {
+@@ -77,16 +85,22 @@
+                 source.beginProbe()
+                 demuxer.open(source, requireNotNull(container))
+                 val info = demuxer.info()
+-                val mime = "audio/x-echo-ffmpeg-${demuxer.codec()}"
++                val codec = demuxer.codec()
++                val mime = "audio/x-echo-ffmpeg-$codec"
+                 if (!FfmpegLibrary.supportsFormat(mime)) {
+                     throw ParserException.createForUnsupportedContainerFeature("Unsupported audio codec: ${demuxer.codec()}")
+                 }
+                 val parameters = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                 for (i in 2..5) parameters.putInt(info[i].toInt())
+-                track!!.format(Format.Builder().setSampleMimeType(mime)
++                val format = Format.Builder().setSampleMimeType(mime)
+                     .setSampleRate(info[0].toInt()).setChannelCount(info[1].toInt())
+                     .setInitializationData(listOf(demuxer.extraData(), parameters.array()))
+-                    .setMaxInputSize(64 * 1024).build())
++                    .setMaxInputSize(64 * 1024)
++                if (codec == "tta" || codec == "tak" || (codec == "wavpack" && integerWavPack)) {
++                    val encoding = Util.getPcmEncoding(info[2].toInt())
++                    if (encoding != C.ENCODING_INVALID) format.setPcmEncoding(encoding)
++                }
++                track!!.format(format.build())
+                 opened = true
+                 source.opening = false
+                 seekable = source.canSeek() && info[6] > 0
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+@@ -49,11 +49,13 @@
+             return EchoDsdUsbDecoder(format, nativeDsd = mode == EchoUsbDsdMode.Native)
+         }
+         return when (format.sampleMimeType) {
+-            MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC -> FfmpegAudioDecoder(format, 4, 4,
+-                format.maxInputSize.takeIf { it > 0 } ?: 65536, C.ENCODING_PCM_32BIT, format.customData is EchoCueClip)
++            MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC, "audio/ape",
++            "audio/x-echo-ffmpeg-tta", "audio/x-echo-ffmpeg-tak", "audio/x-echo-ffmpeg-wavpack" ->
++                FfmpegAudioDecoder(format, 4, 4, format.maxInputSize.takeIf { it > 0 } ?: 65536,
++                    C.ENCODING_PCM_32BIT, format.customData is EchoCueClip)
+             MimeTypes.AUDIO_RAW -> {
+                 if (format.pcmEncoding !in EchoBitPerfectAudioSink.INTEGER_ENCODINGS ||
+-                    EchoBitPerfectAudioSink.pcmBytes(format.pcmEncoding) !in 2..3) unsupported()
++                    EchoBitPerfectAudioSink.pcmBytes(format.pcmEncoding) !in 2..4) unsupported()
+                 RawPcmDecoder(format)
+             }
+             else -> unsupported()
+@@ -76,7 +78,7 @@
+         }
+         if (decoder is FfmpegAudioDecoder) {
+             val bits = decoder.sourceBitDepth
+-            if (bits !in listOf(16, 24)) unsupported()
++            if (bits != 16 && bits != 24 && bits != 32) unsupported()
+             sink.sourcePrecision(bits)
+             return Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_32BIT)
+                 .setSampleRate(decoder.sampleRate).setChannelCount(decoder.channelCount)
+@@ -88,7 +90,7 @@
+ 
+     private fun unsupported(): Nothing {
+         EchoPlaybackProcessRuntime.bitPerfectStatus = EchoBitPerfectSnapshot(EchoBitPerfectState.UnsupportedSource)
+-        throw FfmpegDecoderException("Strict USB supports unencrypted 16/24-bit WAV PCM, FLAC, ALAC, or DSD")
++        throw FfmpegDecoderException("Strict USB requires supported 16/24/32-bit integer lossless audio or DSD")
+     }
+ }
+ 
+@@ -132,14 +134,20 @@
+     if (source.channelCount != Format.NO_VALUE && source.channelCount !in 1..2) return false
+     val rate = source.sampleRate
+     val precision = when (source.sampleMimeType) {
+-        MimeTypes.AUDIO_RAW, MimeTypes.AUDIO_FLAC -> pcmBits(source.pcmEncoding)
++        MimeTypes.AUDIO_RAW -> {
++            if (source.pcmEncoding !in EchoBitPerfectAudioSink.INTEGER_ENCODINGS) return false
++            pcmBits(source.pcmEncoding)
++        }
++        MimeTypes.AUDIO_FLAC -> pcmBits(source.pcmEncoding)
++        "audio/ape", "audio/x-echo-ffmpeg-tta", "audio/x-echo-ffmpeg-tak", "audio/x-echo-ffmpeg-wavpack" ->
++            pcmBits(source.pcmEncoding) ?: return false
+         // Media3 exposes the 24-byte ALAC cookie with source precision at byte 5.
+         MimeTypes.AUDIO_ALAC -> source.initializationData.firstOrNull()?.takeIf { it.size == 24 }
+             ?.let { it[5].toInt() and 0xff } ?: pcmBits(source.pcmEncoding)
+         else -> return false
+     }
+     if (precision == null && (source.sampleMimeType == MimeTypes.AUDIO_RAW || source.pcmEncoding != Format.NO_VALUE)) return false
+-    if (precision != null && precision != 16 && precision != 24) return false
++    if (precision != null && precision != 16 && precision != 24 && precision != 32) return false
+     // An unknown lossless source may still be eligible. The strict decoder verifies its precision.
+     val bits = precision ?: 16
+     if (!device.permissionGranted || device.descriptor.streamingFormats.isEmpty() ||
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+@@ -64,7 +64,7 @@
+     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+         val precisionSupported = if (nextDsdMode == EchoUsbDsdMode.Native)
+             nextSourceBits == 1 && inputFormat.pcmEncoding == C.ENCODING_PCM_32BIT_BIG_ENDIAN
+-        else nextSourceBits in listOf(16, 24)
++        else nextSourceBits == 16 || nextSourceBits == 24 || nextSourceBits == 32
+         if (!supportsFormat(inputFormat) || !precisionSupported || inputFormat.channelCount !in 1..2 ||
+             inputFormat.sampleRate <= 0 || outputChannels != null || inputFormat.encoderDelay != 0 || inputFormat.encoderPadding != 0) {
+             fail(EchoBitPerfectState.UnsupportedSource)
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbBitPerfectPacker.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbBitPerfectPacker.kt
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbBitPerfectPacker.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbBitPerfectPacker.kt
+@@ -23,7 +23,7 @@
+     fun pack(source: ByteBuffer, sourceBytes: Int, sourceBits: Int, bigEndian: Boolean,
+         outputBits: Int, outputBytes: Int, destination: ByteArray, channels: Int,
+         destinationOffset: Int = 0): Int {
+-        require(sourceBytes in 2..4 && (sourceBits == 16 || sourceBits == 24))
++        require(sourceBytes in 2..4 && (sourceBits == 16 || sourceBits == 24 || sourceBits == 32))
+         require(sourceBits <= sourceBytes * 8 && outputBytes in 2..4)
+         require(outputBits in sourceBits..32 && outputBits <= outputBytes * 8)
+         require(channels in 1..2)
+@@ -39,7 +39,7 @@
+             }
+             val normalized = raw shl (32 - sourceBytes * 8)
+             // Reject any precision that was not declared; never silently truncate it.
+-            require((normalized shl sourceBits) == 0) { "Undeclared source precision" }
++            require(sourceBits == 32 || (normalized shl sourceBits) == 0) { "Undeclared source precision" }
+             val packed = normalized shr (32 - outputBytes * 8)
+             repeat(outputBytes) { byte -> destination[out++] = (packed shr (byte * 8)).toByte() }
+         }
+diff --git a/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc b/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
+--- a/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
++++ b/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
+@@ -398,6 +398,25 @@
+ int decodePacket(AVCodecContext* context, AVPacket* packet,
+                  uint8_t* outputBuffer, int outputSize,
+                  GrowOutputBufferCallback growBuffer) {
++  if (packet && context->codec_id == AV_CODEC_ID_WAVPACK &&
++      context->request_sample_fmt == AV_SAMPLE_FMT_S32) {
++    // The demuxer retains each WavPack header. Validate every block before
++    // labeling its PCM as Bit-Perfect, including blocks following a seek.
++    const uint8_t* data = packet->data;
++    int left = packet->size;
++    while (left >= 32) {
++      const uint32_t chunk_size = AV_RL32(data + 4);
++      constexpr uint32_t kNonIntegerLossless = 0x80000088u;  // DSD, float, hybrid.
++      if (AV_RL32(data) != MKTAG('w', 'v', 'p', 'k') || chunk_size < 24 ||
++          chunk_size > static_cast<uint32_t>(left - 8) || (AV_RL32(data + 24) & kNonIntegerLossless)) {
++        return AUDIO_DECODER_ERROR_INVALID_DATA;
++      }
++      const int block_size = static_cast<int>(chunk_size) + 8;
++      data += block_size;
++      left -= block_size;
++    }
++    if (left != 0) return AUDIO_DECODER_ERROR_INVALID_DATA;
++  }
+   int result = 0;
+   // APE emits many PCM blocks per packet. Reserve once, before draining them.
+   if (context->codec_id == AV_CODEC_ID_APE) {
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoStrictUsbSourceTest.kt
+@@ -32,7 +32,13 @@
+         assertTrue(flac.buildUpon().setCustomData(EchoCueFormat(cue, flac)).build().canUseStrictUsb())
+         assertTrue(format(MimeTypes.AUDIO_ALAC).canUseStrictUsb())
+         assertFalse(format(EchoDsdMime.LsbfPlanar).canUseStrictUsb())
+-        assertFalse(format(MimeTypes.AUDIO_RAW, C.ENCODING_PCM_32BIT).canUseStrictUsb())
++        assertTrue(format(MimeTypes.AUDIO_RAW, C.ENCODING_PCM_32BIT).canUseStrictUsb())
++        assertFalse(format(MimeTypes.AUDIO_RAW, C.ENCODING_PCM_FLOAT).canUseStrictUsb())
++        for (mime in listOf("audio/ape", "audio/x-echo-ffmpeg-tta", "audio/x-echo-ffmpeg-tak",
++            "audio/x-echo-ffmpeg-wavpack")) {
++            assertTrue(format(mime, C.ENCODING_PCM_24BIT).canUseStrictUsb())
++            assertFalse(format(mime).canUseStrictUsb())
++        }
+         assertFalse(flac.buildUpon().setChannelCount(6).build().canUseStrictUsb())
+     }
+ 
+@@ -54,5 +60,6 @@
+         assertTrue(dsd.canUseStrictUsb(device, mapOf("1:2" to 2_822_400)))
+         val alac32 = format(MimeTypes.AUDIO_ALAC).buildUpon()
++            .setSampleRate(48_000)
+             .setInitializationData(listOf(ByteArray(24).apply { this[5] = 32 })).build()
+         assertFalse(alac32.canUseStrictUsb(device))
+     }
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+--- a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+@@ -21,6 +21,8 @@
+ import androidx.test.ext.junit.runners.AndroidJUnit4
+ import androidx.test.platform.app.InstrumentationRegistry
+ import java.io.ByteArrayOutputStream
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
+ import java.security.MessageDigest
+ import org.json.JSONObject
+ import org.junit.Assert.*
+@@ -37,6 +39,45 @@
+ 
+     @Test fun ttaTakAndWave64DecodeAndSeek() {
+         checkContainers(listOf("tone.tta", "sample.tak", "tone.w64"))
++    }
++
++    @Test fun bw64AndAuSeekAndDecode() {
++        val frames = 4096
++        val sampleRate = 8000
++        val bw64 = ByteBuffer.allocate(80 + frames * 2).order(ByteOrder.LITTLE_ENDIAN)
++            .put("BW64".encodeToByteArray()).putInt(-1).put("WAVEds64".encodeToByteArray())
++            .putInt(28).putLong(72L + frames * 2).putLong(frames * 2L).putLong(frames.toLong())
++            .putInt(0).put("fmt ".encodeToByteArray()).putInt(16).putShort(1).putShort(1)
++            .putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
++            .put("data".encodeToByteArray()).putInt(-1)
++        val au = ByteBuffer.allocate(24 + frames * 2).order(ByteOrder.BIG_ENDIAN)
++            .put(".snd".encodeToByteArray()).putInt(24).putInt(frames * 2).putInt(3)
++            .putInt(sampleRate).putInt(1)
++        repeat(frames) {
++            val sample = (it - frames / 2).toShort()
++            bw64.putShort(sample)
++            au.putShort(sample)
++        }
++        var reference: ByteArray? = null
++        for ((name, data) in listOf("tone.bw64" to bw64.array(), "tone.au" to au.array())) {
++            val uri = Uri.parse("memory:///$name")
++            val extractor = EchoFfmpegExtractor(uri, DataSource.Factory { ByteArrayDataSource(data) })
++            val capture = Packets()
++            extractor.init(capture)
++            try {
++                extract(extractor, data, uri, sniff = true)
++                val pcm = decode(capture.format!!, capture.values, 0)
++                assertEquals(name, frames * 2, pcm.size)
++                reference?.let { assertArrayEquals(name, it, pcm) }
++                reference = pcm
++                assertTrue(name, capture.seekMap!!.isSeekable)
++                capture.values.clear()
++                extractor.seek(0, 100_000)
++                extract(extractor, data, uri, sniff = false)
++                assertArrayEquals(name, pcm.copyOfRange(sampleRate / 10 * 2, pcm.size),
++                    decode(capture.format!!, capture.values, 100_000))
++            } finally { extractor.release() }
++        }
+     }
+ 
+     private fun checkContainers(names: List<String>) {
+@@ -53,6 +94,16 @@
+                 val pcm = decode(capture.format!!, capture.values, 0)
+                 assertEquals(name, expected.getJSONObject(name).getInt("pcmBytes"), pcm.size)
+                 assertTrue("Silent output: $name", pcm.any { it != 0.toByte() })
++                if (name.substringAfterLast('.') in listOf("wv", "tta", "tak")) {
++                    assertTrue(name, capture.format!!.canUseStrictUsb())
++                    val integerPcm = decode(capture.format!!, capture.values, 0, C.ENCODING_PCM_32BIT)
++                    val reference = ByteArray(pcm.size * 2)
++                    for (offset in pcm.indices step 2) {
++                        reference[offset * 2 + 2] = pcm[offset]
++                        reference[offset * 2 + 3] = pcm[offset + 1]
++                    }
++                    assertArrayEquals(name, reference, integerPcm)
++                }
+                 if (name.substringAfterLast('.') in listOf("aiff", "wv", "tta", "tak", "w64")) {
+                     val hash = MessageDigest.getInstance("SHA-256").digest(pcm).joinToString("") { "%02x".format(it) }
+                     assertEquals(name, expected.getJSONObject(name).getString("sha256"), hash)
+@@ -106,8 +157,9 @@
+         } finally { source.close() }
+     }
+ 
+-    private fun decode(format: Format, packets: List<Pair<Long, ByteArray>>, startUs: Long): ByteArray {
+-        val decoder = FfmpegAudioDecoder(format, 2, 2, 64 * 1024, false)
++    private fun decode(format: Format, packets: List<Pair<Long, ByteArray>>, startUs: Long,
++        outputEncoding: Int = C.ENCODING_PCM_16BIT): ByteArray {
++        val decoder = FfmpegAudioDecoder(format, 2, 2, 64 * 1024, outputEncoding)
+         decoder.setOutputStartTimeUs(startUs)
+         val pcm = ByteArrayOutputStream()
+         var queued = 0

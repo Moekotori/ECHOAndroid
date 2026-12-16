@@ -1,0 +1,94 @@
+name: echo_mobile
+description: ECHO mobile player and Echo Link remote.
+publish_to: none
+version: 26.12.6+26120601
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.2
+  material_ui: ^1.1.0
+  cupertino_ui: ^1.1.0
+  path_provider: ^2.1.0
+  echo_link:
+    path: packages/echo_link
+  echo_platform:
+    path: packages/echo_platform
+  qr: 3.0.3
+  http: ^1.6.0
+  web: ^1.1.1
+  webview_flutter: ^4.14.1
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  generate: true
+  uses-material-design: true
+  assets:
+    - assets/broadcast/
+    - assets/jizura/
+    - third_party/jizura/jizura.js
+    - third_party/jizura/LICENSE
+    - third_party/qrc-decoder/LICENSE
+    - assets/fonts/OFL.txt
+    - assets/fonts/RobotoMono-LICENSE.txt
+    - assets/fonts/Outfit-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/Anton-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/CormorantGaramond-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/CormorantGaramond-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/MaShanZheng-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/Outfit-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/PixelifySans-OFL.txt
+    - third_party/echoandroid/feature/player/src/main/assets/fonts/VT323-OFL.txt
+    - third_party/echoandroid/core/playback/third_party/licenses/
+    - third_party/echoandroid/core/playback/third_party/licenses/sound-effects/
+    - third_party/wavpack/LICENSE.txt
+    - third_party/echoandroid/core/data/src/main/assets/autoeq/NOTICE.txt
+    - third_party/echoandroid/core/data/src/main/assets/autoeq/LICENSE.txt
+    - third_party/echoandroid/core/data/src/main/assets/autoeq/catalog-v1.tsv.gzip
+    - third_party/echoandroid/core/data/src/main/assets/autoeq/manufacturers.tsv
+    - assets/plugins/custom-dashboard.zip
+    - assets/plugins/custom-source.zip
+    - examples/plugins/custom-dashboard/
+  shaders:
+    - shaders/aurora_mesh.frag
+  fonts:
+    - family: EchoMono
+      fonts:
+        - asset: assets/fonts/RobotoMono-Regular.ttf
+        - asset: assets/fonts/RobotoMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/RobotoMono-Bold.ttf
+          weight: 600
+    - family: EchoOutfit
+      fonts:
+        - asset: assets/fonts/outfit-400.ttf
+        - asset: assets/fonts/outfit-500.ttf
+          weight: 500
+        - asset: assets/fonts/outfit-600.ttf
+          weight: 600
+    - family: EchoUiSC
+      fonts:
+        - asset: assets/fonts/link-ui-sc.ttf
+    - family: EchoPoster
+      fonts:
+        - asset: third_party/echoandroid/feature/player/src/main/res/font/poster_anton.ttf
+    - family: EchoHand
+      fonts:
+        - asset: third_party/echoandroid/feature/player/src/main/res/font/scrapbook_hand.ttf
+    - family: EchoSleeve
+      fonts:
+        - asset: third_party/echoandroid/feature/player/src/main/res/font/record_sleeve_sans.ttf
+    - family: EchoSleeveSerif
+      fonts:
+        - asset: third_party/echoandroid/feature/player/src/main/res/font/record_sleeve_serif.ttf
+    - family: EchoRadioSerif
+      fonts:
+        - asset: third_party/echoandroid/feature/player/src/main/res/font/record_sleeve_serif.ttf
+          weight: 500

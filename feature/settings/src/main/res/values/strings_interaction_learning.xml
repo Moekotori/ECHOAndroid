@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="eq_edits_modified">%1$s (modified)</string>
-    <string name="eq_edits_restore">Restore saved values</string>
-    <string name="eq_edits_save_as">Save as new preset</string>
-</resources>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_widget_mini">Mini</string>
+    <string name="echo_widget_cover">Cover</string>
+    <string name="echo_widget_control">Controls</string>
+    <string name="echo_widget_standard">Standard</string>
+    <string name="echo_widget_lyrics">Lyrics</string>
+    <string name="echo_widget_large">Large</string>
+    <string name="echo_widget_mini_desc">Cover, song and play button in one row</string>
+    <string name="echo_widget_cover_desc">The album cover with a play button</string>
+    <string name="echo_widget_control_desc">Small cover with previous, play and next</string>
+    <string name="echo_widget_standard_desc">Cover, sound quality, progress and controls</string>
+    <string name="echo_widget_lyrics_desc">The current lyric line and the next one</string>
+    <string name="echo_widget_large_desc">Full controls and the next songs in the queue</string>
+    <string name="echo_widget_idle_title">ECHO</string>
+    <string name="echo_widget_idle_subtitle">Tap to open your library</string>
+    <string name="echo_widget_this_phone">This phone</string>
+    <string name="echo_widget_no_history">Nothing played yet</string>
+    <string name="echo_widget_up_next">Up next</string>
+    <string name="echo_widget_remote_queue">Queue on %1$s</string>
+    <string name="echo_widget_lyrics_empty">Lyrics appear here once a song plays</string>
+    <string name="echo_widget_lyrics_open">Open ECHO to load lyrics</string>
+    <string name="echo_widget_lyrics_none">No lyrics for this song</string>
+    <string name="echo_widget_play">Play</string>
+    <string name="echo_widget_pause">Pause</string>
+    <string name="echo_widget_next">Next</string>
+    <string name="echo_widget_previous">Previous</string>
+    <string name="echo_widget_favorite">Favorite</string>
+    <string name="echo_widget_repeat">Repeat</string>
+</resources>

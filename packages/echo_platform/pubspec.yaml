@@ -1,0 +1,20 @@
+name: echo_platform
+description: Native platform adapters for ECHO mobile.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+dependencies:
+  echo_link:
+    path: ../echo_link
+  flutter:
+    sdk: flutter
+  web: ^1.1.2
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: app.echo.platform
+        pluginClass: EchoLibraryPlugin
+      ios:
+        pluginClass: EchoLinkPlugin

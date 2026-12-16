@@ -1,0 +1,8 @@
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - lib/l10n/generated/**
+include: package:flutter_lints/flutter.yaml

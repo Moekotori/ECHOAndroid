@@ -1,0 +1,287 @@
+--- a/core/listening/build.gradle.kts
++++ b/core/listening/build.gradle.kts
+@@ -20,6 +20,12 @@
+     }
+ }
+ 
++androidComponents {
++    onVariants { variant ->
++        variant.sources.kotlin?.addStaticSourceDirectory(rootProject.file("listening").absolutePath)
++    }
++}
++
+ dependencies {
+     implementation(project(":core:model"))
+ 
+--- a/core/listening/src/main/java/app/echo/android/listening/EchoListeningTransport.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/EchoListeningTransport.kt
+@@ -11,6 +11,7 @@
+ internal interface EchoListeningTransport {
+     val incoming: Flow<EchoListeningInbound>
+     fun setBinaryListener(listener: (ByteArray) -> Unit)
++    fun configureLan(invite: LanRoomInvite?) {}
+     suspend fun open(url: String)
+     suspend fun send(text: String)
+     fun close()
+--- a/core/listening/src/main/java/app/echo/android/listening/EchoListeningRuntime.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/EchoListeningRuntime.kt
+@@ -2,6 +2,7 @@
+ 
+ import android.content.Context
+ import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ 
+@@ -19,6 +20,12 @@
+         outputAllowed = { outputAllowed() },
+     )
+ 
++    fun close() {
++        controller.disconnect()
++        EchoListeningPlaybackBridge.stop = null
++        scope.cancel()
++    }
++
+     init {
+         EchoListeningPlaybackBridge.stop = { controller.suspendForLocalPlayback() }
+     }
+--- a/core/listening/src/main/java/app/echo/android/listening/EchoListeningController.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/EchoListeningController.kt
+@@ -40,6 +40,7 @@
+     private var established = false
+     private var resumeToken: String? = null
+     private var serverPassword: String? = null
++    private var lanInvite: LanRoomInvite? = null
+     private var socketUrl: String? = null
+     private var displayName: String = "ECHO"
+     private var pendingInvitation: String? = null
+@@ -59,7 +60,12 @@
+                 when (inbound) {
+                     is EchoListeningInbound.Text -> onText(inbound.body)
+                     is EchoListeningInbound.Binary -> onBinary(inbound.body)
+-                    is EchoListeningInbound.Closed -> onClosed()
++                    is EchoListeningInbound.Closed -> {
++                        if (lanInvite != null && inbound.reason == "lan_room_ended") {
++                            disconnect()
++                            update { it.copy(error = EchoListeningError.ConnectionClosed) }
++                        } else onClosed()
++                    }
+                 }
+             }
+         }
+@@ -90,6 +96,14 @@
+             reject(EchoListeningError.InvalidInput)
+             return
+         }
++        val lan = try {
++            LanRoomInvite.parse(input)
++        } catch (_: Exception) {
++            reject(EchoListeningError.InvalidInput)
++            return
++        }
++        lanInvite = lan
++        transport.configureLan(lan)
+         val gen = ++generation
+         reconnectJob?.cancel()
+         established = false
+@@ -130,6 +144,7 @@
+                     error = null,
+                 )
+             }
++            if (lan != null) return // LAN hello joins the room and the room push precedes its reply.
+             refreshRooms()
+             val roomId = invite.roomId
+             if (roomId != null) join(roomId, password = null, invitation = invite.invitation)
+@@ -144,8 +159,9 @@
+ 
+     suspend fun refreshRooms() {
+         if (!established || stateFlow.value.room != null) return
++        val gen = generation
+         val result = requestAny("rooms", JSONObject())
+-        update { it.copy(rooms = EchoListeningJson.roomSummaries(result)) }
++        if (gen == generation && stateFlow.value.room == null) update { it.copy(rooms = EchoListeningJson.roomSummaries(result)) }
+     }
+ 
+     suspend fun join(roomId: String, password: String?, invitation: String?) {
+@@ -159,7 +175,8 @@
+         try {
+             val result = requestAny("join", data)
+             pendingInvitation = null
+-            applyRoom(EchoListeningJson.room(result, stateFlow.value.peerId), clearChat = true)
++            // New relays publish membership separately and may acknowledge with just true.
++            EchoListeningJson.room(result, stateFlow.value.peerId)?.let { applyRoom(it, clearChat = true) }
+         } catch (cancelled: CancellationException) {
+             throw cancelled
+         } catch (error: ListeningRequestException) {
+@@ -183,6 +200,10 @@
+ 
+     suspend fun leave() {
+         if (!established || stateFlow.value.room == null) return
++        if (lanInvite != null) {
++            try { requestAny("leave", JSONObject()) } finally { disconnect() }
++            return
++        }
+         yielded = false
+         stopAudio(hideNotification = true)
+         try {
+@@ -200,6 +221,11 @@
+     fun disconnect() {
+         generation++
+         reconnectJob?.cancel()
++        refreshJob?.cancel()
++        waiter?.deferred?.completeExceptionally(ListeningRequestException(EchoListeningError.ConnectionClosed))
++        waiter = null
++        lanInvite = null
++        transport.configureLan(null)
+         established = false
+         resumeToken = null
+         serverPassword = null
+@@ -308,7 +334,8 @@
+         if (!established) return
+         val gen = generation
+         established = false
+-        stopAudio(hideNotification = false)
++        stopAudio(hideNotification = true)
++        update { it.copy(room = null, rooms = emptyList(), chat = emptyList(), audio = EchoListeningAudio.Off) }
+         scheduleReconnect(gen)
+     }
+ 
+@@ -448,6 +475,7 @@
+ 
+     private fun helloBody(resume: Boolean): JSONObject {
+         val body = JSONObject().put("protocol", 1).put("name", displayName)
++        lanInvite?.let { body.put("roomId", it.roomId).put("invitation", it.invitation) }
+         serverPassword?.let { body.put("password", it) }
+         if (resume) resumeToken?.let { body.put("resumeToken", it) }
+         return body
+--- a/core/listening/src/main/java/app/echo/android/listening/OkHttpListeningTransport.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/OkHttpListeningTransport.kt
+@@ -16,6 +16,8 @@
+ 
+ internal class OkHttpListeningTransport : EchoListeningTransport {
+     private val client = OkHttpClient.Builder()
++        .followRedirects(false)
++        .followSslRedirects(false)
+         .pingInterval(10, TimeUnit.SECONDS)
+         .retryOnConnectionFailure(false)
+         .build()
+@@ -29,15 +31,32 @@
+         binaryListener.set(listener)
+     }
+ 
++    private var lanRoutes: List<Pair<OkHttpClient, String>>? = null
++
++    override fun configureLan(invite: LanRoomInvite?) {
++        lanRoutes = invite?.routes(client)
++    }
++
+     override suspend fun open(url: String) {
+         close()
++        for ((routeClient, routeUrl) in lanRoutes ?: listOf(client to url)) {
++            try {
++                openRoute(routeClient, routeUrl)
++                return
++            } catch (_: IOException) {
++                // A desktop can advertise several network interfaces.
++            }
++        }
++        throw IOException("server_unreachable")
++    }
++
++    private suspend fun openRoute(client: OkHttpClient, url: String) {
+         val opened = CompletableDeferred<Unit>()
+-        val webSocket = client.newWebSocket(
+-            Request.Builder().url(url).build(),
+-            object : WebSocketListener() {
++        val listener = object : WebSocketListener() {
+                 override fun onOpen(webSocket: WebSocket, response: Response) {
+-                    socket.set(webSocket)
+-                    if (!opened.complete(Unit)) webSocket.cancel()
++                    synchronized(socket) {
++                        if (socket.get() !== webSocket || !opened.complete(Unit)) webSocket.cancel()
++                    }
+                 }
+ 
+                 override fun onMessage(webSocket: WebSocket, text: String) {
+@@ -61,14 +80,16 @@
+                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                     finish(webSocket, "connection_closed", opened)
+                 }
+-            },
+-        )
+-        socket.set(webSocket)
++        }
++        val webSocket = synchronized(socket) {
++            client.newWebSocket(Request.Builder().url(url).build(), listener).also(socket::set)
++        }
+         try {
+             withTimeout(8_000) { opened.await() }
+         } catch (error: Exception) {
+             socket.compareAndSet(webSocket, null)
+             webSocket.cancel()
++            if (error is kotlinx.coroutines.TimeoutCancellationException) throw IOException("connect_timeout")
+             throw error
+         }
+     }
+@@ -85,7 +106,7 @@
+     }
+ 
+     private fun finish(webSocket: WebSocket, reason: String, opened: CompletableDeferred<Unit>) {
+-        if (socket.compareAndSet(webSocket, null)) {
++        if (synchronized(socket) { socket.compareAndSet(webSocket, null) } && opened.isCompleted && !opened.isCancelled) {
+             events.trySend(EchoListeningInbound.Closed(reason))
+         }
+         opened.completeExceptionally(IOException(reason))
+--- a/core/listening/src/main/java/app/echo/android/listening/EchoListeningJson.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/EchoListeningJson.kt
+@@ -19,7 +19,7 @@
+         "protocol_mismatch" -> EchoListeningError.ProtocolMismatch
+         "server_password_required" -> EchoListeningError.ServerPasswordRequired
+         "server_full" -> EchoListeningError.ServerFull
+-        "invalid_input" -> EchoListeningError.InvalidInput
++        "invalid_invitation", "invalid_connection_code", "invalid_input" -> EchoListeningError.InvalidInput
+         "room_not_found" -> EchoListeningError.RoomNotFound
+         "wrong_password" -> EchoListeningError.WrongPassword
+         "room_full" -> EchoListeningError.RoomFull
+--- a/core/listening/src/test/java/app/echo/android/listening/EchoListeningControllerTest.kt
++++ b/core/listening/src/test/java/app/echo/android/listening/EchoListeningControllerTest.kt
+@@ -39,6 +39,26 @@
+         transport.pushBinary(frame(epoch = 9, sequence = 0, payload = ByteArray(4)))
+         assertEquals(9L, sink.offered.receive().epoch)
+         scope.cancel()
++    }
++
++    @Test fun membershipPushSurvivesBooleanJoinAcknowledgement() = runBlocking {
++        val transport = FakeListeningTransport()
++        val sink = RecordingSink()
++        val scope = CoroutineScope(coroutineContext + SupervisorJob())
++        try {
++            val controller = EchoListeningController(scope, transport, sink)
++            val connecting = scope.launch { controller.connect(inviteCode("wss://listen.example", "room-1"), "Phone", null) }
++            reply(transport, "hello", helloResult())
++            reply(transport, "rooms", JSONArray())
++            val join = JSONObject(transport.sent.receive())
++            transport.push(JSONObject().put("type", "room").put("room", roomJson(epoch = 41)).toString())
++            transport.push(result(join.getString("id"), true))
++            connecting.join()
++            assertEquals("room-1", controller.state.value.room?.id)
++            assertEquals(41L, sink.started.receive())
++        } finally {
++            scope.cancel()
++        }
+     }
+ 
+     @Test fun refusesAServerWithoutFixedAudio() = runBlocking {
+--- a/core/listening/src/main/java/app/echo/android/listening/EchoListeningAndroidPlayer.kt
++++ b/core/listening/src/main/java/app/echo/android/listening/EchoListeningAndroidPlayer.kt
+@@ -257,7 +257,8 @@
+                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                     .build(),
+             )
+-            .setBufferSizeInBytes(maxOf(min, SAMPLE_RATE * FRAME_BYTES / 50))
++            // FRAME_BYTES already contains one 20 ms stereo Opus packet of PCM.
++            .setBufferSizeInBytes(maxOf(min, 3 * FRAME_BYTES))
+             .setTransferMode(AudioTrack.MODE_STREAM)
+             .build()
+     }

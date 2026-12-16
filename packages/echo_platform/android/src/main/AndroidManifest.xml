@@ -1,0 +1,111 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <application>
+        <service
+            android:name="app.echo.platform.NavidromeFavoriteDownloadJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <provider
+            android:name="app.echo.platform.EchoImageShareProvider"
+            android:authorities="${applicationId}.echo-shared-images"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/echo_share_image_paths" />
+        </provider>
+        <provider
+            android:name="app.echo.platform.EchoUpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/echo_update_paths" />
+        </provider>
+        <service
+            android:name="app.echo.platform.EchoPhoneSharingService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name="app.echo.platform.tile.EchoUsbExclusiveTileService"
+            android:exported="true"
+            android:icon="@drawable/echo_tile_usb"
+            android:label="@string/echo_tile_usb"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service
+            android:name="app.echo.platform.tile.EchoSleepTimerTileService"
+            android:exported="true"
+            android:icon="@drawable/echo_tile_sleep"
+            android:label="@string/echo_tile_sleep"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <!-- 桌面小组件：六个尺寸共用一个运行时，见 kotlin/app/echo/platform/widget。 -->
+        <receiver android:name="app.echo.platform.widget.EchoMiniWidget" android:exported="true"
+            android:label="@string/echo_widget_mini">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_mini_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoCoverWidget" android:exported="true"
+            android:label="@string/echo_widget_cover">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_cover_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoControlWidget" android:exported="true"
+            android:label="@string/echo_widget_control">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_control_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoStandardWidget" android:exported="true"
+            android:label="@string/echo_widget_standard">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_standard_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoLyricsWidget" android:exported="true"
+            android:label="@string/echo_widget_lyrics">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_lyrics_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoLargeWidget" android:exported="true"
+            android:label="@string/echo_widget_large">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_large_info" />
+        </receiver>
+        <receiver android:name="app.echo.platform.widget.EchoWidgetActionReceiver" android:exported="false" />
+        <provider
+            android:name="app.echo.platform.widget.EchoWidgetStartup"
+            android:authorities="${applicationId}.echo-widgets"
+            android:exported="false" />
+        <service
+            android:name="app.echo.android.playback.EchoPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+        <meta-data android:name="com.google.android.gms.car.application"
+            android:resource="@xml/echo_automotive_app_desc" />
+    </application>
+</manifest>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_media_catalog_title">ECHO</string>
+    <string name="feature_library_albums_e68c2b">アルバム</string>
+    <string name="feature_library_artists_1e19fb">アーティスト</string>
+    <string name="feature_library_folders_cc514a">フォルダ</string>
+    <string name="feature_library_genres_8c2a11">ジャンル</string>
+    <string name="feature_library_liked_c8ac9d">お気に入り</string>
+    <string name="feature_library_liked_songs_8d6245">お気に入りの曲</string>
+    <string name="feature_library_playlists_56bf76">プレイリスト</string>
+    <string name="feature_library_smart_added">最近追加した曲</string>
+    <string name="feature_library_smart_frequent">よく聴く曲</string>
+    <string name="feature_library_smart_never">未再生の曲</string>
+    <string name="feature_library_smart_recent">最近再生した曲</string>
+    <string name="feature_library_songs_107b60">曲</string>
+    <string name="feature_library_unknown_path_e282e8">不明なパス</string>
+    <string name="library_track_count">%1$d 曲</string>
+    <string name="radio_title">ラジオ</string>
+    <string name="echo_shared_audio_restore_skipped">利用できない共有音声をスキップしました。共有元のアプリから開き直してください。</string>
+</resources>

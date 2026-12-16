@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="peq_workspace_title" translatable="false">EQ / PEQ</string>
-    <string name="peq_neutral">Neutral · preview only</string>
-    <string name="peq_editor_detail">Up to 32 filters. Select a band below the graph, then adjust its frequency, gain and Q.</string>
-</resources>

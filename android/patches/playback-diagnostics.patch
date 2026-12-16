@@ -1,0 +1,25 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -320,6 +320,7 @@
+     }
+     internal fun publishAbLoop(value: app.echo.android.model.playback.EchoAbLoopState) { _abLoop.value = value }
+     val surface: StateFlow<EchoPlaybackSurfaceSnapshot> = _surface.asStateFlow()
++    val audioPipelineState = EchoAudioPipelineState()
+ 
+     private val _lyricsOptions = MutableStateFlow(app.echo.android.model.settings.EchoLyricsOptions())
+     val lyricsOptions = _lyricsOptions.asStateFlow()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -44,7 +44,9 @@
+     private var podcastProgress: EchoPodcastProgressBinding? = null
+     private var mutePause: EchoMutePauseController? = null
+     private var audioPipelineBinding: EchoAudioPipelineBinding? = null
+-    private val audioPipelineState by lazy { (application as? EchoAudioPipelineOwner)?.audioPipelineState ?: EchoAudioPipelineState() }
++    private val audioPipelineState by lazy {
++        (application as? EchoAudioPipelineOwner)?.audioPipelineState ?: EchoPlaybackProcessRuntime.audioPipelineState
++    }
+     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+ 
+     override fun attachBaseContext(base: Context) {

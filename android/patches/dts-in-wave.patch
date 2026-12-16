@@ -1,0 +1,140 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+@@ -26,6 +26,7 @@
+     private val source = EchoFfmpegInput(uri, sources)
+     private val demuxer = EchoFfmpegDemuxer()
+     private var container: String? = null
++    private var dtsInWave = false
+     private var integerWavPack = false
+     private var dsdWavPack = false
+     private var output: ExtractorOutput? = null
+@@ -58,6 +59,16 @@
+                 dsdWavPack = bits < 0  // Bit 31 marks a DSD block.
+                 integerWavPack = !dsdWavPack && bits and 0x88 == 0  // Hybrid and float.
+             }
++            dtsInWave = container == null && isRiffWave(header) && waveContainsDts { offset, length ->
++                input.resetPeekPosition()
++                input.advancePeekPosition(headerOffset + offset)
++                ByteArray(length).takeIf { input.peekFully(it, 0, length, true) }
++            }
++            if (dtsInWave) container = "wav"
++            if (isRiffWave(header) && !dtsInWave) {
++                input.resetPeekPosition()
++                input.advancePeekPosition(headerOffset + header.size)
++            }
+             val frameBytes = if (container == null) echoLoasFrameBytes(header) else null
+             if (frameBytes != null) {
+                 if (frameBytes >= header.size) {
+@@ -88,6 +99,9 @@
+                 source.beginProbe()
+                 demuxer.open(source, requireNotNull(container))
+                 val info = demuxer.info()
++                if (dtsInWave && demuxer.codec() != "dts") {
++                    throw ParserException.createForUnsupportedContainerFeature("DTS in WAVE was not decoded as DTS")
++                }
+                 val codec = demuxer.codec()
+                 val mime = if (codec == "wavpack" && dsdWavPack) "audio/x-echo-ffmpeg-wavpack-dsd"
+                     else "audio/x-echo-ffmpeg-$codec"
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoDtsWaveProbe.kt b/core/playback/src/main/java/app/echo/android/playback/EchoDtsWaveProbe.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDtsWaveProbe.kt
+@@ -0,0 +1,52 @@
++package app.echo.android.playback
++
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.extractor.DtsUtil
++
++internal fun isRiffWave(header: ByteArray): Boolean =
++    header.size >= 12 && header.decodeToString(0, 4) == "RIFF" && header.decodeToString(8, 12) == "WAVE"
++
++/** DTS-CD uses a stereo 16-bit PCM carrier. Require consecutive DTS frames inside its data chunk. */
++@UnstableApi
++internal fun waveContainsDts(peek: (Int, Int) -> ByteArray?): Boolean {
++    val header = peek(0, 12) ?: return false
++    if (!isRiffWave(header)) return false
++    val end = u32(header, 4) + 8
++    var offset = 12L
++    var stereoCarrier = false
++    repeat(256) {
++        if (offset + 8 > end || offset > 1024 * 1024) return false
++        val chunk = peek(offset.toInt(), 8) ?: return false
++        val size = u32(chunk, 4)
++        val first = offset + 8
++        if (first + size > end) return false
++        when (chunk.decodeToString(0, 4)) {
++            "fmt " -> {
++                if (size < 16) return false
++                val format = peek(first.toInt(), 16) ?: return false
++                stereoCarrier = u16(format, 0) == 1 && u16(format, 2) == 2 &&
++                    u16(format, 12) == 4 && u16(format, 14) == 16
++            }
++            "data" -> {
++                if (!stereoCarrier || size < 20) return false
++                val a = peek(first.toInt(), 10) ?: return false
++                if (!isCoreDts(a)) return false
++                val frameSize = DtsUtil.getDtsFrameSize(a)
++                if (frameSize !in 96..16384 || frameSize + 10L > size) return false
++                val b = peek(first.toInt() + frameSize, 10) ?: return false
++                if (!isCoreDts(b)) return false
++                val secondSize = DtsUtil.getDtsFrameSize(b)
++                return secondSize in 96..16384 && frameSize.toLong() + secondSize <= size
++            }
++        }
++        offset = first + size + (size and 1L)
++    }
++    return false
++}
++
++private val CoreDts = setOf(0x7FFE8001L, 0xFE7F0180L, 0x1FFFE800L, 0xFF1F00E8L)
++private fun isCoreDts(bytes: ByteArray): Boolean =
++    (0..3).fold(0L) { value, i -> value shl 8 or (bytes[i].toLong() and 255) } in CoreDts
++private fun u16(bytes: ByteArray, i: Int): Int =
++    (bytes[i].toInt() and 255) or ((bytes[i + 1].toInt() and 255) shl 8)
++private fun u32(bytes: ByteArray, i: Int): Long = u16(bytes, i).toLong() or (u16(bytes, i + 2).toLong() shl 16)
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoDtsWaveProbeTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoDtsWaveProbeTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoDtsWaveProbeTest.kt
+@@ -0,0 +1,40 @@
++package app.echo.android.playback
++
++import androidx.media3.common.util.UnstableApi
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++@UnstableApi
++class EchoDtsWaveProbeTest {
++    @Test fun probesDtsAfterOddSizedMetadataAndKeepsNormalPcm() {
++        // A 512-byte core frame: FSIZE stores length minus one.
++        val frame = ByteArray(512).apply {
++            byteArrayOf(0x7f, 0xfe.toByte(), 0x80.toByte(), 1, 0, 0, 0x1f, 0xf0.toByte()).copyInto(this)
++        }
++        val pcm = ByteArray(1024)
++        assertTrue(probe(wave(frame + frame)))
++        assertFalse(probe(wave(pcm)))
++        assertFalse(probe(wave(frame + ByteArray(512))))
++        assertFalse(probe(wave(frame + frame).copyOf(55)))
++        assertFalse(probe(wave(frame + frame, channels = 1)))
++    }
++
++    private fun probe(data: ByteArray): Boolean = waveContainsDts { offset, length ->
++        if (offset + length > data.size) null else data.copyOfRange(offset, offset + length)
++    }
++
++    private fun wave(data: ByteArray, channels: Int = 2): ByteArray {
++        val format = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
++            .putShort(1).putShort(channels.toShort()).putInt(44100).putInt(44100 * channels * 2)
++            .putShort((channels * 2).toShort()).putShort(16).array()
++        val chunks = "WAVE".toByteArray() + chunk("fmt ", format) + chunk("JUNK", byteArrayOf(7)) + chunk("data", data)
++        return chunk("RIFF", chunks)
++    }
++
++    private fun chunk(id: String, data: ByteArray): ByteArray =
++        ByteBuffer.allocate(8 + data.size + (data.size and 1)).order(ByteOrder.LITTLE_ENDIAN)
++            .put(id.toByteArray()).putInt(data.size).put(data).array()
++}

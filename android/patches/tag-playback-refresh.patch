@@ -1,0 +1,66 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackMetadataUpdates.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackMetadataUpdates.kt
+index fc7af25..c8c0523 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackMetadataUpdates.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackMetadataUpdates.kt
+@@ -1,8 +1,43 @@
+ package app.echo.android.playback
+ 
+ import android.net.Uri
++import android.os.Bundle
++import androidx.media3.common.MediaMetadata
+ import androidx.media3.common.Player
+ import androidx.media3.common.util.UnstableApi
++import app.echo.android.model.library.EchoTrack
++
++private const val LocalTagsUpdated = "app.echo.android.playback.LOCAL_TAGS_UPDATED"
++
++fun MediaMetadata.hasUpdatedLocalTags(): Boolean = extras?.getBoolean(LocalTagsUpdated) == true
++
++@UnstableApi
++internal fun updatePlayerTrackTags(player: Player, track: EchoTrack) {
++    for (index in 0 until player.mediaItemCount) {
++        val item = player.getMediaItemAt(index)
++        if (item.mediaId != track.id) continue
++        val previous = item.mediaMetadata
++        val extras = Bundle(previous.extras ?: Bundle.EMPTY).apply {
++            putBoolean(LocalTagsUpdated, true)
++            putInt(EchoPlaybackTrackNumberExtra, track.trackNumber ?: 0)
++            putInt(EchoPlaybackDiscNumberExtra, track.discNumber ?: 0)
++        }
++        val metadata = previous.buildUpon()
++            .setTitle(track.title)
++            .setArtist(track.artist)
++            .setAlbumTitle(track.album)
++            .setAlbumArtist(track.albumArtist)
++            .setTrackNumber(track.trackNumber)
++            .setDiscNumber(track.discNumber)
++            .setRecordingYear(track.year)
++            .setArtworkUri(track.artworkUri?.let(Uri::parse))
++            .setExtras(extras)
++            .build()
++            .withSystemMediaDescription()
++        // Keep the original URI, clipping and queue occurrence.
++        player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
++    }
++}
+ 
+ /** Metadata-only replacement preserves the source, clipping, queue identity and transport state. */
+ @UnstableApi
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+index 890dfc2..5650aa6 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -470,6 +470,13 @@ object EchoPlaybackProcessRuntime {
+         }
+     }
+ 
++    suspend fun updateTrackTags(track: app.echo.android.model.library.EchoTrack) {
++        withContext(Dispatchers.Main.immediate) {
++            val player = enginePolicy?.boundPlayer() ?: mediaController ?: return@withContext
++            updatePlayerTrackTags(player, track)
++        }
++    }
++
+     suspend fun reResolveBoundPlayerQueue() {
+         if (streamResolver == null) return
+         resolveMutex.withLock {

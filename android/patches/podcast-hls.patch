@@ -1,0 +1,84 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt b/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
+--- a/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
++++ b/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
+@@ -21,11 +21,12 @@
+     val description: String = "", val publishedMs: Long = 0, val durationMs: Long = 0,
+     val artworkUrl: String? = null, val website: String? = null, val sourceOrder: Int = 0,
+     val positionMs: Long = 0, val played: Boolean = false,
++    val audioMimeType: String? = null,
+ ) {
+     fun toTrack(feed: EchoPodcastFeed) = EchoTrack(
+         id = id, uri = audioUrl, title = title, artist = feed.author.ifBlank { feed.title },
+         album = feed.title, artworkUri = artworkUrl ?: feed.artworkUrl, durationMs = durationMs,
+-        source = LibrarySource("podcast"),
++        source = LibrarySource("podcast"), mimeType = audioMimeType,
+     )
+ }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/PodcastFeedParser.kt b/core/data/src/main/java/app/echo/android/data/PodcastFeedParser.kt
+--- a/core/data/src/main/java/app/echo/android/data/PodcastFeedParser.kt
++++ b/core/data/src/main/java/app/echo/android/data/PodcastFeedParser.kt
+@@ -73,8 +73,12 @@
+             if (localName == "enclosure" && parent == "item" && uri.isEmpty() && values["audio"] == null) {
+                 val type = attrs.getValue("type").orEmpty().substringBefore(';').trim().lowercase()
+                 val audio = resolve(attrs.getValue("url"), bases.last())
+-                if (audio != null && (type.startsWith("audio/") || type.isBlank() || type == "application/ogg")) {
++                val hls = type in setOf("application/x-mpegurl", "application/mpegurl", "application/vnd.apple.mpegurl",
++                    "audio/x-mpegurl", "audio/mpegurl", "audio/vnd.apple.mpegurl")
++                if (audio != null && (hls || type.startsWith("audio/") || type.isBlank() || type == "application/ogg")) {
+                     values["audio"] = audio
++                    if (hls) values["audioMime"] = "application/x-mpegURL"
++                    else if (type.isNotEmpty()) values["audioMime"] = type
+                 }
+             }
+             if (itunes && localName == "image" && parent in listOf("channel", "item")) {
+@@ -117,7 +121,8 @@
+             if (id in retained) return
+             val episode = EchoPodcastEpisode(id, feedId, plain(values["title"]), audio,
+                 description(values), date(values["pubDate"]), duration(values["duration"]),
+-                values["artwork"], values["link"]?.takeIf { it.isNotBlank() }, sourceOrder)
++                values["artwork"], values["link"]?.takeIf { it.isNotBlank() }, sourceOrder,
++                audioMimeType = values["audioMime"])
+             if (episodes.size == PodcastLimits.Episodes && newest.compare(episode, episodes.peek()) <= 0) return
+             if (episodes.size == PodcastLimits.Episodes) episodes.poll()?.id?.let(retained::remove)
+             episodes.add(episode); retained.add(id)
+diff --git a/core/data/src/main/java/app/echo/android/data/PodcastStore.kt b/core/data/src/main/java/app/echo/android/data/PodcastStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/PodcastStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/PodcastStore.kt
+@@ -121,10 +121,11 @@
+     private fun encode(episode: EchoPodcastEpisode) = JSONObject().put("id", episode.id).put("feed", episode.feedId)
+         .put("title", episode.title).put("audio", episode.audioUrl).put("description", episode.description)
+         .put("published", episode.publishedMs).put("duration", episode.durationMs).put("artwork", episode.artworkUrl)
+-        .put("website", episode.website).put("order", episode.sourceOrder).toString()
++        .put("website", episode.website).put("order", episode.sourceOrder).put("audioMime", episode.audioMimeType).toString()
+     private fun readEpisode(value: String) = JSONObject(value).let {
+         EchoPodcastEpisode(it.getString("id"), it.getString("feed"), it.getString("title"), it.getString("audio"),
+-            it.optString("description"), it.optLong("published"), it.optLong("duration"), it.optional("artwork"), it.optional("website"), it.optInt("order"))
++            it.optString("description"), it.optLong("published"), it.optLong("duration"), it.optional("artwork"), it.optional("website"),
++            it.optInt("order"), audioMimeType = it.optional("audioMime"))
+     }
+     private fun JSONObject.optional(key: String): String? = if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+ }
+diff --git a/core/data/src/test/java/app/echo/android/data/PodcastFeedParserTest.kt b/core/data/src/test/java/app/echo/android/data/PodcastFeedParserTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/PodcastFeedParserTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/PodcastFeedParserTest.kt
+@@ -14,6 +14,19 @@
+     private val url = "https://podcast.example/feed.xml"
+     private fun rss(items: String, extra: String = "") = """<rss version="2.0" xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:c="http://purl.org/rss/1.0/modules/content/"><channel><title>Show</title>$extra$items</channel></rss>"""
+     private fun parse(xml: String) = PodcastFeedParser.parse(xml.toByteArray(), url)
++
++    @org.junit.Test
++    fun keepsTheHlsMimeForAnExtensionlessEnclosure() {
++        val episode = parse("""
++            <rss><channel><title>Show</title>
++              <item><title>Live</title>
++                <enclosure url="https://example.test/stream" type="application/vnd.apple.mpegurl"/>
++              </item>
++            </channel></rss>
++        """.trimIndent()).episodes.single()
++        assertEquals("https://example.test/stream", episode.audioUrl)
++        assertEquals("application/x-mpegURL", episode.audioMimeType)
++    }
+ 
+     @Test fun namespacesRelativeBasesAndFirstAudioEnclosure() {
+         val result = parse(rss("""<item xml:base="episodes/"><title>Episode</title><guid>raw id</guid><enclosure url="video.mp4" type="video/mp4"/><enclosure xml:base="../audio/" url="one.mp3" type="audio/mpeg"/><enclosure url="two.mp3" type="audio/mpeg"/><i:duration>1:02:03</i:duration><c:encoded><![CDATA[<b>A story</b>]]></c:encoded></item>""",

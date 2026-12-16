@@ -1,0 +1,908 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryScanFormatFilter.kt b/core/data/src/main/java/app/echo/android/data/LibraryScanFormatFilter.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanFormatFilter.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanFormatFilter.kt
+@@ -8,7 +8,10 @@
+     if (alreadyImported || allowedExtensions.isEmpty()) return true
+     val extension = fileName.orEmpty().substringAfterLast('.', missingDelimiterValue = "")
+     val family = scanFormatFamily(extension)
+-    return family.isNotEmpty() && allowedExtensions.any { scanFormatFamily(it) == family }
++    return family.isNotEmpty() && allowedExtensions.any {
++        val allowed = scanFormatFamily(it)
++        allowed == family || (allowed == "wav" && family in LargeWaveExtensions)
++    }
+ }
+ 
+ internal fun LibraryScanOptions.blocksFileFormat(fileName: String?): Boolean =
+@@ -23,3 +26,5 @@
+     "ec3" -> "eac3"
+     else -> lower
+ }
++
++private val LargeWaveExtensions = setOf("rf64", "bw64")
+diff --git a/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt b/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt
+@@ -2,8 +2,8 @@
+ 
+ /** User-selected import rules, shared by the scan UI and local data layer. */
+ data class LibraryScanOptions(
+-    val minDurationMs: Long = 30_000L,
+-    val minSizeBytes: Long = 100L * 1024L,
++    val minDurationMs: Long = 0L,
++    val minSizeBytes: Long = 0L,
+     val excludeNonMusicFolders: Boolean = true,
+     val excludeHiddenFolders: Boolean = true,
+     /** Storage-relative directory paths; includes descendants. Next complete scan removes matching library tracks. */
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+@@ -1496,6 +1496,16 @@
+         context.echoSettings.edit { it[Keys.LibraryScanOptions] = encodeLibraryScanOptions(options) }
+     }
+ 
++    suspend fun migrateLibraryScanDuration(minDurationMs: Long) {
++        context.echoSettings.edit { preferences ->
++            if (preferences[Keys.LibraryScanOptions] == null) {
++                preferences[Keys.LibraryScanOptions] = encodeLibraryScanOptions(
++                    LibraryScanOptions(minDurationMs = minDurationMs),
++                )
++            }
++        }
++    }
++
+     suspend fun setWatchedFolderRescanEnabled(enabled: Boolean) {
+         context.echoSettings.edit { it[Keys.WatchedFolderRescanEnabled] = enabled }
+     }
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt b/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
+@@ -4,6 +4,7 @@
+ import android.net.Uri
+ import app.echo.android.model.library.CueSheet
+ import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.library.CueSheetTrack
+ import java.io.IOException
+ import kotlinx.coroutines.CancellationException
+ 
+@@ -19,18 +20,34 @@
+     externalReadFailed: Boolean = false,
+     readEmbedded: () -> CueSheet?,
+ ): CueExpansion {
++    fun wholeFile() = CueExpansion.Success(listOf(copy(fingerprint = CueScanState.clearWholeFile(fingerprint))))
++
+     fun expand(sheet: CueSheet, name: String?): CueExpansion {
+         val movements = if (name == null) sheet.tracks else CueSheetPolicy.tracksForAudio(sheet, name)
+-        // Invalid timing is a read/validation failure, never proof that old movements disappeared.
+-        if (movements.isEmpty() || CueSheetPolicy.withEndTimes(movements, durationMs).isEmpty()) return CueExpansion.ReadFailed
+-        return CueExpansion.Success(splitByCue(sheet, name))
++        val windows = CueSheetPolicy.withEndTimes(movements, 0L)
++        if (windows.isEmpty()) return CueExpansion.ReadFailed
++        if (!LibraryScanPolicy.isLocalLibrarySource(source)) {
++            if (CueSheetPolicy.withEndTimes(windows, durationMs).isEmpty()) return CueExpansion.ReadFailed
++            return CueExpansion.Success(splitByCue(sheet, name))
++        }
++
++        val valid = windows.filter { it.fitsSource(durationMs) }.map { movement ->
++            if (durationMs > 0L && movement.endUs?.let { it / 1000L >= durationMs } == true) {
++                movement.copy(endMs = minOf(movement.endMs, durationMs), endUs = null)
++            } else movement
++        }
++        if (valid.isEmpty()) {
++            // Raw CD images need a valid CUE to supply their byte order and playable range.
++            return if (windows.any { it.cdImagePcm != null }) CueExpansion.ReadFailed else wholeFile()
++        }
++        return CueExpansion.Success(splitByCue(sheet.copy(tracks = valid)))
+     }
+     if (external != null) return expand(external, audioName)
+     if (externalReadFailed) return CueExpansion.ReadFailed
+     return try {
+         val embedded = readEmbedded()
+         if (embedded != null) expand(embedded, null)
+-        else CueExpansion.Success(listOf(copy(fingerprint = CueScanState.clearWholeFile(fingerprint))))
++        else wholeFile()
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (_: Exception) {
+@@ -57,3 +74,13 @@
+         input.use { if (isFlac) FlacEmbeddedCueReader.readChecked(it) else ApeTagReader.readCueChecked(it) }
+     }
+ }
++
++/** Use the declared boundary before filtering, so a rejected movement cannot extend its predecessor. */
++private fun CueSheetTrack.fitsSource(durationMs: Long): Boolean {
++    if (durationMs <= 0L) return true
++    val durationUs = durationMs.coerceAtMost(Long.MAX_VALUE / 1000L - 14L) * 1000L
++    val start = startUs ?: startMs.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L
++    val end = endUs ?: endMs.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L
++    val oneFrameUs = 1_000_000L / 75L
++    return start < durationUs && (end == 0L || end <= durationUs + oneFrameUs)
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt b/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
+@@ -36,18 +36,28 @@
+     return CueSheetPolicy.LosslessReplacementExtensions.map { "$stem.$it" }.filter(exists).singleOrNull() ?: normalized
+ }
+ 
+-/** Keeps the provider's actual spelling so aliases share a timeline without folding distinct files. */
+-internal class CueSourceLookup(private val exact: (String) -> String?) : (String) -> Boolean {
+-    override fun invoke(reference: String): Boolean = exact(reference) != null
++/** Keeps the provider's actual spelling so aliases share one physical timeline. */
++internal class CueSourceLookup(
++    private val normalize: (String) -> String?,
++    private val exact: (String) -> String?,
++) : (String) -> Boolean {
++    constructor(exact: (String) -> String?) : this(
++        { cueReference(it)?.let { (folder, name) -> cuePath(folder, name) } }, exact,
++    )
+ 
+-    fun resolve(reference: String): String {
+-        val (folder, name) = cueReference(reference) ?: return reference
+-        val normalized = listOf(folder, name).filter(String::isNotEmpty).joinToString("/")
++    override fun invoke(reference: String): Boolean = normalize(reference)?.let(exact) != null
++
++    fun sourceExists(reference: String): Boolean = find(reference) != null
++
++    fun resolve(reference: String): String = find(reference) ?: normalize(reference) ?: reference
++
++    private fun find(reference: String): String? {
++        val normalized = normalize(reference) ?: return null
+         exact(normalized)?.let { return it }
+-        if (!CueSheetPolicy.allowsLosslessReplacement(name)) return normalized
++        if (!CueSheetPolicy.allowsLosslessReplacement(normalized)) return null
+         val stem = normalized.substringBeforeLast('.')
+         return CueSheetPolicy.LosslessReplacementExtensions.mapNotNull { exact("$stem.$it") }
+-            .distinct().singleOrNull() ?: normalized
++            .distinct().singleOrNull()
+     }
+ }
+ 
+@@ -61,16 +71,12 @@
+     }.toMap()
+ }
+ 
+-/** Resolve portable descendant paths without ever escaping the selected directory/tree. */
+-internal fun CueSheet.forLocalDirectories(): Map<String, CueSheet> {
++/** References resolved by a scoped lookup are already relative to the scan root. */
++internal fun CueSheet.forLocalDirectories(noFileFolder: String = ""): Map<String, CueSheet> {
+     val groups = tracks.mapNotNull { track ->
+-        val reference = track.fileName ?: fileName
+-        if (reference == null) return@mapNotNull "" to track
+-        val path = reference.trim().replace('\\', '/')
+-        if (path.startsWith('/') || ':' in path || '\u0000' in path) return@mapNotNull null
+-        val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
+-        if (parts.isEmpty() || ".." in parts) return@mapNotNull null
+-        parts.dropLast(1).joinToString("/") to track.copy(fileName = parts.last())
++        val reference = track.fileName ?: fileName ?: return@mapNotNull noFileFolder to track
++        val (folder, name) = cueReference(reference) ?: return@mapNotNull null
++        folder to track.copy(fileName = name)
+     }.groupBy({ it.first }, { it.second })
+     return groups.mapValues { (_, tracks) -> copy(fileName = null, tracks = tracks) }
+ }
+@@ -88,11 +94,40 @@
+     return CueSheetParser.parse(output.toByteArray(), referenceExists)
+ }
+ 
+-/** Portable path relative to the sidecar folder; never relocate an absolute or parent reference. */
+-internal fun cueReference(reference: String): Pair<String, String>? {
++internal fun cuePath(folder: String, name: String): String =
++    if (folder.isEmpty()) name else "$folder/$name"
++
++/** Resolve a portable CUE reference without traversing above the authorized root. */
++internal fun cueReference(
++    reference: String,
++    baseFolder: String = "",
++    rootFolder: String = "",
++): Pair<String, String>? {
+     val path = reference.trim().replace('\\', '/')
+     if (path.startsWith('/') || ':' in path || '\u0000' in path) return null
+-    val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
+-    if (parts.isEmpty() || ".." in parts) return null
+-    return parts.dropLast(1).joinToString("/") to parts.last()
++    val name = path.substringAfterLast('/')
++    if (name.isEmpty() || name == "." || name == "..") return null
++    if (rootFolder.isNotEmpty() && baseFolder != rootFolder && !baseFolder.startsWith("$rootFolder/")) return null
++    val folders = baseFolder.split('/').filter(String::isNotEmpty).toMutableList()
++    val rootDepth = if (rootFolder.isEmpty()) 0 else rootFolder.count { it == '/' } + 1
++    for (part in path.substringBeforeLast('/', "").split('/')) {
++        when (part) {
++            "", "." -> Unit
++            ".." -> if (folders.size > rootDepth) folders.removeAt(folders.lastIndex) else return null
++            else -> folders.add(part)
++        }
++    }
++    return folders.joinToString("/") to name
+ }
++
++internal fun scopedCueLookup(
++    baseFolder: String,
++    rootFolder: String = "",
++    exact: (folder: String, name: String) -> String?,
++): CueSourceLookup = CueSourceLookup(
++    normalize = { reference -> cueReference(reference, baseFolder, rootFolder)?.let { (folder, name) -> cuePath(folder, name) } },
++    exact = { path ->
++        val folder = path.substringBeforeLast('/', "")
++        exact(folder, path.substringAfterLast('/'))?.let { cuePath(folder, it) }
++    },
++)
+diff --git a/core/data/src/main/java/app/echo/android/data/CueTextDecoder.kt b/core/data/src/main/java/app/echo/android/data/CueTextDecoder.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueTextDecoder.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueTextDecoder.kt
+@@ -55,7 +55,11 @@
+             val sheet = text?.let(CueSheetParser::parseText) ?: return -1 to 0
+             val references = (listOfNotNull(sheet.fileName) + sheet.tracks.mapNotNull { it.fileName })
+                 .distinct().filter { name -> name.any { it.code > 127 } }.take(32)
+-            return references.count { referenceExists(resolveCueSource(it, referenceExists)) } to references.size
++            val matches = references.count { reference ->
++                if (referenceExists is CueSourceLookup) referenceExists.sourceExists(reference)
++                else referenceExists(resolveCueSource(reference, referenceExists))
++            }
++            return matches to references.size
+         }
+         var best = primary
+         val (initial, count) = score(primary)
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -50,90 +50,145 @@
+         val metadataReads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(volume))
+         val safeBatchSize = batchSize.coerceAtLeast(1)
+         val batch = ArrayList<LibraryTrackEntity>(safeBatchSize)
+-        val pendingDirectories = ArrayDeque<DocumentTreeDirectory>()
+         var scannedCount = 0
+         var unmatchedCueCount = 0
+         val uncertainCueDirectories = ScanDirectoryIndex(ignoreCase = true)
+-        val descendantCues = HashMap<String, MutableList<Pair<CueSheet, String>>>()
+-        var descendantTrackCount = 0
++        val crossDirectoryCues = HashMap<String, MutableList<LocatedCue>>()
++        val localCueCache = HashMap<String, List<LocatedCue>>()
++        var crossDirectoryTrackCount = 0
++        var localTrackCount = 0
++        var incompleteCueDiscovery = false
+         var querySucceeded = true
+         var failedReads = 0
+         var excludedDirectories = 0
+ 
+-        pendingDirectories.add(DocumentTreeDirectory(rootDocumentId, relativePath = "", lastModifiedMs = 0L))
+         val treeKey = treeUri.toString()
+         val cueChildrenByBase = LibraryScanPolicy.cueChildrenByBase(existingTracks.keys)
+-        while (!pendingDirectories.isEmpty()) {
+-            coroutineContext.ensureActive()
+-            val directory = pendingDirectories.removeFirst()
+-            if (!options.includesDirectory(combineRelativePath(relativePathPrefix, directory.relativePath))) {
++        // Both passes normally share the listing, including providers without directory timestamps.
++        val scanListings = DocumentTreeListingCache()
++        suspend fun childrenFor(directory: DocumentTreeDirectory): List<DocumentTreeCachedChild>? {
++            val scanStamp = directory.lastModifiedMs.coerceAtLeast(1L)
++            scanListings.listing(treeKey, directory.documentId, scanStamp, false)?.let { return it }
++            val isTreeRoot = directory.relativePath.isEmpty()
++            val children = listings?.takeIf { reuseDirectoryListings }
++                ?.listing(treeKey, directory.documentId, directory.lastModifiedMs, isTreeRoot)
++                ?: queryDirectoryChildren(treeUri, directory.documentId)?.also {
++                    listings?.remember(treeKey, directory.documentId, directory.lastModifiedMs, isTreeRoot, it)
++                }
++            if (children != null) scanListings.remember(treeKey, directory.documentId, scanStamp, false, children)
++            return children
++        }
++
++        suspend fun walk(
++            onExcluded: suspend (String) -> Unit = {},
++            onUnavailable: (String) -> Unit,
++            visit: suspend (DocumentTreeDirectory, List<DocumentTreeCachedChild>) -> Unit,
++        ) {
++            val pending = ArrayDeque<DocumentTreeDirectory>()
++            pending.add(DocumentTreeDirectory(rootDocumentId, relativePath = "", lastModifiedMs = 0L))
++            while (pending.isNotEmpty()) {
++                coroutineContext.ensureActive()
++                val directory = pending.removeFirst()
++                val path = combineRelativePath(relativePathPrefix, directory.relativePath)
++                if (!options.includesDirectory(path)) {
++                    onExcluded(directory.relativePath)
++                    continue
++                }
++                val children = childrenFor(directory)
++                if (children == null) {
++                    onUnavailable(directory.relativePath)
++                    continue
++                }
++                for (child in children) {
++                    if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
++                        pending.add(DocumentTreeDirectory(
++                            child.documentId, appendRelativePath(directory.relativePath, child.name), child.lastModifiedMs,
++                        ))
++                    }
++                }
++                visit(directory, children)
++            }
++        }
++
++        suspend fun directoryCues(
++            directory: DocumentTreeDirectory,
++            children: List<DocumentTreeCachedChild>,
++            onReadFailure: () -> Unit,
++        ): List<LocatedCue> {
++            val relative = combineRelativePath(relativePathPrefix, directory.relativePath)
++            val cueFiles = children.filter {
++                LocalAudioFileTypes.isCueSheet(it.name, it.mimeType) && options.explicitRejection(relative, it.name) == null
++            }
++            if (cueFiles.isEmpty()) return emptyList()
++            val names = CueAudioNameIndex(children.filter {
++                isSupportedAudio(it.name, it.mimeType) || CueSheetPolicy.isCdImageName(it.name)
++            }.map { it.name })
++            val found = ArrayList<LocatedCue>()
++            for (cue in cueFiles) {
++                coroutineContext.ensureActive()
++                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cue.documentId)
++                val lookup = scopedCueLookup(directory.relativePath) { folder, name ->
++                    if (folder == directory.relativePath) names.exactMatch(name) else null
++                }
++                val sheet = if (cue.sizeBytes > CueSheetPolicy.MaxCueBytes) null else readCueSheet(uri, lookup)
++                val localized = sheet?.forLocalDirectories(directory.relativePath).orEmpty()
++                if (localized.isEmpty() || localized.values.sumOf { it.tracks.size } != sheet?.tracks?.size) onReadFailure()
++                localized.forEach { (folder, value) -> found.add(LocatedCue(folder, value, cue.name)) }
++            }
++            return found
++        }
++
++        fun cueReadFailure(folder: String) {
++            failedReads++
++            uncertainCueDirectories.add(folder)
++        }
++
++        // Discover all sidecars before writing tracks. A sidecar can refer to a sibling
++        // visited earlier, and processing that audio first would create a spurious whole-file row.
++        walk(onUnavailable = { incompleteCueDiscovery = true }) { directory, children ->
++            val folder = directory.relativePath
++            val sheets = directoryCues(directory, children) {
++                unmatchedCueCount++
++                cueReadFailure(folder)
++            }
++            val local = sheets.filter { it.folder == folder }
++            val localCount = local.sumOf { it.sheet.tracks.size }
++            if ((localCount > 0 || sheets.isNotEmpty()) && localTrackCount + localCount <= MAX_INDEXED_CUE_TRACKS) {
++                localCueCache[folder] = local
++                localTrackCount += localCount
++            }
++            for (cue in sheets) {
++                if (cue.folder == folder) continue
++                if (crossDirectoryTrackCount + cue.sheet.tracks.size > MAX_INDEXED_CUE_TRACKS) {
++                    unmatchedCueCount++
++                    cueReadFailure(cue.folder)
++                    continue
++                }
++                crossDirectoryCues.getOrPut(cue.folder) { ArrayList() }.add(cue)
++                crossDirectoryTrackCount += cue.sheet.tracks.size
++            }
++        }
++
++        walk(
++            onExcluded = { path ->
+                 excludedDirectories++
+                 onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.Directory,
+-                    directory.relativePath.substringAfterLast('/') + "/", combineRelativePath(relativePathPrefix, directory.relativePath)))
+-                continue
+-            }
+-            val isTreeRoot = directory.relativePath.isEmpty()
+-            val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
+-            val children = listings
+-                ?.takeIf { reuseDirectoryListings }
+-                ?.listing(
+-                    treeUri = treeKey,
+-                    documentId = directory.documentId,
+-                    lastModifiedMs = directory.lastModifiedMs,
+-                    isTreeRoot = isTreeRoot,
+-                )
+-                ?: queryDirectoryChildren(treeUri, directory.documentId)?.also { rows ->
+-                listings?.remember(
+-                    treeUri = treeKey,
+-                    documentId = directory.documentId,
+-                    lastModifiedMs = directory.lastModifiedMs,
+-                    isTreeRoot = isTreeRoot,
+-                    children = rows,
+-                )
+-            }
+-            if (children == null) {
++                    path.substringAfterLast('/') + "/", combineRelativePath(relativePathPrefix, path)))
++            },
++            onUnavailable = {
+                 querySucceeded = false
+                 failedReads++
+-                continue
+-            }
++            },
++        ) { directory, children ->
+             val audioRows = ArrayList<DocumentAudioRow>()
+-            val cueRows = ArrayList<DocumentAudioRow>()
+             for (child in children) {
+                 coroutineContext.ensureActive()
+-                if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+-                    val childRelativePath = appendRelativePath(directory.relativePath, child.name)
+-                    if (!options.includesDirectory(combineRelativePath(relativePathPrefix, childRelativePath))) {
+-                        excludedDirectories++
+-                        onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.Directory,
+-                            child.name + "/", combineRelativePath(relativePathPrefix, childRelativePath)))
+-                        continue
+-                    }
+-                    pendingDirectories.add(
+-                        DocumentTreeDirectory(
+-                            documentId = child.documentId,
+-                            relativePath = childRelativePath,
+-                            lastModifiedMs = child.lastModifiedMs,
+-                        ),
+-                    )
+-                    continue
+-                }
+-                val isCue = LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)
++                if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
++                if (LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)) continue
+                 val isCdImage = CueSheetPolicy.isCdImageName(child.name)
+-                if (!isCue && !isCdImage && !isSupportedAudio(child.name, child.mimeType)) continue
++                if (!isCdImage && !isSupportedAudio(child.name, child.mimeType)) continue
+                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
+-                if (isCue) {
+-                    if (options.explicitRejection(childRelative, child.name) != null) continue
+-                    cueRows += DocumentAudioRow(
+-                        documentId = child.documentId,
+-                        documentUri = childUri,
+-                        displayName = child.name,
+-                        mimeType = child.mimeType,
+-                        sizeBytes = child.sizeBytes,
+-                        lastModifiedMs = child.lastModifiedMs,
+-                        relativePath = childRelative,
+-                    )
+-                    continue
+-                }
++                val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
+                 audioRows += DocumentAudioRow(
+                     documentId = child.documentId,
+                     documentUri = childUri,
+@@ -147,28 +202,18 @@
+             val directoryCover = if (audioRows.isNotEmpty()) folderArtwork.documents(treeUri, directory.documentId, children) else null
+             val audioNames = audioRows.map { it.displayName }
+             val songCovers = folderArtwork.documentSidecars(treeUri, children, audioNames)
+-            val inherited = descendantCues.remove(directory.relativePath).orEmpty()
+-            descendantTrackCount -= inherited.sumOf { it.first.tracks.size }
+-            val (cueByAudioName, unmatchedInDirectory) = cueSheetsByAudioName(
+-                cueRows, audioNames, inherited,
+-                onReadFailure = {
+-                    failedReads++
+-                    uncertainCueDirectories.add(directory.relativePath)
+-                },
+-            ) { folder, sheet, cueName ->
+-                val target = appendRelativePath(directory.relativePath, folder)
+-                if (descendantTrackCount + sheet.tracks.size <= 32768) {
+-                    descendantCues.getOrPut(target) { ArrayList() }.add(sheet to cueName)
+-                    descendantTrackCount += sheet.tracks.size
+-                } else {
+-                    unmatchedCueCount++
+-                    failedReads++
+-                    uncertainCueDirectories.add(target)
+-                }
+-            }
+-            unmatchedCueCount += unmatchedInDirectory
++            val folder = directory.relativePath
++            val local = localCueCache.remove(folder) ?: directoryCues(directory, children) { }
++                .filter { it.folder == folder }
++            val inherited = crossDirectoryCues.remove(folder).orEmpty()
++            val catalog = CueDirectoryCatalog(audioRows.map { it.displayName })
++            for (cue in local + inherited) {
++                if (!catalog.add(cue.sheet, cue.name)) unmatchedCueCount++
++            }
++            if (catalog.uncertain) cueReadFailure(folder)
++            val cueByAudioName = catalog.sheets()
+             val unchangedIds = ArrayList<String>()
+-            val externalReadFailed = uncertainCueDirectories.contains(directory.relativePath)
++            val externalReadFailed = incompleteCueDiscovery || uncertainCueDirectories.contains(folder)
+             suspend fun preserveFailedCue(baseId: String) {
+                 failedReads++
+                 val ids = CueScanState.preservedIds(baseId, baseId in existingTracks, cueChildrenByBase[baseId].orEmpty())
+@@ -417,40 +462,11 @@
+             querySucceeded = querySucceeded,
+             failedReadCount = failedReads,
+             excludedDirectoryCount = excludedDirectories,
+-            unmatchedCueCount = unmatchedCueCount + descendantCues.values.sumOf { it.size },
++            unmatchedCueCount = unmatchedCueCount + crossDirectoryCues.values.sumOf { it.size },
+         )
+     }
+ 
+-    private fun cueSheetsByAudioName(
+-        cueRows: List<DocumentAudioRow>,
+-        audioNames: List<String>,
+-        inherited: List<Pair<CueSheet, String>>,
+-        onReadFailure: () -> Unit,
+-        onDescendant: (String, CueSheet, String) -> Unit,
+-    ): Pair<Map<String, CueSheet>, Int> {
+-        val catalog = CueDirectoryCatalog(audioNames)
+-        val index = CueAudioNameIndex(audioNames)
+-        var unmatched = 0
+-        val local = ArrayList<Pair<CueSheet, String>>(inherited)
+-        for (row in cueRows) {
+-            val sheet = if (row.sizeBytes > CueSheetPolicy.MaxCueBytes) null else readCueSheet(row.documentUri, CueSourceLookup { reference ->
+-                val (folder, name) = cueReference(reference) ?: return@CueSourceLookup null
+-                if (folder.isEmpty()) index.exactMatch(name) else null
+-            })
+-            val directories = sheet?.forLocalDirectories().orEmpty()
+-            if (directories.isEmpty()) { unmatched++; onReadFailure(); continue }
+-            if (directories.values.sumOf { it.tracks.size } != sheet?.tracks?.size) onReadFailure()
+-            directories.forEach { (folder, localized) ->
+-                if (folder.isEmpty()) local += localized to row.displayName
+-                else onDescendant(folder, localized, row.displayName)
+-            }
+-        }
+-        for ((sheet, cueName) in local) {
+-            if (!catalog.add(sheet, cueName)) unmatched++
+-        }
+-        if (catalog.uncertain) onReadFailure()
+-        return catalog.sheets() to unmatched
+-    }
++    private data class LocatedCue(val folder: String, val sheet: CueSheet, val name: String)
+ 
+     private fun readCueSheet(uri: Uri, referenceExists: (String) -> Boolean): CueSheet? {
+         return try {
+@@ -808,6 +824,8 @@
+         else -> this
+     }
+ 
++private const val MAX_INDEXED_CUE_TRACKS = 32_768
++
+ private fun appendRelativePath(parent: String, child: String): String =
+     listOf(parent.trim('/'), child.trim('/'))
+         .filter { it.isNotBlank() }
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt
+@@ -119,75 +119,85 @@
+         if (pending.isEmpty()) return CueSheetCatalog(emptyMap(), emptyList(), uncertainFolders)
+         // Read names before decoding: exact non-ASCII FILE references disambiguate legacy charsets.
+         val wantedFolders = pending.mapTo(HashSet()) { it.folder }
+-        fun wanted(folder: String): Boolean {
+-            var current = folder
+-            while (true) {
+-                if (current in wantedFolders) return true
+-                if (current.isEmpty()) return false
+-                current = current.substringBeforeLast('/', "")
+-            }
+-        }
+         val audioNames = HashMap<String, MutableList<String>>()
+         var nameCount = 0
+         val (fallbackClause, fallbackArgs) = LocalAudioFileTypes.mediaStoreFallbackNameClause(MediaStore.Files.FileColumns.DISPLAY_NAME)
+-        for (nameScope in scope.audioSelections(wantedFolders, pending.mapNotNull { it.legacyFolder })) {
+-        val audioCursor = try { contentResolver.query(
+-            uri, projection,
+-            "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO} OR $fallbackClause)" +
+-                (nameScope?.let { " AND ${it.sql}" } ?: ""),
+-            fallbackArgs + (nameScope?.args ?: emptyArray()), null,
+-        ) } catch (cancelled: CancellationException) {
+-            throw cancelled
+-        } catch (_: Exception) { null }
+-        if (audioCursor == null) return CueSheetCatalog(emptyMap(), files, uncertainFolders, discoveryFailed = true)
+-        audioCursor.use { listing ->
+-            val nameIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+-            val pathIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+-            val volumeIndex = listing.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+-            @Suppress("DEPRECATION")
+-            val dataIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+-            while (listing.moveToNext()) {
+-                coroutineContext.ensureActive()
+-                val name = listing.getStringOrNull(nameIndex) ?: continue
+-                val folder = LibraryScanPolicy.cueSheetFolder(
+-                    volumeName = if (volumeIndex >= 0) listing.getStringOrNull(volumeIndex) else null,
+-                    mediaStoreRelativePath = if (pathIndex >= 0) listing.getStringOrNull(pathIndex) else null,
+-                    legacyDataPath = if (dataIndex >= 0) listing.getStringOrNull(dataIndex) else null,
+-                    primaryStorageRoot = storageRoot,
+-                )
+-                if (wanted(folder)) {
+-                    if (++nameCount > 65536) return CueSheetCatalog(emptyMap(), emptyList(), discoveryFailed = true)
+-                    audioNames.getOrPut(folder) { ArrayList() }.add(name)
++        suspend fun collectAudioNames(folders: Set<String>, recursive: Boolean): Boolean {
++            if (folders.isEmpty()) return true
++            val queries = if (recursive) scope.audioSelections(folders, pending.mapNotNull { it.legacyFolder })
++                else scope.audioDirectorySelections(folders)
++            fun wanted(folder: String): Boolean {
++                if (folder in folders) return true
++                if (!recursive) return false
++                var current = folder
++                while (current.isNotEmpty()) {
++                    current = current.substringBeforeLast('/', "")
++                    if (current in folders) return true
+                 }
+-            }
+-        }
++                return false
++            }
++            for (nameScope in queries) {
++                val audioCursor = try { contentResolver.query(
++                    uri, projection,
++                    "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO} OR $fallbackClause)" +
++                        (nameScope?.let { " AND ${it.sql}" } ?: ""),
++                    fallbackArgs + (nameScope?.args ?: emptyArray()), null,
++                ) } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (_: Exception) { null }
++                if (audioCursor == null) return false
++                audioCursor.use { listing ->
++                    val nameIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
++                    val pathIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
++                    val volumeIndex = listing.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
++                    @Suppress("DEPRECATION")
++                    val dataIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.DATA)
++                    while (listing.moveToNext()) {
++                        coroutineContext.ensureActive()
++                        val name = listing.getStringOrNull(nameIndex) ?: continue
++                        val folder = LibraryScanPolicy.cueSheetFolder(
++                            volumeName = if (volumeIndex >= 0) listing.getStringOrNull(volumeIndex) else null,
++                            mediaStoreRelativePath = if (pathIndex >= 0) listing.getStringOrNull(pathIndex) else null,
++                            legacyDataPath = if (dataIndex >= 0) listing.getStringOrNull(dataIndex) else null,
++                            primaryStorageRoot = storageRoot,
++                        )
++                        if (wanted(folder)) {
++                            if (++nameCount > 65536) return false
++                            audioNames.getOrPut(folder) { ArrayList() }.add(name)
++                        }
++                    }
++                }
++            }
++            return true
++        }
++        if (!collectAudioNames(wantedFolders, recursive = true)) {
++            return CueSheetCatalog(emptyMap(), files, uncertainFolders, discoveryFailed = true)
+         }
+         val indices = audioNames.mapValues { CueAudioNameIndex(it.value) }
+         for (cue in pending) {
+             coroutineContext.ensureActive()
+             val sheet = try {
+                 contentResolver.openInputStream(cue.uri)?.use { input ->
+-                    readCueSheet(input, CueSourceLookup { reference ->
+-                        val (descendant, name) = cueReference(reference) ?: return@CueSourceLookup null
+-                        val folder = listOf(cue.folder, descendant)
+-                            .filter(String::isNotEmpty).joinToString("/")
+-                        indices[folder]?.exactMatch(name)?.let { actual ->
+-                            listOf(descendant, actual).filter(String::isNotEmpty).joinToString("/")
+-                        }
++                    val volumeRoot = if (cue.folder.startsWith("Removable/")) {
++                        "Removable/" + cue.folder.removePrefix("Removable/").substringBefore('/')
++                    } else ""
++                    readCueSheet(input, scopedCueLookup(cue.folder, volumeRoot) { folder, name ->
++                        indices[folder]?.exactMatch(name)
+                     })
+                 }
+             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+             if (sheet == null) { uncertainFolders += cue.folder; continue }
+-            val directories = sheet.forLocalDirectories()
+-            trackCount += directories.filterKeys { descendant ->
+-                scope.includes(listOf(cue.folder, descendant).filter(String::isNotEmpty).joinToString("/"))
+-            }.values.sumOf { it.tracks.size }
++            val directories = sheet.forLocalDirectories(cue.folder)
++            trackCount += directories.filterKeys(scope::includes).values.sumOf { it.tracks.size }
+             if (trackCount > 32768) return CueSheetCatalog(emptyMap(), files, discoveryFailed = true)
+             if (directories.values.sumOf { it.tracks.size } != sheet.tracks.size) uncertainFolders += cue.folder
+-            directories.forEach { (descendant, localized) ->
+-                val target = listOf(cue.folder, descendant).filter(String::isNotEmpty).joinToString("/")
+-                if (scope.includes(target)) files += IndexedCueFile(target, cue.name, localized)
+-            }
++            directories.forEach { (folder, localized) ->
++                if (scope.includes(folder)) files += IndexedCueFile(folder, cue.name, localized)
++            }
++        }
++        val otherFolders = files.mapTo(HashSet()) { it.folder }.apply { removeAll(audioNames.keys) }
++        if (!collectAudioNames(otherFolders, recursive = false)) {
++            return CueSheetCatalog(emptyMap(), files, uncertainFolders, discoveryFailed = true)
+         }
+         val catalogs = HashMap<String, CueDirectoryCatalog>()
+         files.forEach { cue ->
+diff --git a/core/data/src/main/java/app/echo/android/data/CueCatalogScope.kt b/core/data/src/main/java/app/echo/android/data/CueCatalogScope.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueCatalogScope.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueCatalogScope.kt
+@@ -35,6 +35,11 @@
+         val all = folders.mapTo(HashSet()) { it.trim('/') }
+         return minimalRoots(all).chunked(64).map { combine(it.map(::subtree)) }
+     }
++
++    fun audioDirectorySelections(folders: Set<String>): List<CueCatalogSelection> =
++        folders.filter(::includes).chunked(64).map { chunk ->
++            checkNotNull(combine(chunk.map(::directory)))
++        }
+ 
+     private fun minimalRoots(all: Set<String>): List<String> = all.filter { folder ->
+             var parent = folder
+diff --git a/core/data/src/test/java/app/echo/android/data/CueScanRecoveryTest.kt b/core/data/src/test/java/app/echo/android/data/CueScanRecoveryTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/CueScanRecoveryTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/CueScanRecoveryTest.kt
+@@ -69,11 +69,28 @@
+     }
+ 
+     @Test
+-    fun outOfRangeSidecarCannotReplaceExistingMovementsWithWholeFile() {
+-        val invalid = movements.copy(tracks = movements.tracks.map { it.copy(startMs = it.startMs + 120_000L) })
+-        assertSame(CueExpansion.ReadFailed, source().resolveLocalCue(invalid, null) { error("sidecar wins") })
+-        assertSame(CueExpansion.ReadFailed, source().resolveLocalCue(null, "file.flac") { invalid })
+-        assertSame(CueExpansion.ReadFailed, source().resolveLocalCue(movements, "unrelated.flac") { error("sidecar wins") })
++    fun keepsValidRangesWithoutExtendingThemOverRejectedRanges() {
++        val sheet = movements.copy(tracks = listOf(
++            movements.tracks[0].copy(startMs = 0, endMs = 60_000),
++            movements.tracks[1].copy(startMs = 60_000, endMs = 150_000),
++            movements.tracks[1].copy(number = 3, startMs = 150_000, endMs = 0),
++        ))
++        val result = source().resolveLocalCue(sheet, null) { error("sidecar wins") } as CueExpansion.Success
++        assertEquals(listOf(1), result.tracks.map { it.trackNumber })
++        assertEquals(60_000L, result.tracks.single().clipEndMs)
++    }
++
++    @Test
++    fun fallsBackToReadableWholeFileWhenAllRangesAreOutOfBounds() {
++        val invalid = movements.copy(tracks = movements.tracks.map {
++            it.copy(startMs = it.startMs + 120_000L, endMs = 0L)
++        })
++        val original = source()
++        val external = original.resolveLocalCue(invalid, null) { error("sidecar wins") } as CueExpansion.Success
++        val embedded = original.resolveLocalCue(null, "file.flac") { invalid } as CueExpansion.Success
++        assertEquals(listOf(original), external.tracks)
++        assertEquals(external.tracks, embedded.tracks)
++        assertSame(CueExpansion.ReadFailed, original.resolveLocalCue(movements, "unrelated.flac") { error("sidecar wins") })
+     }
+ 
+     @Test
+diff --git a/core/data/src/test/java/app/echo/android/data/LibraryScanFilterTest.kt b/core/data/src/test/java/app/echo/android/data/LibraryScanFilterTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/LibraryScanFilterTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibraryScanFilterTest.kt
+@@ -5,7 +5,11 @@
+ import org.junit.Test
+ 
+ class LibraryScanFilterTest {
+-    private val defaults = LibraryScanOptions()
++    private val defaults = LibraryScanOptions(minDurationMs = 30_000L, minSizeBytes = 102_400L)
++
++    @Test fun freshDefaultsAllowShortAndSmallMusic() {
++        assertTrue(LibraryScanOptions().accepts(500, 400, "Music/"))
++    }
+ 
+     @Test fun durationAndSizeBoundaries() {
+         assertTrue(defaults.accepts(30_000, 102_400, "Music/"))
+diff --git a/core/data/src/test/java/app/echo/android/data/LibraryScanFormatFilterTest.kt b/core/data/src/test/java/app/echo/android/data/LibraryScanFormatFilterTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/LibraryScanFormatFilterTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibraryScanFormatFilterTest.kt
+@@ -5,6 +5,16 @@
+ import org.junit.Test
+ 
+ class LibraryScanFormatFilterTest {
++    @Test fun wavAllowlistIncludesLargeWaveButAnExplicitExclusionStaysSpecific() {
++        val wavOnly = LibraryScanOptions(allowedExtensions = setOf("wav"))
++        assertTrue(wavOnly.acceptsFileFormat("album.RF64", false))
++        assertTrue(wavOnly.acceptsFileFormat("album.bw64", false))
++        assertFalse(wavOnly.acceptsFileFormat("album.tak", false))
++        val noRf64 = wavOnly.copy(blockedExtensions = setOf("rf64")).normalizedForStorage()
++        assertFalse(noRf64.acceptsFileFormat("album.rf64", false))
++        assertTrue(noRf64.acceptsFileFormat("album.wav", false))
++    }
++
+     @Test fun formatAliasesMatchInBothDirections() {
+         for ((format, alias) in listOf("flac" to "fla", "wav" to "wave", "wav" to "bwf", "aac" to "adts", "eac3" to "ec3")) {
+             assertTrue(LibraryScanOptions(allowedExtensions = setOf(format)).acceptsFileFormat("song.${alias.uppercase()}", false))
+diff --git a/core/data/src/test/java/app/echo/android/data/PcCueFormatCompatibilityTest.kt b/core/data/src/test/java/app/echo/android/data/PcCueFormatCompatibilityTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/PcCueFormatCompatibilityTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/PcCueFormatCompatibilityTest.kt
+@@ -5,6 +5,28 @@
+ import org.junit.Test
+ 
+ class PcCueFormatCompatibilityTest {
++    @Test fun resolvesSiblingReferencesWithinTheRootAndRejectsEscapes() {
++        val lookup = scopedCueLookup("Record/CUE") { folder, name ->
++            if (folder == "Record/Audio" && name.equals("Disc.tak", true)) "Disc.TAK" else null
++        }
++        val sheet = CueSheetParser.parse(
++            """
++            FILE "../Audio/Disc.wav" WAVE
++            TRACK 01 AUDIO
++            INDEX 01 00:00:00
++            FILE "..\Audio\.\Disc.tak" WAVE
++            TRACK 02 AUDIO
++            INDEX 01 00:00:15
++            """.trimIndent().toByteArray(), lookup,
++        )!!
++        val resolved = sheet.forLocalDirectories("Record/CUE").getValue("Record/Audio")
++        assertEquals(listOf("Disc.TAK", "Disc.TAK"), resolved.tracks.map { it.fileName })
++        assertEquals(200L, resolved.tracks.first().endMs)
++        assertNull(cueReference("../../../outside.wav", "Record/CUE"))
++        assertNull(cueReference("../../other-volume/Disc.tak", "Removable/X/CUE", "Removable/X"))
++        assertNull(cueReference("C:\\outside.wav", "Record/CUE"))
++    }
++
+     @Test fun dataOnlyIndex00UsesCanonicalCaseAndKeepsDistinctSourcesSeparate() {
+         val text = "FILE 'album.wav' WAVE\nTRACK 01 AUDIO\nINDEX 01 0\nFILE 'album.FLAC' FLAC\nTRACK 02 MODE1/2352\nINDEX 00 1500"
+         val index = CueAudioNameIndex(listOf("album.FLAC"))
+diff --git a/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt b/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt
+--- a/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt
++++ b/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt
+@@ -100,7 +100,7 @@
+         suspend fun scan(options: LibraryScanOptions) = scanner.scanAudioTree(tree, "Music/",
+             options = options, rejectedFiles = cache, onSkipped = { skipped++ },
+             onBatch = { tracks += it }, onProgress = { _, _ -> })
+-        val filters = LibraryScanOptions(minSizeBytes = 0)
++        val filters = LibraryScanOptions(minDurationMs = 30_000L)
+         assertTrue(scan(filters).querySucceeded)
+         assertEquals(1, provider.opens)
+         assertEquals(1, skipped)
+@@ -131,6 +131,39 @@
+         provider.albumModified += 1_000L
+         assertTrue(scan().querySucceeded)
+         assertEquals(5, provider.queries)
++    }
++
++    @Test
++    fun siblingCueSplitsEarlierAudioAndFallsBackForOutOfRangeIndex() = runBlocking {
++        val provider = NestedListingProvider(cue = """
++            FILE "../Album/track.wav" WAVE
++            TRACK 01 AUDIO
++            TITLE "Intro"
++            INDEX 01 00:00:00
++            TRACK 02 AUDIO
++            TITLE "Outro"
++            INDEX 01 00:00:37
++        """.trimIndent())
++        val scanner = DocumentTreeTrackScanner(ContentResolver.wrap(provider))
++
++        suspend fun scan(): List<LibraryTrackEntity> {
++            val tracks = mutableListOf<LibraryTrackEntity>()
++            val result = scanner.scanAudioTree(tree, "Music/", onBatch = { tracks += it }, onProgress = { _, _ -> })
++            assertTrue(result.querySucceeded)
++            assertEquals(0, result.unmatchedCueCount)
++            return tracks
++        }
++
++        val split = scan()
++        assertEquals(listOf("Intro", "Outro"), split.map { it.title })
++        assertEquals(listOf(0L, 493L), split.map { it.clipStartMs })
++        assertTrue(split.all { it.relativePath == "Music/Album/" })
++        assertEquals(3, provider.queries)
++
++        provider.cue = provider.cue!!.replace("00:00:37", "00:03:00")
++        val whole = scan().single()
++        assertEquals("track", whole.title)
++        assertEquals(1000L, whole.durationMs)
+     }
+ 
+     private fun indexedTrack() = LibraryTrackEntity(
+@@ -185,7 +218,7 @@
+         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+     }
+ 
+-    private class NestedListingProvider : ContentProvider() {
++    private class NestedListingProvider(var cue: String? = null) : ContentProvider() {
+         var queries = 0
+         var albumModified = 1_700_000_000_000L
+         override fun onCreate() = true
+@@ -201,6 +234,9 @@
+             return MatrixCursor(projection!!).apply {
+                 if (documentId == "primary:Music") {
+                     addRow(projection.toRow("primary:Music/Album", "Album", DocumentsContract.Document.MIME_TYPE_DIR, albumModified))
++                    if (cue != null) addRow(projection.toRow("primary:Music/Cues", "Cues", DocumentsContract.Document.MIME_TYPE_DIR, albumModified))
++                } else if (documentId == "primary:Music/Cues") {
++                    addRow(projection.toRow("primary:Music/Cues/album.cue", "album.cue", "text/x-cue", albumModified))
+                 } else if (documentId == "primary:Music/Album") {
+                     addRow(projection.toRow("primary:Music/Album/track.wav", "track.wav", "audio/wav", 1_700_000_000_000L))
+                 }
+@@ -211,6 +247,12 @@
+         override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
++            if (documentIdOf(uri).endsWith(".cue")) {
++                val text = File.createTempFile(
++                    "scan-cue", ".cue", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
++                ).apply { writeText(requireNotNull(cue)) }
++                return ParcelFileDescriptor.open(text, ParcelFileDescriptor.MODE_READ_ONLY)
++            }
+             val wav = File.createTempFile(
+                 "scan-nested",
+                 ".wav",
+diff --git a/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt b/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt
+--- a/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt
++++ b/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt
+@@ -31,7 +31,7 @@
+         val scanner = MediaStoreTrackScanner(context)
+         val cache = LocalScanFilterCache()
+         val tracks = mutableListOf<LibraryTrackEntity>()
+-        val options = LibraryScanOptions()
++        val options = LibraryScanOptions(minDurationMs = 30_000L)
+         suspend fun scan(filters: LibraryScanOptions) = scanner.scanAudio(relativePathPrefix = "Music/",
+             options = filters, rejectedFiles = cache, onBatch = { tracks += it }, onProgress = { _, _ -> })
+         assertEquals(1, scan(options).scannedCount)

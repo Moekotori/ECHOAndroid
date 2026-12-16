@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="connect_direct_unavailable">PC가 페어링 없는 연결을 거부했습니다. PC의 Echo Link → 휴대전화에서 페어링 링크를 생성한 후 휴대전화의 연결 화면에 붙여 넣으세요.</string>
-</resources>

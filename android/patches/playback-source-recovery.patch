@@ -1,0 +1,198 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPluginMediaSource.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPluginMediaSource.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPluginMediaSource.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPluginMediaSource.kt
+@@ -1,5 +1,6 @@
+ package app.echo.android.playback
+ 
++import android.net.Uri
+ import android.os.Handler
+ import android.os.Looper
+ import androidx.media3.common.MediaItem
+@@ -23,6 +24,7 @@
+ @UnstableApi
+ object EchoPluginPlayback {
+     const val Scheme = "echo-plugin-source"
++    const val RecoveryUriKey = "app.echo.plugin.source.recoveryUri"
+     private val resolver = AtomicReference<(suspend (MediaItem) -> MediaItem?)?>(null)
+ 
+     fun bind(resolve: suspend (MediaItem) -> MediaItem?): () -> Unit {
+@@ -33,6 +35,13 @@
+     internal fun isHandle(item: MediaItem): Boolean = item.localConfiguration?.uri?.scheme == Scheme
+ 
+     internal suspend fun resolve(item: MediaItem): MediaItem? = resolver.get()?.invoke(item)
++
++    internal fun recoveryItem(item: MediaItem): MediaItem? {
++        if (isHandle(item)) return item
++        val handle = item.mediaMetadata.extras?.getString(RecoveryUriKey)?.let(Uri::parse) ?: return null
++        if (handle.scheme != Scheme || handle.authority != "track") return null
++        return item.buildUpon().setUri(handle).setMimeType(null).build()
++    }
+ }
+ 
+ /** Media3 prepares this single-window source lazily, then masks the child's timeline and periods. */
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackErrorMapper.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackErrorMapper.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackErrorMapper.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackErrorMapper.kt
+@@ -10,10 +10,7 @@
+ 
+ @UnstableApi
+ fun PlaybackException.toEchoPlaybackError(): EchoPlaybackError {
+-    val httpStatusCode = causeChain()
+-        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+-        .firstOrNull()
+-        ?.responseCode
++    val httpStatusCode = playbackHttpStatus()
+     val rawMessage = listOfNotNull(message, cause?.message)
+         .joinToString(" / ")
+         .takeIf { it.isNotBlank() }
+@@ -25,6 +22,9 @@
+         cause = cause,
+     )
+ }
++
++internal fun PlaybackException.playbackHttpStatus(): Int? = causeChain()
++    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+ 
+ internal fun classifyPlaybackError(
+     errorCode: Int,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -8,6 +8,9 @@
+ import androidx.media3.common.C
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.Player
++import androidx.media3.common.PlaybackException
++import androidx.media3.decoder.ffmpeg.FfmpegLibrary
++import androidx.media3.exoplayer.ExoPlaybackException
+ import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.datasource.DataSourceInputStream
+@@ -43,6 +46,14 @@
+     private var usbTransitionGeneration: Int = 0
+     private var consecutiveErrorSkips: Int = 0
+     private var previousTrackRecovery: PreviousTrackRecovery? = null
++    private var pluginRefreshKey: String? = null
++    @Volatile private var decoderRecovery: DecoderRecovery? = null
++
++    private data class DecoderRecovery(val key: String, val mime: String)
++
++    internal fun softwareDecoderRequired(mime: String): Boolean = decoderRecovery?.mime == mime
++
++    private fun MediaItem.recoveryKey(): String = queueContext()?.entryId ?: mediaId
+ 
+     private data class PreviousTrackRecovery(val entryId: String, val seekEarlier: () -> Unit)
+     private var activeReplayGainTrackId: String? = null
+@@ -71,6 +82,8 @@
+         if (attachedPlayer === player) return
+         attachedPlayer?.removeListener(this)
+         attachedPlayer = player
++        decoderRecovery = null
++        pluginRefreshKey = null
+         player.addListener(this)
+         (player as? ExoPlayer)?.pauseAtEndOfMediaItems =
+             EchoSleepTimerPolicy.shouldPauseAtEndOfMediaItem(EchoPlaybackProcessRuntime.sleepTimerMode)
+@@ -109,6 +122,8 @@
+         attachedPlayer?.removeListener(this)
+         attachedPlayer = null
+         previousTrackRecovery = null
++        decoderRecovery = null
++        pluginRefreshKey = null
+         usbTransitionGeneration += 1
+         usbTransitionJob?.cancel()
+         usbMuteInProgress = false
+@@ -258,6 +273,9 @@
+     }
+ 
+     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
++        val key = mediaItem?.recoveryKey()
++        if (key != pluginRefreshKey) pluginRefreshKey = null
++        if (key != decoderRecovery?.key) decoderRecovery = null
+         if (previousTrackRecovery?.entryId != mediaItem?.queueContext()?.entryId) {
+             previousTrackRecovery = null
+         }
+@@ -328,6 +346,7 @@
+             throwable = error,
+         )
+         val player = attachedPlayer ?: return
++        if (tryPluginStreamRefresh(player, error)) return
+         if (EchoPlaybackProcessRuntime.usbBitPerfectEnabled) {
+             player.pause()
+             if (EchoPlaybackProcessRuntime.bitPerfectStatus.state in listOf(
+@@ -345,7 +364,7 @@
+             EchoPlaybackProcessRuntime.reconfigureAudioPipeline(forceSinkReset = true)
+             return
+         }
+-        if (tryEchoLinkStreamRefresh(player)) {
++        if (tryPlatformDecoderRecovery(player, error) || tryEchoLinkStreamRefresh(player)) {
+             return
+         }
+         if (mapped.kind == EchoAudioErrorKind.UnsupportedFormat &&
+@@ -360,6 +379,49 @@
+             else skipToNextAfterError(player)
+         }
+     }
++
++    private fun tryPluginStreamRefresh(player: Player, error: PlaybackException): Boolean {
++        if (error.playbackHttpStatus() !in setOf(401, 403, 410) &&
++            error.errorCode != PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED) return false
++        val item = player.currentMediaItem ?: return false
++        val key = item.recoveryKey()
++        if (key == pluginRefreshKey) return false
++        val replacement = EchoPluginPlayback.recoveryItem(item) ?: return false
++        pluginRefreshKey = key
++        retryCurrentItem(player, replacement)
++        return true
++    }
++
++    private fun tryPlatformDecoderRecovery(player: Player, error: PlaybackException): Boolean {
++        val rendererError = error as? ExoPlaybackException ?: return false
++        val item = player.currentMediaItem ?: return false
++        val format = rendererError.rendererFormat ?: return false
++        val mime = format.sampleMimeType ?: return false
++        if (rendererError.type != ExoPlaybackException.TYPE_RENDERER ||
++            rendererError.rendererName != "MediaCodecAudioRenderer" || format.drmInitData != null ||
++            error.errorCode !in platformAudioDecoderErrors ||
++            decoderRecovery?.key == item.recoveryKey() || !FfmpegLibrary.supportsFormat(mime)) return false
++        decoderRecovery = DecoderRecovery(item.recoveryKey(), mime)
++        retryCurrentItem(player)
++        return true
++    }
++
++    private fun retryCurrentItem(player: Player, replacement: MediaItem? = null) {
++        val index = player.currentMediaItemIndex
++        val position = player.currentPosition.coerceAtLeast(0)
++        val canSeek = player.isCurrentMediaItemSeekable
++        val play = player.playWhenReady
++        if (replacement != null) player.replaceMediaItem(index, replacement)
++        if (canSeek) player.seekTo(index, position) else player.seekToDefaultPosition(index)
++        player.prepare()
++        player.playWhenReady = play
++    }
++
++    private val platformAudioDecoderErrors = setOf(
++        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
++        PlaybackException.ERROR_CODE_DECODING_FAILED, PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
++        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
++    )
+ 
+     private fun trySubsonicTranscodeFallback(player: Player): Boolean {
+         val index = player.currentMediaItemIndex
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+@@ -44,7 +44,13 @@
+         })
+         out.add(EchoCueAudioRenderer(eventHandler, eventListener, audioSink, selectStrict))
+         val normal = ArrayList<Renderer>()
+-        super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector.withAlacWorkaround(), enableDecoderFallback,
++        val platform = mediaCodecSelector.withAlacWorkaround()
++        val recoveryAwareSelector = MediaCodecSelector { mime, secure, tunneling ->
++            if (!secure && !tunneling && runtime.enginePolicyOrNull()?.softwareDecoderRequired(mime) == true) {
++                emptyList()
++            } else platform.getDecoderInfos(mime, secure, tunneling)
++        }
++        super.buildAudioRenderers(context, extensionRendererMode, recoveryAwareSelector, enableDecoderFallback,
+             audioSink, eventHandler, eventListener, normal)
+         normal.forEach { out.add(EchoNormalAudioRenderer(it, selectStrict)) }
+     }

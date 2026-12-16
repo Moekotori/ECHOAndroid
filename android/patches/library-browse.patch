@@ -1,0 +1,220 @@
+--- a/core/model/src/main/java/app/echo/android/model/library/LibraryTrackFilter.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/LibraryTrackFilter.kt
+@@ -52,4 +52,4 @@
+ 
+ enum class LibraryPlayedFilter { Any, Played, NeverPlayed }
+ enum class LibraryPresenceFilter { Any, Present, Missing }
+-enum class LibraryFileFormat { Flac, Mp3, M4a, Aac, Wav, Aiff, Ogg, Opus, Dsd, Ape, WavPack }
++enum class LibraryFileFormat { Flac, Mp3, M4a, Aac, Wav, Aiff, Ogg, Opus, Dsd, Ape, WavPack, Alac, Tak, Tta, Wma, Caf, Mpc, W64, Ac3, Dts }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
+@@ -91,16 +91,25 @@
+ internal val LibraryFileFormatSql: String = run {
+     val extensions = linkedMapOf(
+         LibraryFileFormat.Flac to listOf("flac"), LibraryFileFormat.Mp3 to listOf("mp3", "mp2"),
+-        LibraryFileFormat.M4a to listOf("m4a", "mp4", "m4b", "alac"), LibraryFileFormat.Aac to listOf("aac"),
++        LibraryFileFormat.M4a to listOf("m4a", "mp4", "m4b"), LibraryFileFormat.Aac to listOf("aac"),
+         LibraryFileFormat.Wav to listOf("wav", "wave"), LibraryFileFormat.Aiff to listOf("aif", "aiff", "aifc"),
+         LibraryFileFormat.Ogg to listOf("ogg", "oga"), LibraryFileFormat.Opus to listOf("opus"),
+         LibraryFileFormat.Dsd to listOf("dsf", "dff"), LibraryFileFormat.Ape to listOf("ape"),
+         LibraryFileFormat.WavPack to listOf("wv"),
++        LibraryFileFormat.Alac to listOf("alac"),
++        LibraryFileFormat.Tak to listOf("tak"),
++        LibraryFileFormat.Tta to listOf("tta"),
++        LibraryFileFormat.Wma to listOf("wma"),
++        LibraryFileFormat.Caf to listOf("caf"),
++        LibraryFileFormat.Mpc to listOf("mpc"),
++        LibraryFileFormat.W64 to listOf("w64"),
++        LibraryFileFormat.Ac3 to listOf("ac3"),
++        LibraryFileFormat.Dts to listOf("dts"),
+     )
+     val mimes = mapOf(
+         LibraryFileFormat.Flac to listOf("audio/flac", "audio/x-flac"),
+         LibraryFileFormat.Mp3 to listOf("audio/mpeg", "audio/mp3"),
+-        LibraryFileFormat.M4a to listOf("audio/mp4", "audio/x-m4a", "audio/alac", "audio/x-alac"),
++        LibraryFileFormat.M4a to listOf("audio/mp4", "audio/x-m4a"),
+         LibraryFileFormat.Aac to listOf("audio/aac", "audio/aac-adts", "audio/mp4a-latm"),
+         LibraryFileFormat.Wav to listOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"),
+         LibraryFileFormat.Aiff to listOf("audio/aiff", "audio/x-aiff"),
+@@ -109,17 +118,27 @@
+         LibraryFileFormat.Dsd to listOf("audio/dsd", "audio/x-dsd", "audio/dsf", "audio/x-dsf", "audio/dff", "audio/x-dff"),
+         LibraryFileFormat.Ape to listOf("audio/ape", "audio/x-ape", "audio/monkeys-audio"),
+         LibraryFileFormat.WavPack to listOf("audio/wavpack", "audio/x-wavpack"),
++        LibraryFileFormat.Tak to listOf("audio/x-tak"),
++        LibraryFileFormat.Tta to listOf("audio/x-tta"),
++        LibraryFileFormat.Wma to listOf("audio/x-ms-wma"),
++        LibraryFileFormat.Caf to listOf("audio/x-caf"),
++        LibraryFileFormat.Mpc to listOf("audio/x-musepack"),
++        LibraryFileFormat.W64 to listOf("audio/x-w64"),
++        LibraryFileFormat.Ac3 to listOf("audio/ac3"),
++        LibraryFileFormat.Dts to listOf("audio/vnd.dts"),
+     )
++    val name = "lower(COALESCE(NULLIF(trim(library_tracks.fileName), ''), library_tracks.contentUri))"
++    val byLength = extensions.flatMap { (format, suffixes) -> suffixes.map { it to format } }.groupBy { it.first.length }
+     buildString {
+-        append("CASE ")
+-        extensions.forEach { (format, values) ->
+-            append("WHEN ")
+-            append(values.joinToString(" OR ") { "lower(COALESCE(NULLIF(trim(library_tracks.fileName), ''), library_tracks.contentUri)) LIKE '%.$it'" })
+-            append(" THEN '${format.name}' ")
++        append("CASE WHEN lower(library_tracks.mimeType) IN ('audio/alac','audio/x-alac') THEN 'Alac' ELSE COALESCE(")
++        // One suffix extraction per extension length, instead of folding the filename for every format.
++        for ((length, suffixes) in byLength) {
++            append("CASE substr($name, -${length + 1}) ")
++            for ((suffix, format) in suffixes) append("WHEN '.$suffix' THEN '${format.name}' ")
++            append("END, ")
+         }
+-        mimes.forEach { (format, values) ->
+-            append("WHEN lower(library_tracks.mimeType) IN (${values.joinToString { "'$it'" }}) THEN '${format.name}' ")
+-        }
+-        append("ELSE 'Other' END")
++        append("CASE lower(library_tracks.mimeType) ")
++        for ((format, values) in mimes) for (mime in values) append("WHEN '$mime' THEN '${format.name}' ")
++        append("ELSE 'Other' END) END")
+     }
+ }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
+@@ -34,10 +34,13 @@
+         filter: LibraryTrackFilter = LibraryTrackFilter(),
+         offset: Int = 0,
+         countOnly: Boolean = false,
++        scope: LibraryTrackFilterSql? = null,
+     ): SimpleSQLiteQuery {
+         require(!countOnly || (!idsOnly && limit == null && offset == 0))
+         val normalizedFilter = filter.normalized()
+-        val filterSql = normalizedFilter.toSql()
++        val filterSql = normalizedFilter.toSql().let { base ->
++            if (scope == null) base else LibraryTrackFilterSql(scope.clause + base.clause, scope.args + base.args)
++        }
+         val useFts = matchQuery != null
+         val args = mutableListOf<Any>()
+         if (query.isNotBlank() && useFts) args += requireNotNull(matchQuery)
+@@ -90,7 +93,7 @@
+             append(" FROM library_tracks")
+         }
+         // Walk matching order indexes for unfiltered pages, instead of sorting the entire library.
+-        if (!countOnly && query.isBlank() && !filter.isActive) {
++        if (!countOnly && query.isBlank() && filterSql.clause.isEmpty()) {
+             val index = when (sort) {
+                 LibraryTrackSortMode.Title, LibraryTrackSortMode.TitleDescending -> "index_library_tracks_title_id"
+                 LibraryTrackSortMode.Duration, LibraryTrackSortMode.DurationAscending -> "index_library_tracks_durationMs_title_id"
+--- a/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
+@@ -11,14 +11,48 @@
+     limit: Int,
+     sort: LibraryTrackSortMode,
+     filter: LibraryTrackFilter,
++): Pair<List<LibraryTrackEntity>, Int> = browseTrackWindow(query, offset, limit, sort, filter, null)
++
++internal suspend fun EchoLibraryDatabase.browseTrackWindow(
++    query: String, offset: Int, limit: Int, sort: LibraryTrackSortMode,
++    filter: LibraryTrackFilter, scope: LibraryTrackFilterSql?,
+ ): Pair<List<LibraryTrackEntity>, Int> = withTransaction {
+     val dao = trackDao()
+-    val count = dao.queryTrackCount(LibraryTrackQueryBuilder.boundQuery(
+-        query, null, sort, filter = filter, countOnly = true,
+-    ))
+-    val rows = if (offset >= count) emptyList() else dao.queryOrderedTrackWindow(
+-        LibraryTrackQueryBuilder.boundQuery(query, null, sort, idsOnly = true,
+-            limit = limit, offset = offset, filter = filter),
+-    )
+-    rows to count
++    val match = substringFtsQuery(query)
++    suspend fun read(candidate: String?): Pair<List<LibraryTrackEntity>, Int> {
++        val rows = dao.queryOrderedTrackWindow(LibraryTrackQueryBuilder.boundQuery(
++            query, candidate, sort, idsOnly = true, limit = limit, offset = offset, filter = filter, scope = scope,
++        ))
++        val total = if (rows.size < limit && (offset == 0 || rows.isNotEmpty())) offset + rows.size
++            else dao.queryTrackCount(LibraryTrackQueryBuilder.boundQuery(
++                query, candidate, sort, filter = filter, countOnly = true, scope = scope,
++            ))
++        return rows to total
++    }
++    if (match == null) read(null) else try {
++        read(match)
++    } catch (e: android.database.sqlite.SQLiteException) {
++        // Legacy SQLite builds may reject a MATCH expression. Keep literal search available.
++        read(null)
++    }
+ }
++
++fun localTrackFilterPredicate(filter: LibraryTrackFilter): Pair<String, List<Any>> =
++    filter.normalized().toSql().let { it.clause to it.args }
++
++suspend fun EchoLibraryDatabase.localSearchWindow(
++    query: String, offset: Int, limit: Int,
++): List<LibraryTrackEntity> {
++    val match = substringFtsQuery(query)
++    suspend fun read(candidate: String?) = trackDao().queryTracks(
++        LibraryTrackQueryBuilder.boundQuery(query, candidate, LibraryTrackSortMode.Title,
++            limit = limit, offset = offset),
++    )
++    return if (match == null) read(null) else try {
++        read(match)
++    } catch (e: android.database.sqlite.SQLiteException) {
++        // Keep the same literal fallback as counted browse pages.
++        read(null)
++    }
++}
++
+--- a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+@@ -37,6 +37,57 @@
+             EchoPhoneCatalogPage(rows, total, query.page,
+                 parentKind = query.parentKind.takeIf { query.kind == "albums" && it == "artist" },
+                 parentId = query.parentId.takeIf { query.kind == "albums" && query.parentKind == "artist" })
++        }
++    }
++
++    /** File and Room playlists share one order and one page boundary in the mobile browser. */
++    suspend fun mobilePlaylists(query: EchoPhoneCatalogQuery, sort: String, descending: Boolean): EchoPhoneCatalogPage =
++        withContext(Dispatchers.IO) {
++            database.withTransaction {
++                val regular = groups(query, mutableListOf())
++                val body = """$local SELECT * FROM ($regular UNION ALL
++                    SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists WHERE source = 'file-playlist')"""
++                val filter = if (query.search.isEmpty()) "" else " WHERE title LIKE ? ESCAPE '\\'"
++                val args = if (query.search.isEmpty()) emptyList() else listOf("%${escapeSqlLikeArgument(query.search)}%")
++                val column = when (sort) {
++                    "count" -> "count"
++                    "name" -> "title COLLATE NOCASE"
++                    else -> throw IllegalArgumentException("Unknown playlist order")
++                }
++                val direction = if (descending) "DESC" else "ASC"
++                val offset = (query.page - 1) * 50
++                val entries = database.query(SimpleSQLiteQuery(
++                    "$body$filter ORDER BY $column $direction, title COLLATE NOCASE, id LIMIT 50 OFFSET ?",
++                    (args + offset.toString()).toTypedArray(),
++                )).use { cursor -> buildList { while (cursor.moveToNext()) add(entry(cursor)) } }
++                val total = if (entries.size < 50 && (offset == 0 || entries.isNotEmpty())) offset + entries.size else {
++                    val countFilter = filter.replace("title LIKE", "name LIKE").replace(" WHERE", " AND")
++                    database.query(SimpleSQLiteQuery("SELECT COUNT(*) FROM library_playlists WHERE source IN ('mediastore','saf','file-playlist')$countFilter", args.toTypedArray()))
++                        .use { it.moveToFirst(); it.getInt(0) }
++                }
++                EchoPhoneCatalogPage(entries, total, query.page)
++            }
++        }
++
++    /** Explicit display order for scoped song lists. Manual playlist order remains the default. */
++    suspend fun browsedTracks(
++        kind: String, page: Int, search: String, parent: String?, parentId: String?, sort: app.echo.android.model.library.LibraryTrackSortMode,
++        filter: app.echo.android.model.library.LibraryTrackFilter, pageSize: Int = 50,
++    ): Pair<List<LibraryTrackEntity>, Int> = withContext(Dispatchers.IO) {
++        database.withTransaction {
++            val args = mutableListOf<Any>()
++            val membership = when {
++                parent == "folder" -> {
++                    args.add(requireNotNull(parentId))
++                    "(library_tracks.relativePath = ?${if (parentId.isEmpty()) " OR library_tracks.relativePath IS NULL" else ""})"
++                }
++                kind == "recent" -> "library_tracks.id IN (SELECT trackId FROM library_play_events)"
++                kind == "frequent" -> "library_tracks.id IN (SELECT trackId FROM library_playback_stats)"
++                kind == "added" -> "1 = 1"
++                else -> "library_tracks.id IN ($local SELECT id FROM (${tracks(EchoPhoneCatalogQuery(kind, page, search, parent, parentId), args)}))"
++            }
++            database.browseTrackWindow(search, (page - 1) * pageSize, pageSize, sort, filter,
++                LibraryTrackFilterSql(" AND $membership", args))
+         }
+     }
+ 

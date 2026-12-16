@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="connect_direct_unavailable">PC がペアリングなしの接続を拒否しました。PC の Echo Link → スマートフォンでペアリングリンクを生成し、スマートフォンの接続画面に貼り付けてください。</string>
-</resources>

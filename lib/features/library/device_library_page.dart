@@ -1,0 +1,2190 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import '../../design/sort_motion.dart';
+import '../../design/remembered_scroll.dart';
+
+import '../../design/page_memory.dart';
+
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../design/action_sheet.dart';
+import '../../design/adaptive_layout.dart';
+import '../../design/colors.dart';
+import '../../design/cover_art.dart';
+import '../../design/empty_state.dart';
+import '../../design/frosted_header.dart';
+import '../../design/icon_button.dart';
+import '../../design/morph_tabs.dart';
+import '../../design/presence.dart';
+import '../../design/pressable.dart';
+import '../../design/search_field.dart';
+import '../../design/search_reveal.dart';
+import '../../design/select_mark.dart';
+import '../../design/sheet_frame.dart';
+import '../../design/toast.dart';
+import '../../l10n/localization.dart';
+import '../artist_info/artist_about.dart';
+import '../artist_info/artist_portrait.dart';
+import '../connect/connected_device.dart';
+import '../connect/link_song_actions.dart';
+import '../player/player_controller.dart';
+import 'album_page.dart';
+import 'album_actions.dart';
+import 'album_tile.dart';
+import 'device_album_catalog.dart';
+import 'device_folders_page.dart';
+import 'device_playlist_actions.dart';
+import 'device_playlist_order_page.dart';
+import 'device_track.dart';
+import 'folder_heading.dart';
+import 'pc_library_folders.dart';
+import 'playlist_action_sheet.dart';
+import 'playlist_cover.dart';
+import 'collection_shortcut.dart';
+import 'nfc_music_host.dart';
+import 'playlist_track_picker.dart';
+import 'library_browse.dart';
+import 'library_browse_sheet.dart';
+import 'library_tabs.dart';
+import 'list_jump.dart';
+import 'track.dart';
+import 'track_menu.dart';
+import 'share_device_audio.dart';
+import 'track_tile.dart';
+import 'library_organize_actions.dart';
+import 'library_tag_batch.dart';
+import 'library_repair_page.dart';
+import 'device_artist.dart';
+import 'smart_playlist_page.dart';
+import 'unified_search_page.dart';
+import '../../design/echo_dialog.dart';
+
+/// 本机分组详情的页面记忆键，与 [restoreDeviceLibraryRoute] 对应。
+RouteSettings deviceCollectionSettings(
+  LocalCollectionParent parent,
+  LocalCollectionEntry entry,
+) => RouteSettings(
+  name: 'memory/local-collection',
+  arguments: {
+    'parent': parent.name,
+    'id': entry.id,
+    'title': entry.title,
+    'subtitle': entry.subtitle,
+    'count': entry.count,
+    'coverId': entry.coverId,
+    'editable': entry.editable,
+  },
+);
+
+Route<void>? restoreDeviceLibraryRoute(
+  LocalMusicLibrary library,
+  RouteSettings settings,
+) {
+  if (settings case RouteSettings(
+    name: 'memory/local-collection',
+    arguments: {
+      'parent': final String parent,
+      'id': final String id,
+      'title': final String title,
+      'subtitle': final String subtitle,
+      'count': final int count,
+      'coverId': final String? coverId,
+      'editable': final bool editable,
+    },
+  )) {
+    final kind = LocalCollectionParent.values
+        .where((kind) => kind.name == parent)
+        .firstOrNull;
+    if (kind == LocalCollectionParent.artist && id.isNotEmpty) {
+      return MaterialPageRoute<void>(
+        settings: settings,
+        builder: (_) => DeviceArtistLoader(
+          library: library,
+          entry: LocalCollectionEntry.fromMap({
+            'id': id,
+            'title': title,
+            'subtitle': subtitle,
+            'count': count,
+            'coverId': coverId,
+            'editable': editable,
+          }),
+        ),
+      );
+    }
+    if (kind != null && id.isNotEmpty) {
+      return MaterialPageRoute<void>(
+        settings: settings,
+        builder: (_) => DeviceLibraryPage(
+          library: library,
+          parent: kind,
+          entry: LocalCollectionEntry.fromMap({
+            'id': id,
+            'title': title,
+            'subtitle': subtitle,
+            'count': count,
+            'coverId': coverId,
+            'editable': editable,
+          }),
+        ),
+      );
+    }
+  }
+  return null;
+}
+
+class DeviceLibraryPage extends StatefulWidget {
+  const DeviceLibraryPage({
+    super.key,
+    required this.library,
+    this.parent,
+    this.entry,
+    this.onSelectTrack,
+    this.focusSearch = false,
+    this.initialKind,
+    this.startTab,
+  });
+
+  final LocalMusicLibrary library;
+  final LocalCollectionParent? parent;
+  final LocalCollectionEntry? entry;
+  final Future<bool> Function(Track)? onSelectTrack;
+  final bool focusSearch;
+  final LocalCollectionKind? initialKind;
+
+  /// Category chip selected when the root library first opens; the page stays a
+  /// root page, unlike [initialKind]. Lets samples land on e.g. the playlist list.
+  final LocalCollectionKind? startTab;
+
+  @override
+  State<DeviceLibraryPage> createState() => _DeviceLibraryPageState();
+}
+
+class _DeviceLibraryPageState extends State<DeviceLibraryPage>
+    with TickerProviderStateMixin {
+  static const _collections = LocalCollections();
+  late final StreamSubscription<LocalScanSnapshot> _scanEvents;
+  final _search = TextEditingController();
+  final _position = RememberedScroll();
+  final _trackList = GlobalKey();
+
+  /// 换排序或筛选时，屏幕上的项从旧位置滑到新结果里的位置。
+  late final _sortMotion = SortMotion(vsync: this);
+  Widget _slot(Object id, Widget child) =>
+      SortSlot(motion: _sortMotion, id: id, child: child);
+
+  /// 歌单里移除一首：那一行先收起，收完再写入，刷新后复位。
+  late final _leave = FixedRowLeave(vsync: this);
+  ScrollController get _scroll => _position.controller;
+  late final _memory = widget.onSelectTrack == null
+      ? PageMemory.maybeOf(context)
+      : null;
+  late final _memoryKey = switch ((
+    widget.parent,
+    widget.entry,
+    widget.initialKind ?? widget.startTab,
+  )) {
+    (final parent?, final entry?, _) =>
+      'local/${parent.name}/${Uri.encodeComponent(entry.id)}',
+    (_, _, final kind?) => 'local/view/${kind.name}',
+    _ => 'local/main',
+  };
+  String _optionsKey(LocalCollectionKind kind) =>
+      '$_memoryKey/${kind.name}/browse';
+
+  void _rememberOptions(LocalCollectionKind kind, LibraryBrowse? options) {
+    if (options == null) {
+      _choices.remove(kind);
+    } else {
+      _choices[kind] = options;
+    }
+    _memory?.write(_optionsKey(kind), options?.snapshot());
+    _position.reset();
+  }
+
+  final _frost = FrostController();
+
+  /// 页内搜索开关。只有搜索键、返回拦截和浮钮订阅它，开关时不重建整页。
+  final _searchOpen = ValueNotifier(false);
+  bool get _searching => _searchOpen.value;
+  late final _revealMotion = AnimationController(vsync: this);
+  late final _reveal = searchRevealCurve(_revealMotion);
+  Timer? _debounce;
+  List<Track> _tracks = [];
+  final _playlistMembers = <LocalPlaylistMember?>[];
+  List<LocalCollectionEntry> _entries = [];
+  List<Album> _albums = [];
+  List<String>? _artistAlbums;
+  late final _albumCatalog = DeviceAlbumCatalog(widget.library);
+  LocalScanSnapshot? _scan;
+  int? _next;
+  ({String query, Map<String, Object?> browse})? _loadedSongQuery;
+  int _total = 0;
+  int _generation = 0;
+  int _playRequest = 0;
+  bool _loading = false, _starting = false, _saving = false;
+  String? _error, _entryTitle, _entryCover;
+  late var _kind =
+      widget.initialKind ?? widget.startTab ?? LocalCollectionKind.songs;
+  bool get _artistDetail => widget.parent == LocalCollectionParent.artist;
+  bool selecting = false;
+  final selected = <Object, Track>{};
+  final _choices = <LocalCollectionKind, LibraryBrowse>{};
+  bool get _playlistList =>
+      widget.parent == null && _kind == LocalCollectionKind.playlists;
+
+  /// 歌单列表最前固定的「我喜欢」，内容就是本机收藏；读到之前为空。
+  int? _likedCount;
+  bool get _showLiked =>
+      _playlistList &&
+      widget.onSelectTrack == null &&
+      _query.isEmpty &&
+      !_browse.filtered &&
+      _likedCount != null;
+  bool get _groupList =>
+      widget.parent == null &&
+      (_kind == LocalCollectionKind.artists ||
+          _kind == LocalCollectionKind.folders);
+
+  /// 流派列表由原生按名称排好，不提供排序和筛选。
+  bool get _genreList =>
+      widget.parent == null && _kind == LocalCollectionKind.genres;
+  BrowseSort get _defaultSort => _albumGrid
+      ? BrowseSort.album
+      : (_groupList || _playlistList)
+      ? BrowseSort.name
+      : BrowseSort.title;
+  LibraryBrowse get _browse => _choices[_kind] ?? LibraryBrowse(_defaultSort);
+  bool get _fileList =>
+      widget.parent == LocalCollectionParent.playlist &&
+      widget.entry!.id.startsWith('files:');
+  bool _canManagePlaylist(LocalCollectionEntry entry) =>
+      entry.editable ||
+      entry.id.startsWith('files:') ||
+      entry.id.startsWith('local:rule:');
+  String? get _folderId =>
+      widget.parent == LocalCollectionParent.folder &&
+          widget.onSelectTrack == null
+      ? widget.entry?.id
+      : null;
+  bool get _scopedSongs =>
+      widget.parent != null ||
+      const {
+        LocalCollectionKind.liked,
+        LocalCollectionKind.added,
+        LocalCollectionKind.recent,
+        LocalCollectionKind.frequent,
+      }.contains(_kind);
+  Map<String, Object?>? get _collectionBrowse {
+    if (!_scopedSongs) return null;
+    final explicit = _choices[_kind];
+    if (explicit != null) return explicit.toNative();
+    // Keep file-name matching in directories and the private file-list catalog.
+    if (_query.isEmpty ||
+        _fileList ||
+        widget.parent == LocalCollectionParent.folder) {
+      return null;
+    }
+    return const {'sort': 'Title'};
+  }
+
+  bool get _root =>
+      widget.parent == null &&
+      widget.onSelectTrack == null &&
+      !widget.focusSearch &&
+      widget.initialKind == null;
+  bool get _allSongs =>
+      _kind == LocalCollectionKind.songs && widget.parent == null;
+  bool get _albumGrid =>
+      _kind == LocalCollectionKind.albums && widget.parent == null;
+  String get _query => _search.text.trim();
+  bool get _scanning => _scan?.isScanning == true && _scan?.automatic != true;
+
+  /// 首次加载等到读出标签设置之后，免得先查一个已被隐藏的分类。
+  bool _started = false;
+
+  /// 没记住上次的标签时，打开排在最前的标签。
+  bool _openFirstTab = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    var hidden = false;
+    if (_root) {
+      _tabs = [
+        for (final tab in LibraryTabLayout.maybeOf(
+          context,
+        ).visibleWhere((_) => true))
+          tab.kind,
+      ];
+      // 当前分类在设置里被隐藏时，落到第一个仍显示的标签。
+      hidden = widget.startTab == null && !_tabs.contains(_kind);
+      if (hidden || (!_started && _openFirstTab)) _kind = _tabs.first;
+    }
+    if (!_started) {
+      _started = true;
+      unawaited(_load());
+    } else if (hidden) {
+      selecting = false;
+      selected.clear();
+      _playRequest++;
+      _reload();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (_root && widget.startTab == null) {
+      final remembered = _memory?.choice('local/main/kind', _tabs);
+      _kind = remembered ?? _kind;
+      _openFirstTab = remembered == null;
+    }
+    for (final kind in LocalCollectionKind.values) {
+      final options = LibraryBrowse.recall(
+        _memory?.read<String>(_optionsKey(kind)),
+      );
+      if (options != null) _choices[kind] = options;
+    }
+    localCollectionChanges.addListener(_refresh);
+    _scroll.addListener(() => _frost.update(_scroll.offset));
+    _scanEvents = widget.library.scanProgress.listen((scan) {
+      if (!mounted) return;
+      final finished =
+          scan.isFinished &&
+          (_scan?.id != scan.id || _scan?.isFinished != true);
+      setState(() => _scan = scan);
+      if (finished) _refresh();
+    }, onError: (Object _) {});
+  }
+
+  void _reload() {
+    _debounce?.cancel();
+    unawaited(_load());
+  }
+
+  /// Re-reads what is already on screen (up to [_refreshWindow] rows) without
+  /// clearing it first, so edits elsewhere keep the scroll position.
+  void _refresh() {
+    if (_debounce?.isActive == true) return;
+    unawaited(_load(keep: true));
+  }
+
+  static const _refreshWindow = 200;
+
+  /// [replace] 用于换搜索词：不先清空，结果到了再整体替换并回到顶部。
+  Future<void> _load({
+    int? more,
+    bool keep = false,
+    bool replace = false,
+    int batch = 1,
+    bool sorted = false,
+  }) async {
+    if (_allSongs &&
+        more != null &&
+        (more != _next || _loading || _debounce?.isActive == true)) {
+      return;
+    }
+    final generation = ++_generation;
+    final window = math.min(
+      _refreshWindow,
+      math.max(
+        _albumGrid ? _albums.length : _tracks.length + _entries.length,
+        1,
+      ),
+    );
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (more == null && !keep && !replace) {
+        _tracks = [];
+        _playlistMembers.clear();
+        _entries = [];
+        _albums = [];
+        _next = null;
+        _total = 0;
+      }
+    });
+    try {
+      if (_albumGrid) {
+        final page = await widget.library.albums(
+          query: _query,
+          offset: more ?? 0,
+          limit: keep ? math.max(window, 60) : 60,
+          sort: _browse.sort.name,
+          descending: _browse.descending,
+          browse: _browse.filtered ? _browse.nativeFilters : null,
+        );
+        if (!mounted || generation != _generation) return;
+        if (sorted) _sortMotion.play(context);
+        setState(() {
+          if (keep || replace) _albums = [];
+          _albums.addAll(page.albums.map(displayDeviceAlbum).nonNulls);
+          _total = page.totalCount;
+          _next = page.nextOffset;
+        });
+      } else if (_allSongs) {
+        final query = _query;
+        final browse = _browse.toNative();
+        final page = await widget.library.tracks(
+          query: query,
+          offset: more ?? 0,
+          limit: keep ? math.max(window, 50) : 50 * batch,
+          browse: browse,
+        );
+        if (!mounted || generation != _generation) return;
+        if (sorted) _sortMotion.play(context);
+        setState(() {
+          if (keep || replace) _tracks = [];
+          _tracks.addAll(page.tracks.map(displayDeviceTrack));
+          _loadedSongQuery = (query: query, browse: browse);
+          _total = page.totalCount;
+          _next = page.nextOffset;
+        });
+      } else {
+        if (_playlistList && more == null) unawaited(_loadLiked(generation));
+        final first = more ?? 1;
+        final artistFirstPage = _artistDetail && first == 1 && _query.isEmpty;
+        final page = keep ? (window + 49) ~/ 50 : first + batch - 1;
+        final results = await Future.wait([
+          for (var number = first; number <= page; number++)
+            _collectionPage(number),
+        ]);
+        final result = (
+          total: results.last.total,
+          entries: [for (final r in results) ...r.entries],
+        );
+        if (mounted && artistFirstPage && _artistAlbums == null) {
+          final albums = result.entries
+              .map((entry) => entry.track?.album?.trim() ?? '')
+              .where((album) => album.isNotEmpty)
+              .toSet()
+              .take(3)
+              .toList();
+          setState(() => _artistAlbums = albums);
+        }
+        if (!mounted || generation != _generation) return;
+        if (sorted) _sortMotion.play(context);
+        setState(() {
+          if (keep || replace) {
+            _entries = [];
+            _tracks = [];
+            _playlistMembers.clear();
+            final present = {
+              for (final entry in result.entries) entry.member ?? entry.id,
+            };
+            selected.removeWhere((id, _) => !present.contains(id));
+          }
+          for (final entry in result.entries) {
+            if (entry.track case final track?) {
+              _tracks.add(displayDeviceTrack(track));
+              _playlistMembers.add(entry.member);
+            } else {
+              _entries.add(entry);
+            }
+          }
+          _total = result.total;
+          _next = page * 50 < _total ? page + 1 : null;
+        });
+      }
+      if (replace && _scroll.hasClients) _scroll.jumpTo(0);
+    } on Exception {
+      if (sorted) _sortMotion.forget();
+      if (mounted && generation == _generation) {
+        setState(() => _error = context.l10n.libraryActionFailed);
+      }
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() => _loading = false);
+        _leave.settle();
+      }
+    }
+  }
+
+  Future<void> _loadLiked(int generation) async {
+    try {
+      final page = await _collections.page(LocalCollectionKind.liked);
+      if (mounted && generation == _generation) {
+        setState(() => _likedCount = page.total);
+      }
+    } on Exception {
+      // 读不到收藏时不显示这一行，其余歌单照常。
+    }
+  }
+
+  void _openLiked() {
+    _playRequest++;
+    _push(
+      DeviceLibraryPage(
+        library: widget.library,
+        initialKind: LocalCollectionKind.liked,
+      ),
+    );
+  }
+
+  Future<({int total, List<LocalCollectionEntry> entries})> _collectionPage(
+    int page,
+  ) => _collections.page(
+    _kind,
+    page: page,
+    query: _query,
+    parent: widget.parent,
+    parentId: widget.entry?.id,
+    browse: _collectionBrowse,
+    groupSort: (_groupList || _playlistList) ? _browse.sort.name : null,
+    descending: (_groupList || _playlistList) && _browse.descending,
+    groupFilter: _groupList && _browse.filtered ? _browse.nativeFilters : null,
+  );
+
+  /// 输入时旧结果留在原处，新结果到了再一次换上，列表不会先闪空。
+  /// 进行中的旧查询立即作废；停顿 150 ms 再查，连续输入只查最后一次。
+  void _onQueryChanged(String value) {
+    _generation++;
+    _playRequest++;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 150), _queryNow);
+  }
+
+  void _queryNow() {
+    _debounce?.cancel();
+    _generation++;
+    _playRequest++;
+    unawaited(_load(replace: true));
+  }
+
+  String _scopeLabel(AppLocalizations l) =>
+      widget.entry?.title ??
+      switch (_kind) {
+        LocalCollectionKind.songs => l.localTracksHeader,
+        LocalCollectionKind.albums => l.albums,
+        LocalCollectionKind.artists => l.libraryArtists,
+        LocalCollectionKind.folders => l.folders,
+        LocalCollectionKind.genres => l.libraryGenres,
+        LocalCollectionKind.playlists => l.playlists,
+        LocalCollectionKind.liked =>
+          widget.initialKind == LocalCollectionKind.liked
+              ? l.likedPlaylist
+              : l.libraryFavorites,
+        LocalCollectionKind.recent => l.libraryRecentPlayback,
+        LocalCollectionKind.added => l.recentlyAdded,
+        LocalCollectionKind.frequent => l.mostPlayedTracks,
+      };
+
+  Future<void> _browseOptions() async {
+    final next = await showLibraryBrowse(
+      context,
+      applied: _browse,
+      sorts: _fileList
+          ? [
+              BrowseSort.title,
+              BrowseSort.artist,
+              BrowseSort.album,
+              BrowseSort.duration,
+            ]
+          : _playlistList
+          ? [BrowseSort.name, BrowseSort.count]
+          : _albumGrid
+          ? BrowseSort.deviceAlbums
+          : _groupList
+          ? BrowseSort.groups
+          : BrowseSort.deviceTracks,
+      formats: libraryFormats,
+      showFilters: !_playlistList,
+      showFavorites: !_fileList,
+    );
+    if (!mounted || next == null) return;
+    _debounce?.cancel();
+    _rememberOptions(_kind, next);
+    _playRequest++;
+    // 等弹层收起再换，重排完整露出来；不先清空，旧结果留在原处，
+    // 新结果到了再整体换上并滑到新位置。
+    await SortMotion.afterSheet(context);
+    if (!mounted) return;
+    _sortMotion.remember(context);
+    unawaited(_load(replace: true, sorted: true));
+  }
+
+  Future<void> _play(Track track, int index) async {
+    if (_saving) return;
+    final select = widget.onSelectTrack;
+    if (select != null) {
+      setState(() => _saving = true);
+      try {
+        if (await select(track) && mounted) Navigator.of(context).pop();
+      } on Exception {
+        if (mounted) showEchoToast(context, context.l10n.linkFailure);
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+      return;
+    }
+    final player = PlayerScope.read(context);
+    final request = ++_playRequest;
+    if (_allSongs) {
+      if (index < 0 || index >= _tracks.length || _tracks[index] != track) {
+        index = _tracks.indexOf(track);
+        if (index < 0) {
+          player.play(track);
+          return;
+        }
+      }
+      final start = math.max(0, index - 50);
+      final end = math.min(_tracks.length, start + 200);
+      final source = _loadedSongQuery;
+      player.play(
+        track,
+        queue: _tracks.sublist(start, end),
+        startIndex: index - start,
+        continuation: source != null && (end < _tracks.length || _next != null)
+            ? {'query': source.query, 'browse': source.browse, 'cursor': end}
+            : null,
+      );
+      return;
+    }
+    var queue = List.of(_tracks);
+    var selected = index;
+    Map<String, Object?>? continuation;
+    try {
+      if (_next != null || queue.length > 200) {
+        final firstPage = math.max(1, index ~/ 50);
+        final lastPage = math.min((_total + 49) ~/ 50, firstPage + 3);
+        final pages = await Future.wait([
+          for (var page = firstPage; page <= lastPage; page++)
+            _collectionPage(page),
+        ]);
+        final window = pages
+            .expand((page) => page.entries)
+            .map((entry) => entry.track)
+            .nonNulls
+            .map(displayDeviceTrack)
+            .toList();
+        final at = index - (firstPage - 1) * 50;
+        if (at >= 0 && at < window.length && window[at] == track) {
+          queue = window;
+          selected = at;
+          if (lastPage * 50 < pages.last.total) {
+            continuation = {
+              'kind': _kind.name,
+              'query': _query,
+              'parentKind': widget.parent?.name,
+              'collectionBrowse': ?_collectionBrowse,
+              'parentId': widget.entry?.id,
+              'cursor': lastPage + 1,
+            };
+          }
+        }
+      }
+    } on Exception {
+      // The visible page can still play if the catalog changed during the query.
+    }
+    if (mounted && request == _playRequest) {
+      if (_folderId case final folder?) {
+        continuation = {
+          ...?continuation,
+          'parentKind': 'folder',
+          'parentId': folder,
+        };
+      }
+      player.play(
+        track,
+        queue: queue,
+        startIndex: selected,
+        continuation: continuation,
+      );
+    }
+  }
+
+  Future<void> _scanDevice() async {
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      if (await widget.library.scanLibrary() == null) {
+        if (mounted) setState(() => _error = context.l10n.scanStartFailed);
+      }
+    } on Exception {
+      if (mounted) setState(() => _error = context.l10n.libraryActionFailed);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  void _openAlbum(Album album, Object heroTag) {
+    _playRequest++;
+    openAlbum(
+      context,
+      catalog: _albumCatalog,
+      source: DeviceAlbumCatalog.source,
+      album: album,
+      heroTag: heroTag,
+    );
+  }
+
+  void _open(LocalCollectionEntry entry) {
+    _playRequest++;
+    final parent = switch (_kind) {
+      LocalCollectionKind.albums => LocalCollectionParent.album,
+      LocalCollectionKind.artists => LocalCollectionParent.artist,
+      LocalCollectionKind.folders => LocalCollectionParent.folder,
+      LocalCollectionKind.genres => LocalCollectionParent.genre,
+      _ => LocalCollectionParent.playlist,
+    };
+    if (parent == LocalCollectionParent.artist) {
+      openDeviceArtist(
+        context,
+        library: widget.library,
+        entry: entry,
+        settings: deviceCollectionSettings(parent, entry),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      restoreDeviceLibraryRoute(
+        widget.library,
+        RouteSettings(
+          name: 'memory/local-collection',
+          arguments: {
+            'parent': parent.name,
+            'id': entry.id,
+            'title':
+                entry.title.isEmpty && parent == LocalCollectionParent.genre
+                ? context.l10n.libraryUnknownGenre
+                : entry.title,
+            'subtitle': entry.subtitle,
+            'count': entry.count,
+            'coverId': entry.coverId,
+            'editable': entry.editable,
+          },
+        ),
+      )!,
+    );
+  }
+
+  Future<void> _linkAction(Future<void> Function() action) async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await action();
+    } on Exception {
+      if (mounted) showEchoToast(context, context.l10n.linkFailure);
+    } finally {
+      _saving = false;
+    }
+  }
+
+  Future<void> _rename(LocalCollectionEntry entry) async {
+    final id = await editDevicePlaylist(
+      context,
+      entry: entry,
+      currentName: _entryTitle,
+    );
+    if (id != null && mounted) {
+      setState(() => _entryTitle = id.$2);
+    }
+  }
+
+  void _endSelection() => setState(() {
+    selecting = false;
+    selected.clear();
+  });
+
+  /// 能多选的列表（全部歌曲、我喜欢、可编辑歌单）里，长按曲目直接进入多选并选中它。
+  bool get _canSelect =>
+      widget.onSelectTrack == null &&
+      (_allSongs ||
+          _kind == LocalCollectionKind.liked ||
+          widget.entry?.editable == true);
+
+  void _selectFrom(Track track, Object key) {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      selecting = true;
+      selected
+        ..clear()
+        ..[key] = track;
+    });
+  }
+
+  Future<void> _editSelectedTags() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => LibraryTagBatch(
+          tracks: selected.values.toList(),
+          library: widget.library,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _endSelection();
+  }
+
+  Future<void> _addSelected() async {
+    final trackIds = {for (final track in selected.values) track.id}.toList();
+    if (await chooseDevicePlaylist(context, trackIds) && mounted) {
+      _endSelection();
+    }
+  }
+
+  Future<void> _removeSelected(LocalCollectionEntry entry) async {
+    final l10n = context.l10n;
+    final members = selected.keys.whereType<LocalPlaylistMember>().toList();
+    if (members.length > 1) {
+      final confirmed = await showEchoDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          content: Text(l10n.playlistRemoveCount(members.length)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(l10n.cancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(l10n.remove),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    if (await removeDevicePlaylistTracks(context, entry.id, members) &&
+        mounted) {
+      _endSelection();
+    }
+  }
+
+  Future<void> _addSongs(LocalCollectionEntry entry) async {
+    final ids = await Navigator.push<List<String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlaylistTrackPicker(
+          library: widget.library,
+          playlistId: entry.id,
+          title: _entryTitle ?? entry.title,
+        ),
+      ),
+    );
+    if (ids == null || ids.isEmpty || !mounted) return;
+    await addTracksToDevicePlaylist(context, entry.id, ids);
+  }
+
+  /// 歌单操作。[fromList] 为 true 时是在歌单列表里长按某一行，不在该歌单页内。
+  Future<void> _playlistActions(
+    LocalCollectionEntry entry, {
+    bool fromList = false,
+  }) async {
+    if (fromList) HapticFeedback.selectionClick();
+    final fileList = fromList ? entry.id.startsWith('files:') : _fileList;
+    final smart = entry.id.startsWith('local:rule:');
+    final title = fromList ? entry.title : _entryTitle ?? entry.title;
+    const tools = LocalLibraryTools();
+    Map<String, Object?>? rule;
+    if (smart) {
+      try {
+        rule = await tools.smartRule(entry.id);
+      } on Exception {
+        if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
+        return;
+      }
+      if (!mounted || rule == null) return;
+    }
+    final action = await showPlaylistActions(
+      context,
+      title: title,
+      cover: CoverImage(
+        CoverArt(
+          entry.id.hashCode,
+          localTrackId: fromList ? entry.coverId : _entryCover ?? entry.coverId,
+        ),
+        radius: 10,
+      ),
+      detail: context.l10n.trackCount(entry.count),
+      canPin: AppUpdates.isAndroid && !fileList && !smart,
+      canManageMissing: AppUpdates.isAndroid && !fileList && entry.editable,
+      canWriteNfc: !fileList && !smart && NfcMusicHost.of(context) != null,
+      canAdd: !smart,
+      canSelect: entry.editable,
+      canOrder: !smart,
+      canRename: !smart,
+      canExport: !smart,
+      canShare: !smart,
+      canCopy: true,
+      canChangeCover: !smart,
+      pinnedToHome: rule == null ? null : rule['pinned'] == true,
+      inPage: !fromList,
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case PlaylistAction.missing:
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LibraryRepairPage(
+              library: widget.library,
+              playlistId: entry.id,
+              playlistTitle: title,
+            ),
+          ),
+        );
+      case PlaylistAction.add:
+        if (fileList) {
+          unawaited(createFileList(context, id: entry.id, currentName: title));
+        } else {
+          unawaited(_addSongs(entry));
+        }
+      case PlaylistAction.select:
+        setState(() {
+          selecting = true;
+          selected.clear();
+        });
+      case PlaylistAction.order:
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => DevicePlaylistOrderPage(playlistId: entry.id),
+          ),
+        );
+      case PlaylistAction.export || PlaylistAction.share:
+        unawaited(
+          exportM3uPlaylist(
+            context,
+            entry,
+            title,
+            inPage: !fromList,
+            query: fromList ? '' : _query,
+            browse: fromList ? null : _collectionBrowse,
+            share: action == PlaylistAction.share,
+          ),
+        );
+      case PlaylistAction.shortcut:
+        unawaited(
+          pinCollectionPlayback(
+            context,
+            LocalCollectionParent.playlist,
+            entry.id,
+            title,
+          ),
+        );
+      case PlaylistAction.nfc:
+        unawaited(NfcMusicHost.write(context, 'playlist', entry.id, title));
+      case PlaylistAction.rules:
+        final name = await Navigator.push<String>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => SmartPlaylistPage(
+              initial: {...?rule, 'id': entry.id, 'name': title},
+            ),
+          ),
+        );
+        if (mounted && !fromList && name != null)
+          setState(() => _entryTitle = name);
+      case PlaylistAction.pinHome:
+        try {
+          if (!await tools.pinSmartPlaylist(
+                entry.id,
+                rule?['pinned'] != true,
+              ) &&
+              mounted) {
+            showEchoToast(context, context.l10n.libraryActionFailed);
+          }
+        } on Exception {
+          if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
+        }
+      case PlaylistAction.copy:
+        unawaited(copyDevicePlaylist(context, entry.id));
+      case PlaylistAction.cover:
+        final cover = await changeDevicePlaylistCover(context, entry.id);
+        if (mounted && !fromList && cover != null)
+          setState(() => _entryCover = cover);
+      case PlaylistAction.rename:
+        unawaited(
+          fromList ? editDevicePlaylist(context, entry: entry) : _rename(entry),
+        );
+      case PlaylistAction.delete:
+        unawaited(
+          deleteDevicePlaylist(context, entry, leave: !fromList, name: title),
+        );
+    }
+  }
+
+  Widget _selectionBar(AppLocalizations l10n, LocalCollectionEntry? entry) {
+    final c = EchoColors.of(context);
+    final ink = selected.isEmpty ? c.fg3 : c.fg;
+    Widget action(IconData icon, String label, VoidCallback onTap) =>
+        EchoIconButton(
+          icon: icon,
+          label: label,
+          iconSize: 22,
+          color: ink,
+          onTap: selected.isEmpty ? null : onTap,
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              l10n.playlistSelectedCount(selected.length),
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: c.fg,
+              ),
+            ),
+          ),
+          action(Icons.playlist_add_rounded, l10n.addToPlaylist, _addSelected),
+          if (entry?.editable == true)
+            action(
+              Icons.playlist_remove_rounded,
+              l10n.libraryRemoveFromPlaylist,
+              () => _removeSelected(entry!),
+            ),
+          action(Icons.edit_outlined, l10n.editTags, _editSelectedTags),
+          EchoIconButton(
+            icon: Icons.close_rounded,
+            label: l10n.cancel,
+            iconSize: 22,
+            onTap: _endSelection,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 首页标签：顺序和显示与否来自设置「曲库 · 曲库标签」，见 [LibraryTabLayout]。
+  List<LocalCollectionKind> _tabs = [
+    for (final tab in LibraryTab.values) tab.kind,
+  ];
+  static const _bar = 52.0,
+      _searchRow = SearchRevealRow.extent,
+      _selectRow = 48.0;
+
+  void _selectKind(LocalCollectionKind kind) {
+    if (_kind == kind) return;
+    selecting = false;
+    selected.clear();
+    _kind = kind;
+    if (_root && widget.startTab == null) {
+      _memory?.write('local/main/kind', kind.name);
+    }
+    _playRequest++;
+    _reload();
+  }
+
+  void _toggleSearch() {
+    final open = !_searching;
+    _searchOpen.value = open;
+    playSearchReveal(context, _revealMotion, open: open);
+    if (open) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_search.text.isNotEmpty) {
+      _search.clear();
+      _queryNow();
+    }
+  }
+
+  void _push(Widget page) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+
+  /// 页头「更多」：低频的整库操作收在这里，页头只留标签和三个图标。
+  Future<void> _moreActions() async {
+    final l10n = context.l10n;
+    final playlists = _kind == LocalCollectionKind.playlists;
+    final canSelect = _allSongs || _kind == LocalCollectionKind.liked;
+    final action = await showActionSheet<String>(
+      context,
+      title: l10n.localLibrary,
+      rows: [
+        if (playlists) ...[
+          ('new', Icons.add_rounded, l10n.newPlaylist),
+          ('smart', Icons.auto_awesome_outlined, l10n.librarySmartList),
+          ('files', Icons.description_outlined, l10n.libraryFileList),
+          ('m3u', Icons.file_download_outlined, l10n.playlistM3uImport),
+        ],
+        if (canSelect)
+          ('select', Icons.checklist_rounded, l10n.playlistSelectSongs),
+        ('unified', Icons.travel_explore_rounded, l10n.libraryUnifiedSearch),
+        if (_scanning && _scan?.id != null)
+          ('cancelScan', Icons.stop_rounded, l10n.cancel)
+        else
+          ('scan', Icons.radar_rounded, l10n.scanLocalMusic),
+        ('folders', Icons.folder_outlined, l10n.libraryFolderManage),
+        ('repair', Icons.healing_outlined, l10n.libraryRepair),
+      ],
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'new':
+        unawaited(editDevicePlaylist(context));
+      case 'smart':
+        _push(const SmartPlaylistPage());
+      case 'files':
+        unawaited(createFileList(context));
+      case 'm3u':
+        unawaited(importM3uPlaylist(context));
+      case 'select':
+        setState(() {
+          selecting = true;
+          selected.clear();
+        });
+      case 'unified':
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            settings: const RouteSettings(name: 'memory/library-search'),
+            builder: (_) => UnifiedSearchPage(library: widget.library),
+          ),
+        );
+      case 'scan':
+        if (!_starting) unawaited(_scanDevice());
+      case 'cancelScan':
+        unawaited(widget.library.cancelScan(_scan!.id!));
+      case 'folders':
+        _push(DeviceFoldersPage(library: widget.library));
+      case 'repair':
+        _push(LibraryRepairPage(library: widget.library));
+    }
+  }
+
+  /// 曲库首页的页头：吸顶毛玻璃，一行标签 + 排序 / 搜索 / 更多，
+  /// 搜索框和多选栏按需展开。与 [LibraryPage] 的页头同一套做法。
+  Widget _rootHeader(
+    AppLocalizations l10n,
+    Map<LocalCollectionKind, String> labels,
+  ) {
+    final top = MediaQuery.paddingOf(context).top;
+    return SliverPersistentHeader(
+      pinned: true,
+      delegate: FrostedHeaderDelegate(
+        extent: top + _bar + (selecting ? _selectRow : 0),
+        grow: _reveal,
+        growExtent: _searchRow,
+        frost: _frost,
+        child: Padding(
+          padding: EdgeInsets.only(top: top),
+          child: Column(
+            children: [
+              SizedBox(
+                height: _bar,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: MorphTabs(
+                          labels: [for (final k in _tabs) labels[k]!],
+                          index: math.max(0, _tabs.indexOf(_kind)),
+                          onChanged: (i) => _selectKind(_tabs[i]),
+                          gap: 16,
+                        ),
+                      ),
+                    ),
+                    if (!_genreList)
+                      LibraryBrowseButton(
+                        active:
+                            _browse.filtered ||
+                            _browse.sort != _defaultSort ||
+                            _browse.descending,
+                        onTap: _browseOptions,
+                      ),
+                    SearchToggleButton(
+                      open: _searchOpen,
+                      onTap: _toggleSearch,
+                      searchLabel: l10n.searchLibrary,
+                      closeLabel: l10n.cancel,
+                    ),
+                    EchoIconButton(
+                      icon: Icons.more_horiz_rounded,
+                      label: l10n.moreActions,
+                      onTap: _moreActions,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+              ),
+              SearchRevealRow(
+                animation: _reveal,
+                child: EchoSearchField(
+                  controller: _search,
+                  hint: l10n.searchLibrary,
+                  onChanged: _onQueryChanged,
+                  autofocus: true,
+                  maxLength: 256,
+                ),
+              ),
+              Presence(
+                visible: selecting,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: _selectionBar(l10n, null),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 首页标签下的一行小字：数量、扫描进度或出错重试。空库的扫描入口在列表占位里。
+  Widget _rootStatus(AppLocalizations l10n, String status) {
+    final c = EchoColors.of(context);
+    Widget link(String label, VoidCallback onTap) => Pressable(
+      scale: .96,
+      onTap: onTap,
+      semanticLabel: label,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w600,
+            color: c.fg,
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!selecting && !_blank(true))
+            Text(status, style: TextStyle(fontSize: 12.5, color: c.fg3)),
+          if (_error != null) link(l10n.retry, _reload),
+          if (_scan?.isFinished == true &&
+              _scan?.errorCode != null &&
+              _allSongs)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _scan?.errorCode == 'partialScan'
+                    ? l10n.someTracksUnreadable
+                    : l10n.scanFailed,
+                style: TextStyle(fontSize: 12.5, color: c.fg3),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 加载完、没出错，列表仍为空。此时由占位说明原因，页头不再重复数量小字。
+  bool _blank(bool pcFolders) =>
+      !_loading &&
+      !_scanning &&
+      !_starting &&
+      _error == null &&
+      !selecting &&
+      _total == 0 &&
+      _tracks.isEmpty &&
+      _entries.isEmpty &&
+      _albums.isEmpty &&
+      !_showLiked &&
+      // 文件夹页上方已列出电脑共享目录，本机为空时不再占位。
+      !(_root &&
+          _kind == LocalCollectionKind.folders &&
+          ConnectedDevice.of(context).controller != null &&
+          pcFolders);
+
+  /// 加载完仍没有内容时的占位，按所在位置给出原因和下一步；有内容或还在加载时为 null。
+  EchoEmptyState? _emptyState(AppLocalizations l10n, bool pcFolders) {
+    if (!_blank(pcFolders)) return null;
+    final query = _query.trim();
+    void clearSearch() {
+      _search.clear();
+      _queryNow();
+    }
+
+    if (_browse.filtered) {
+      return EchoEmptyState(
+        icon: Icons.filter_list_rounded,
+        title: l10n.noMatchingTracks,
+        secondary: query.isEmpty ? null : l10n.clearSearch,
+        onSecondary: clearSearch,
+        action: l10n.clearFilters,
+        onAction: () {
+          _rememberOptions(_kind, _browse.withoutFilters());
+          _playRequest++;
+          _reload();
+        },
+      );
+    }
+    if (query.isNotEmpty) {
+      return EchoEmptyState(
+        icon: Icons.search_rounded,
+        title: l10n.searchNoResultsTitle(query),
+        detail: l10n.searchNoResultsDetail,
+        secondary: l10n.clearSearch,
+        onSecondary: clearSearch,
+      );
+    }
+    final entry = widget.entry;
+    if (entry?.editable == true) {
+      return EchoEmptyState(
+        icon: Icons.queue_music_rounded,
+        title: l10n.emptyPlaylist,
+        detail: l10n.playlistEmptyDetail,
+        action: l10n.playlistAddSongs,
+        onAction: () => _addSongs(entry!),
+      );
+    }
+    final scan = l10n.scanLocalMusic;
+    void startScan() {
+      if (!_starting) unawaited(_scanDevice());
+    }
+
+    return switch (_kind) {
+      LocalCollectionKind.liked => EchoEmptyState(
+        icon: Icons.favorite_border_rounded,
+        title: l10n.emptyFavoritesTitle,
+        detail: l10n.emptyFavoritesDetail,
+      ),
+      LocalCollectionKind.recent ||
+      LocalCollectionKind.frequent => EchoEmptyState(
+        icon: Icons.history_rounded,
+        title: l10n.emptyRecentTitle,
+        detail: l10n.historyEmptyDetail,
+      ),
+      LocalCollectionKind.playlists when _root => EchoEmptyState(
+        icon: Icons.queue_music_rounded,
+        title: l10n.playlistNoTargets,
+        action: l10n.newPlaylist,
+        onAction: () => unawaited(editDevicePlaylist(context)),
+      ),
+      _ when _root || _kind == LocalCollectionKind.added => EchoEmptyState(
+        icon: Icons.library_music_outlined,
+        title: l10n.emptyLibraryTitle,
+        detail: l10n.emptyLibraryDetail,
+        action: scan,
+        onAction: startScan,
+        secondary: l10n.chooseFolder,
+        onSecondary: () => _push(DeviceFoldersPage(library: widget.library)),
+      ),
+      _ => EchoEmptyState(
+        icon: Icons.inbox_outlined,
+        title: l10n.emptyHereTitle,
+      ),
+    };
+  }
+
+  @override
+  void dispose() {
+    localCollectionChanges.removeListener(_refresh);
+    _debounce?.cancel();
+    _search.dispose();
+    _searchOpen.dispose();
+    _revealMotion.dispose();
+    _leave.dispose();
+    _sortMotion.dispose();
+    _position.dispose();
+    _frost.dispose();
+    unawaited(_scanEvents.cancel());
+    super.dispose();
+  }
+
+  /// 返回手势先退出多选、再收起搜索，都不在时才离开页面（标签根页即退出应用）。
+  @override
+  Widget build(BuildContext context) {
+    final next = _next;
+    _position.restore(
+      context,
+      '$_memoryKey/${_kind.name}/${Uri.encodeComponent(_query)}',
+      ready: !_loading && _error == null,
+      persist: _memory != null && _query.isEmpty,
+      loadMore: next == null ? null : () => _load(more: next),
+    );
+    return _buildPage(context);
+  }
+
+  Widget _buildPage(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: _searchOpen,
+    builder: (context, searching, page) => PopScope(
+      canPop: !selecting && !searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (selecting) {
+          _endSelection();
+        } else if (_searching) {
+          _toggleSearch();
+        }
+      },
+      child: page!,
+    ),
+    child: _page(context),
+  );
+
+  /// 文件夹详情：不是选曲、也不是从搜索进来时，换成封面叠放 + 播放胶囊的页头。
+  bool get _folderView => _folderId != null && !widget.focusSearch;
+
+  String _folderTitle(AppLocalizations l10n) =>
+      _entryTitle ??
+      (widget.entry!.title.isEmpty
+          ? l10n.libraryRootFolder
+          : widget.entry!.title);
+
+  /// 文件夹页的吸顶栏：返回、滚过页头后淡入的文件夹名、排序与搜索，搜索框按需展开。
+  Widget _folderHeader(AppLocalizations l10n) {
+    final c = EchoColors.of(context);
+    final top = MediaQuery.paddingOf(context).top;
+    return SliverPersistentHeader(
+      pinned: true,
+      delegate: FrostedHeaderDelegate(
+        extent: top + _bar,
+        grow: _reveal,
+        growExtent: _searchRow,
+        frost: _frost,
+        child: Padding(
+          padding: EdgeInsets.only(top: top),
+          child: Column(
+            children: [
+              SizedBox(
+                height: _bar,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 4),
+                    EchoIconButton(
+                      icon: Icons.chevron_left_rounded,
+                      iconSize: 32,
+                      label: l10n.back,
+                      onTap: () => Navigator.of(context).maybePop(),
+                    ),
+                    Expanded(
+                      child: ListenableBuilder(
+                        listenable: _scroll,
+                        builder: (context, child) => Opacity(
+                          opacity:
+                              (((_scroll.hasClients ? _scroll.offset : 0) -
+                                          64) /
+                                      32)
+                                  .clamp(0.0, 1.0),
+                          child: child,
+                        ),
+                        child: Text(
+                          _folderTitle(l10n),
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -.2,
+                            color: c.fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_choices.containsKey(_kind))
+                      EchoIconButton(
+                        label: l10n.libraryOriginalOrder,
+                        icon: Icons.restore_rounded,
+                        onTap: () {
+                          _rememberOptions(_kind, null);
+                          _playRequest++;
+                          _reload();
+                        },
+                      ),
+                    LibraryBrowseButton(
+                      active:
+                          _choices.containsKey(_kind) ||
+                          _browse.filtered ||
+                          _browse.sort != _defaultSort ||
+                          _browse.descending,
+                      onTap: _browseOptions,
+                    ),
+                    SearchToggleButton(
+                      open: _searchOpen,
+                      onTap: _toggleSearch,
+                      searchLabel: l10n.searchLibrary,
+                      closeLabel: l10n.cancel,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+              ),
+              SearchRevealRow(
+                animation: _reveal,
+                child: EchoSearchField(
+                  controller: _search,
+                  hint: l10n.searchLibrary,
+                  onChanged: _onQueryChanged,
+                  autofocus: true,
+                  maxLength: 256,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 页头下半：叠放封面、路径与统计，下面一行播放 / 随机。
+  Widget _folderSummary(AppLocalizations l10n, String status) {
+    final c = EchoColors.of(context);
+    final player = PlayerScope.of(context);
+    final entry = widget.entry!;
+    final coverId = _entryCover ?? entry.coverId;
+    final covers = <CoverArt>[];
+    final albums = <String>{};
+    if (coverId?.startsWith('playlist-cover:') != true) {
+      for (final track in _tracks) {
+        if (covers.length == 3) break;
+        if (albums.add(track.album.isEmpty ? track.id : track.album)) {
+          covers.add(track.cover);
+        }
+      }
+    }
+    if (covers.isEmpty) {
+      covers.add(CoverArt(entry.id.hashCode, localTrackId: coverId));
+    }
+    final complete = _next == null && !_loading && _error == null;
+    final formats = {for (final track in _tracks) track.quality.badge};
+    final plain = _error == null && !_scanning && (_total > 0 || _loading);
+    final meta = !plain
+        ? status
+        : [
+            l10n.trackCount(_total > 0 ? _total : entry.count),
+            if (complete && _tracks.isNotEmpty)
+              formatSpan(
+                _tracks.fold(Duration.zero, (sum, t) => sum + t.duration),
+                l10n,
+              ),
+          ].join(' · ');
+    final inFolder = _tracks.contains(player.track);
+    final (playIcon, playLabel) = !inFolder
+        ? (Icons.play_arrow_rounded, l10n.play)
+        : player.playing
+        ? (Icons.pause_rounded, l10n.pause)
+        : (Icons.play_arrow_rounded, l10n.resume);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        FolderHeading(
+          title: _folderTitle(l10n),
+          path: entry.subtitle.isEmpty ? entry.id : entry.subtitle,
+          covers: covers,
+          meta: meta,
+          quality: complete && formats.length == 1
+              ? _tracks.first.quality
+              : null,
+        ),
+        // 读取失败时重试入口展开淡入，恢复后收起。
+        Presence(
+          visible: _error != null,
+          child: Pressable(
+            scale: .96,
+            onTap: _reload,
+            semanticLabel: l10n.retry,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              child: Text(
+                l10n.retry,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: c.fg,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_tracks.isNotEmpty)
+          FolderActions(
+            playIcon: playIcon,
+            playLabel: playLabel,
+            onPlay: () => inFolder ? player.toggle() : _play(_tracks.first, 0),
+            onShuffle: _shuffleFolder,
+          )
+        else
+          const SizedBox(height: 18),
+      ],
+    );
+  }
+
+  /// 随机播放整个文件夹（含还没翻到的页，最多一千首）；打乱后的顺序不记作文件夹进度。
+  Future<void> _shuffleFolder() async {
+    final player = PlayerScope.read(context);
+    final request = ++_playRequest;
+    var pool = List.of(_tracks);
+    if (_next != null) {
+      try {
+        final pages = await Future.wait([
+          for (var page = 1; page <= math.min((_total + 49) ~/ 50, 20); page++)
+            _collectionPage(page),
+        ]);
+        pool = pages
+            .expand((page) => page.entries)
+            .map((entry) => entry.track)
+            .nonNulls
+            .map(displayDeviceTrack)
+            .toList();
+      } on Exception {
+        // Shuffle what is already on screen.
+      }
+    }
+    if (!mounted || request != _playRequest || pool.isEmpty) return;
+    pool.shuffle();
+    player.play(pool.first, queue: pool, startIndex: 0);
+  }
+
+  /// 定位正在播放：当前曲目还在没翻到的页里时，每次多读十页直到找到，最多约一万行。
+  Future<int?> _revealCurrent() async {
+    final track = PlayerScope.read(context).track;
+    if (track == null) return null;
+    for (var round = 0; round < 20; round++) {
+      final i = _tracks.indexOf(track);
+      if (i >= 0) return i;
+      final next = _next;
+      if (next == null || _error != null || !mounted) return null;
+      await _load(more: next, batch: 10);
+      if (_next == next) return null;
+    }
+    return null;
+  }
+
+  Widget _page(BuildContext context) {
+    final l10n = context.l10n;
+    final c = EchoColors.of(context);
+    final player = PlayerScope.of(context);
+    final padding = MediaQuery.paddingOf(context);
+    final status =
+        _error ??
+        (_scanning
+            ? l10n.scanningTrackCount(_scan?.scannedCount ?? 0)
+            : _loading
+            ? l10n.loading
+            : _total > 0 && _albumGrid
+            ? l10n.libraryAlbumTotal(_total)
+            : _total > 0 && (_groupList || _genreList || _playlistList)
+            ? '${_scopeLabel(l10n)} · $_total'
+            : _total > 0
+            ? l10n.libraryTrackTotal(_total)
+            : _root && _allSongs && _query.isEmpty && !_browse.filtered
+            ? l10n.scanMusicOrChooseFolder
+            : l10n.libraryNoEntries);
+    final labels = {
+      LocalCollectionKind.songs: l10n.tracks,
+      LocalCollectionKind.albums: l10n.albums,
+      LocalCollectionKind.artists: l10n.libraryArtists,
+      LocalCollectionKind.folders: l10n.folders,
+      LocalCollectionKind.genres: l10n.libraryGenres,
+      LocalCollectionKind.liked: l10n.libraryFavorites,
+      LocalCollectionKind.playlists: l10n.playlists,
+    };
+    final homeTitle = switch (widget.initialKind) {
+      LocalCollectionKind.recent => l10n.libraryRecentPlayback,
+      LocalCollectionKind.added => l10n.recentlyAdded,
+      LocalCollectionKind.frequent => l10n.mostPlayedTracks,
+      _ => null,
+    };
+    final entry = widget.entry;
+    final remote = ConnectedDevice.of(context).controller;
+    final session = remote?.companion;
+    final pc = remote?.connectedDevice;
+    final canSend =
+        session != null &&
+        pc?.canControlPlayback == true &&
+        pc?.capabilities['songTransfers'] != false;
+    final canCast =
+        pc?.canControlPlayback == true && session?.phoneLibrary != null;
+    final list = CustomScrollView(
+      controller: _scroll,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        // 没有固定页头的子页：快照放最前，盖在各行之上。
+        if (!_root && !_folderView) SortGhosts.sliver(motion: _sortMotion),
+        if (_root) ...[
+          _rootHeader(l10n, labels),
+          SortGhosts.sliver(motion: _sortMotion),
+          if (_kind == LocalCollectionKind.folders && remote != null)
+            PcLibraryFolders(
+              remote: remote,
+              query: _query,
+              library: widget.library,
+            ),
+          SliverToBoxAdapter(child: _rootStatus(l10n, status)),
+        ] else if (_folderView) ...[
+          _folderHeader(l10n),
+          SortGhosts.sliver(motion: _sortMotion),
+          SliverToBoxAdapter(child: _folderSummary(l10n, status)),
+        ] else
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, padding.top + 12, 20, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      if (!_root)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 2),
+                          child: EchoIconButton(
+                            icon: Icons.chevron_left_rounded,
+                            iconSize: 32,
+                            label: l10n.back,
+                            onTap: () => Navigator.of(context).maybePop(),
+                          ),
+                        ),
+                      Expanded(
+                        child: Text(
+                          _entryTitle ??
+                              (widget.parent == LocalCollectionParent.folder &&
+                                      entry?.title.isEmpty == true
+                                  ? l10n.libraryRootFolder
+                                  : entry?.title) ??
+                              homeTitle ??
+                              l10n.localLibrary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -.3,
+                            color: c.fg,
+                          ),
+                        ),
+                      ),
+                      if (entry != null &&
+                          _canManagePlaylist(entry) &&
+                          !selecting)
+                        EchoIconButton(
+                          icon: Icons.more_horiz_rounded,
+                          label: l10n.moreActions,
+                          onTap: () => _playlistActions(entry!),
+                        ),
+                      if (_scopedSongs && _choices.containsKey(_kind))
+                        EchoIconButton(
+                          label: l10n.libraryOriginalOrder,
+                          icon: Icons.restore_rounded,
+                          onTap: () {
+                            _rememberOptions(_kind, null);
+                            _playRequest++;
+                            _reload();
+                          },
+                        ),
+                      if (_allSongs ||
+                          _albumGrid ||
+                          _groupList ||
+                          _playlistList ||
+                          _scopedSongs)
+                        LibraryBrowseButton(
+                          active:
+                              (_scopedSongs && _choices.containsKey(_kind)) ||
+                              _browse.filtered ||
+                              _browse.sort != _defaultSort ||
+                              _browse.descending,
+                          onTap: _browseOptions,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  EchoSearchField(
+                    controller: _search,
+                    hint: l10n.searchLibrary,
+                    onChanged: _onQueryChanged,
+                    autofocus: widget.focusSearch,
+                    maxLength: 256,
+                  ),
+                  Presence(
+                    visible: selecting,
+                    child: _selectionBar(l10n, entry),
+                  ),
+                  if (_kind == LocalCollectionKind.playlists)
+                    Wrap(
+                      spacing: 12,
+                      children: [
+                        TextButton(
+                          onPressed: () => editDevicePlaylist(context),
+                          child: Text(l10n.newPlaylist),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SmartPlaylistPage(),
+                            ),
+                          ),
+                          child: Text(l10n.librarySmartList),
+                        ),
+                        TextButton(
+                          onPressed: () => createFileList(context),
+                          child: Text(l10n.libraryFileList),
+                        ),
+                        TextButton(
+                          onPressed: () => importM3uPlaylist(context),
+                          child: Text(l10n.playlistM3uImport),
+                        ),
+                      ],
+                    ),
+                  if (!selecting && !_blank(remote != null))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(
+                        status,
+                        style: TextStyle(fontSize: 12.5, color: c.fg3),
+                      ),
+                    ),
+                  // 重试与扫描失败说明出现、消失时展开收起。
+                  Presence(
+                    visible: _error != null,
+                    child: TextButton(
+                      onPressed: _reload,
+                      child: Text(l10n.retry),
+                    ),
+                  ),
+                  Presence(
+                    visible:
+                        _scan?.isFinished == true &&
+                        _scan?.errorCode != null &&
+                        _allSongs,
+                    child: Text(
+                      _scan?.errorCode == 'partialScan'
+                          ? l10n.someTracksUnreadable
+                          : l10n.scanFailed,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_artistAlbums case final albums?)
+          SliverToBoxAdapter(
+            child: ArtistAbout(
+              name: entry!.title,
+              albums: albums,
+              heading: (context, portrait) => portrait == null
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: SizedBox.square(
+                        dimension: 112,
+                        child: ClipOval(
+                          child: ArtistPortrait(
+                            source: portrait,
+                            fallback: CoverImage(
+                              CoverArt(
+                                entry.id.hashCode,
+                                localTrackId: entry.coverId,
+                              ),
+                              radius: 0,
+                              border: false,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        if (_albumGrid)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            sliver: SliverGrid(
+              gridDelegate: artworkGridDelegate(
+                context,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 10,
+                childAspectRatio: .7,
+              ),
+              delegate: SliverChildBuilderDelegate((context, i) {
+                final album = _albums[i];
+                final tag = ('album-device', album.id);
+                return _slot(
+                  album.id ?? (album.title, album.artist),
+                  AlbumTile(
+                    album: album,
+                    heroTag: tag,
+                    onTap: () => _openAlbum(album, tag),
+                    onLongPress: () => showAlbumActions(
+                      context,
+                      catalog: _albumCatalog,
+                      source: DeviceAlbumCatalog.source,
+                      album: album,
+                    ),
+                  ),
+                );
+              }, childCount: _albums.length),
+            ),
+          ),
+        SliverList.builder(
+          itemCount: _entries.length + (_showLiked ? 1 : 0),
+          itemBuilder: (context, i) {
+            if (_showLiked) {
+              if (i == 0) {
+                return _slot(
+                  #liked,
+                  ListTile(
+                    leading: const SizedBox.square(
+                      dimension: 44,
+                      child: PlaylistCover(
+                        covers: [],
+                        radius: 10,
+                        favorites: true,
+                      ),
+                    ),
+                    title: Text(l10n.likedPlaylist),
+                    subtitle: Text(l10n.trackCount(_likedCount!)),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openLiked,
+                  ),
+                );
+              }
+              i--;
+            }
+            final group = _entries[i];
+            return _slot(
+              group.id,
+              ListTile(
+                leading: SizedBox.square(
+                  dimension: 44,
+                  child: CoverImage(
+                    CoverArt(group.id.hashCode, localTrackId: group.coverId),
+                  ),
+                ),
+                title: Text(
+                  group.title.isEmpty && _kind == LocalCollectionKind.folders
+                      ? l10n.libraryRootFolder
+                      : group.title.isEmpty &&
+                            _kind == LocalCollectionKind.genres
+                      ? l10n.libraryUnknownGenre
+                      : group.title.isEmpty
+                      ? l10n.unknownTrack
+                      : group.title,
+                ),
+                subtitle: Text(
+                  [
+                    if (group.subtitle.isNotEmpty) group.subtitle,
+                    l10n.trackCount(group.count),
+                  ].join(' · '),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _open(group),
+                onLongPress: _playlistList && _canManagePlaylist(group)
+                    ? () => _playlistActions(group, fromList: true)
+                    : null,
+              ),
+            );
+          },
+        ),
+        ListenableBuilder(
+          listenable: _leave,
+          builder: (context, _) => SliverVariedExtentList.builder(
+            key: _trackList,
+            itemExtentBuilder: (index, _) {
+              if (_leave.key == null || index >= _tracks.length) {
+                return TrackTile.extent;
+              }
+              final member = index < _playlistMembers.length
+                  ? _playlistMembers[index]
+                  : null;
+              return _leave.extentOf(
+                member ?? _tracks[index].id,
+                TrackTile.extent,
+              );
+            },
+            itemCount: _tracks.length,
+            itemBuilder: (context, index) {
+              final track = _tracks[index];
+              final member = index < _playlistMembers.length
+                  ? _playlistMembers[index]
+                  : null;
+              final key = member ?? track.id;
+              if (selecting) {
+                final on = selected.containsKey(key);
+                return _slot(
+                  key,
+                  TrackTile(
+                    track: track,
+                    isCurrent: player.track == track,
+                    playing: player.playing,
+                    rightPadding: 4,
+                    onTap: () => setState(() {
+                      if (on) {
+                        selected.remove(key);
+                      } else {
+                        selected[key] = track;
+                      }
+                    }),
+                    trailing: SelectMark(selected: on),
+                  ),
+                );
+              }
+              return _slot(
+                key,
+                _leave.wrap(
+                  key,
+                  TrackTile.extent,
+                  TrackTile(
+                    track: track,
+                    isCurrent: player.track == track,
+                    playing: player.playing,
+                    subtitle: widget.onSelectTrack != null
+                        ? Text(
+                            [
+                              track.artist,
+                              track.folder,
+                              track.quality.codec,
+                            ].where((s) => s.isNotEmpty).join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : null,
+                    onTap: () => _play(track, index),
+                    onLongPress: _canSelect
+                        ? () => _selectFrom(track, key)
+                        : null,
+                    onMore: widget.onSelectTrack != null
+                        ? null
+                        : () => showTrackMenu(
+                            context,
+                            track: track,
+                            source: LibrarySource(
+                              id: 'device',
+                              name: l10n.local,
+                              kind: SourceKind.device,
+                              trackCount: _total,
+                            ),
+                            onVersions: track.id.startsWith('file:')
+                                ? null
+                                : () => selectVersion(context, track),
+                            // 「收藏」列表里取消收藏：这一行收起后离开列表。
+                            onFavorite: _kind == LocalCollectionKind.liked
+                                ? () async {
+                                    await afterSheetCloses(this.context);
+                                    if (!mounted) return;
+                                    await _leave.remove(
+                                      this.context,
+                                      key,
+                                      () async =>
+                                          await toggleDeviceFavorite(
+                                            this.context,
+                                            track.id,
+                                          ) ==
+                                          false,
+                                    );
+                                  }
+                                : () async {
+                                    await toggleDeviceFavorite(
+                                      context,
+                                      track.id,
+                                    );
+                                  },
+                            onPlaylist: () async {
+                              await chooseDevicePlaylist(context, [track.id]);
+                            },
+                            onShare: () => _linkAction(
+                              () => shareDeviceAudio(context, track.id),
+                            ),
+                            onSendTrack:
+                                canSend && !track.id.startsWith('file:')
+                                ? () => _linkAction(
+                                    () => sendLocalTrack(
+                                      context,
+                                      remote!,
+                                      track.id,
+                                      expectedSession: session,
+                                    ),
+                                  )
+                                : null,
+                            onCastTrack:
+                                canCast && !track.id.startsWith('file:')
+                                ? () => _linkAction(() async {
+                                    await castLocalTrack(
+                                      context,
+                                      remote!,
+                                      track.id,
+                                      expectedSession: session,
+                                    );
+                                  })
+                                : null,
+                            onRemoveFromPlaylist:
+                                entry?.editable == true && member != null
+                                ? () => _leave.remove(
+                                    this.context,
+                                    key,
+                                    () => removeDevicePlaylistTrack(
+                                      this.context,
+                                      entry!.id,
+                                      member,
+                                    ),
+                                  )
+                                : _fileList
+                                ? () => _leave.remove(
+                                    this.context,
+                                    key,
+                                    () => removeFilePlaylistTrack(
+                                      this.context,
+                                      entry!.id,
+                                      track.id,
+                                    ),
+                                  )
+                                : null,
+                          ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        if (_emptyState(l10n, remote != null) case final empty?) empty.sliver(),
+        if (_next case final offset?)
+          SliverToBoxAdapter(
+            child: Center(
+              child: TextButton(
+                onPressed: _loading ? null : () => _load(more: offset),
+                child: Text(l10n.loadMore),
+              ),
+            ),
+          ),
+        // 键盘高度只由这一小块订阅：键盘升降的每一帧不重建整页。
+        SliverToBoxAdapter(
+          child: Builder(
+            builder: (context) => SizedBox(
+              height:
+                  padding.bottom + MediaQuery.viewInsetsOf(context).bottom + 12,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (selecting || _tracks.isEmpty) return list;
+    final current = player.track;
+    final index = current == null ? -1 : _tracks.indexOf(current);
+    return Stack(
+      children: [
+        list,
+        // 键盘高度和搜索开关只由浮钮这一块订阅。
+        ValueListenableBuilder<bool>(
+          valueListenable: _searchOpen,
+          builder: (context, searching, _) {
+            final bottom =
+                padding.bottom + MediaQuery.viewInsetsOf(context).bottom;
+            return Positioned(
+              right: 14,
+              bottom: bottom + 12,
+              child: ListJumpButtons(
+                scroll: _scroll,
+                list: _trackList,
+                itemExtent: TrackTile.extent,
+                current: index < 0 ? null : index,
+                reveal: index < 0 && current != null && _next != null
+                    ? _revealCurrent
+                    : null,
+                topInset:
+                    padding.top +
+                    (_root || _folderView ? _bar : 0) +
+                    (searching && (_root || _folderView) ? _searchRow : 0) +
+                    (_root && selecting ? _selectRow : 0),
+                bottomInset: bottom,
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}

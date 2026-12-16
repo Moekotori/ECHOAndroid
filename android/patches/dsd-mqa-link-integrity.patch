@@ -1,0 +1,582 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/TagTailReader.kt b/core/data/src/main/java/app/echo/android/data/TagTailReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/TagTailReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/TagTailReader.kt
+@@ -7,6 +7,7 @@
+ /** Random access is a capability that decorators must preserve, not a concrete stream type. */
+ internal interface TagTailReader {
+     val canReadTail: Boolean get() = true
++    val tagLength: Long? get() = null
+     fun tail(count: Int): ByteArray?
+ }
+ 
+@@ -30,3 +31,11 @@
+         else -> if (requireSeekable) throw IOException("Audio tag tail is unavailable") else null
+     }
+ }
++
++/** Asset length follows its slice instead of exposing the containing file. */
++internal fun audioTagLength(input: InputStream, prefixBytes: Int = 0): Long? = when (input) {
++    is TagTailReader -> input.tagLength
++    is FileInputStream -> runCatching { input.channel.size() }.getOrNull()?.takeIf { it > 0L }
++    is java.io.ByteArrayInputStream -> input.available().toLong() + prefixBytes
++    else -> null
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalTagInput.kt b/core/data/src/main/java/app/echo/android/data/LocalTagInput.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalTagInput.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalTagInput.kt
+@@ -22,6 +22,10 @@
+     val seekable = try { channel.position(); true } catch (_: IOException) { false }
+     return object : FilterInputStream(stream), TagTailReader {
+         override val canReadTail = seekable
++        override val tagLength: Long? get() {
++            val physical = if (seekable) runCatching { channel.size() - start }.getOrNull()?.takeIf { it > 0L } else null
++            return if (length >= 0L) physical?.let { minOf(it, length) } ?: length else physical
++        }
+         override fun tail(count: Int): ByteArray? {
+             if (!seekable) return null
+             val available = if (length >= 0) length else channel.size() - start
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalScanMetadata.kt b/core/data/src/main/java/app/echo/android/data/LocalScanMetadata.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalScanMetadata.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalScanMetadata.kt
+@@ -21,6 +21,7 @@
+         override fun skip(count: Long): Long = checkRead { `in`.skip(count) }
+         override val canReadTail: Boolean get() =
+             input is java.io.FileInputStream || (input as? TagTailReader)?.canReadTail == true
++        override val tagLength: Long? get() = audioTagLength(input)
+         override fun tail(count: Int): ByteArray? = checkRead { readTagTail(input, count) }
+     }
+     return checked.use {
+diff --git a/core/data/src/main/java/app/echo/android/data/RandomAccessTagInput.kt b/core/data/src/main/java/app/echo/android/data/RandomAccessTagInput.kt
+--- a/core/data/src/main/java/app/echo/android/data/RandomAccessTagInput.kt
++++ b/core/data/src/main/java/app/echo/android/data/RandomAccessTagInput.kt
+@@ -9,6 +9,7 @@
+     private val checkActive: () -> Unit = {},
+     private val readRange: (Long, Int) -> ByteArray,
+ ) : InputStream(), TagTailReader {
++    override val tagLength: Long get() = length
+     private var position = 0L
+     private var cacheStart = -1L
+     private var cache = ByteArray(0)
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt b/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
+@@ -22,15 +22,17 @@
+     internal const val MaxSourceRateHz = 49_152_000
+ 
+     fun read(prefix: ByteArray, input: InputStream): EchoDsdScanInfo? =
+-        read(PrefixBytes(prefix, prefix.size, input))
+-
+-    fun read(input: InputStream): EchoDsdScanInfo? {
++        read(PrefixBytes(prefix, prefix.size, input), audioTagLength(input, prefix.size))
++
++    fun read(input: InputStream): EchoDsdScanInfo? = read(input, audioTagLength(input))
++
++    private fun read(input: InputStream, physicalLength: Long?): EchoDsdScanInfo? {
+         val header = ByteArray(92)
+         val read = readFully(input, header)
+         if (read < 16) return null
+         if (isDsf(header)) {
+             if (read < 92) return null
+-            return readDsf(header, input)
++            return readDsf(header, input, physicalLength)
+         }
+         if (isDff(header)) {
+             return readDff(PrefixBytes(header, read, input))
+@@ -44,7 +46,7 @@
+     private fun isDff(header: ByteArray): Boolean =
+         fourcc(header, 0) == "FRM8" && header.size >= 16 && fourcc(header, 12) == "DSD "
+ 
+-    private fun readDsf(header: ByteArray, rest: InputStream): EchoDsdScanInfo? {
++    private fun readDsf(header: ByteArray, rest: InputStream, physicalLength: Long?): EchoDsdScanInfo? {
+         if (fourcc(header, 28) != "fmt " || u64le(header, 32) != 52L) return null
+         if (u32le(header, 40) != 1L || u32le(header, 44) != 0L) return null
+         val channels = u32le(header, 52).toInt()
+@@ -58,12 +60,18 @@
+         val dataChunkSize = u64le(header, 84)
+         if (sampleCount <= 0L || fourcc(header, 80) != "data" ||
+             fileSize < 92L || dataChunkSize !in 13L..(fileSize - 80L)) return null
++        val audioEnd = 80L + dataChunkSize
++        if (physicalLength != null && audioEnd > physicalLength) throw TruncatedDsfException()
+         val bytesPerChannel = (dataChunkSize - 12L) / channels
+         if ((sampleCount - 1L) / 8L >= bytesPerChannel) return null
+         val durationMs = sampleCount / dsdRateHz * 1000L + sampleCount % dsdRateHz * 1000L / dsdRateHz
++        val payloadStart = if (physicalLength == null) {
++            if (rest.read() < 0) throw TruncatedDsfException()
++            93L
++        } else 92L
+         val id3Offset = u64le(header, 20)
+-        val tags = if (id3Offset >= 80L + dataChunkSize && id3Offset <= fileSize - 10L &&
+-            skipExact(rest, id3Offset - 92L)) {
++        val tags = if (id3Offset >= audioEnd && id3Offset <= fileSize - 10L &&
++            skipExact(rest, id3Offset - payloadStart)) {
+             readDsdId3(rest)
+         } else null
+         return EchoDsdScanInfo(durationMs, dsdRateHz, channels, "audio/dsf", tags)
+@@ -325,3 +333,5 @@
+         return out
+     }
+ }
++
++internal class TruncatedDsfException : java.io.IOException("DSF audio payload is truncated")
+diff --git a/core/data/src/main/java/app/echo/android/data/ScanMetadataReads.kt b/core/data/src/main/java/app/echo/android/data/ScanMetadataReads.kt
+--- a/core/data/src/main/java/app/echo/android/data/ScanMetadataReads.kt
++++ b/core/data/src/main/java/app/echo/android/data/ScanMetadataReads.kt
+@@ -14,6 +14,8 @@
+         readScanMetadata(input, reader)
+     } catch (cancelled: CancellationException) {
+         throw cancelled
++    } catch (truncated: TruncatedDsfException) {
++        throw truncated
+     } catch (_: Exception) {
+         failed = true
+         null
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -600,7 +600,7 @@
+     ): DocumentAudioMetadata {
+         val reads = ScanMetadataReads()
+         val container = if (LocalAudioContainerMetadata.supports(mimeType, displayName)) {
+-            reads.optional({ contentResolver.openInputStream(uri) }, LocalAudioContainerMetadata::read)
++            reads.optional({ contentResolver.openLocalTagInput(uri) }, LocalAudioContainerMetadata::read)
+         } else null
+         val inspection = if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, displayName)) {
+             reads.optional({ contentResolver.openLocalTagInput(uri) }, ::inspectLocalAudioTags)
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -931,6 +931,8 @@
+             return tagged.withFastPathSampleRate(existingTrack, readSampleRate, ::readSampleRateHz)
+         } catch (cancelled: CancellationException) {
+             throw cancelled
++        } catch (truncated: TruncatedDsfException) {
++            throw truncated
+         } catch (error: Exception) {
+             Log.w(TAG, "Cannot read MediaStore metadata; retaining existing tags for retry.", error)
+             return entity.copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)
+@@ -968,12 +970,21 @@
+             Log.d(TAG, "Unable to read audio tags for $contentUri.", error)
+         }.getOrNull()
+ 
++    internal fun readMqaForBackfill(contentUri: String): Boolean? = try {
++        val result = readScanMetadata(openMetadataInput(contentUri), ::inspectLocalAudioTags)
++        if (result.tailReadFailed) null else result.tags?.mqa == true
++    } catch (cancelled: CancellationException) {
++        throw cancelled
++    } catch (_: Exception) {
++        null
++    }
++
+     internal fun isLocalFileTagBackfillComplete(): Boolean = localFileTagBackfillMarker().exists()
+ 
+     internal fun readExtendedScanMetadata(track: LibraryTrackEntity): LocalAudioContainerInfo? {
+         val sourceUri = CueSheetPolicy.playbackUri(track.contentUri)
+         val info = try {
+-            contentResolver.openInputStream(Uri.parse(sourceUri))?.use(LocalAudioContainerMetadata::read)
++            contentResolver.openLocalTagInput(Uri.parse(sourceUri))?.use(LocalAudioContainerMetadata::read)
+         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+         val tags = mergeAudioTags(info?.tags, if (LocalAudioTagReadPolicy.prefersFileTags(track.mimeType, track.fileName)) {
+             readAudioTagsFromUri(sourceUri, track.mimeType)
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -90,7 +90,7 @@
+                 scanner::readExtendedScanMetadata, scanner::persistLocalArtwork)
+             backfillMqaTags(database, appContext.filesDir) { row, sourceUri ->
+                 if (LocalAudioTagReadPolicy.prefersFileTags(row.mimeType, row.fileName ?: sourceUri)) {
+-                    scanner.readAudioTagsFromUri(sourceUri, row.mimeType)?.mqa == true
++                    scanner.readMqaForBackfill(sourceUri)
+                 } else false
+             }
+         }
+@@ -1023,10 +1023,12 @@
+         val stamped = latest.copy(
+             sizeBytes = written.sizeBytes,
+             dateModifiedSeconds = written.dateModifiedSeconds,
++            mqa = written.tags?.mqa ?: latest.mqa,
+         ).withFingerprint()
+         if (stamped.fingerprint == latest.fingerprint &&
+             stamped.sizeBytes == latest.sizeBytes &&
+-            stamped.dateModifiedSeconds == latest.dateModifiedSeconds
++            stamped.dateModifiedSeconds == latest.dateModifiedSeconds &&
++            stamped.mqa == latest.mqa
+         ) {
+             return
+         }
+diff --git a/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt b/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt
+--- a/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt
++++ b/core/data/src/main/java/app/echo/android/data/MqaTagBackfill.kt
+@@ -11,24 +11,35 @@
+ internal suspend fun backfillMqaTags(
+     database: EchoLibraryDatabase,
+     directory: File,
+-    read: (LibraryTrackEntity, String) -> Boolean,
++    read: (LibraryTrackEntity, String) -> Boolean?,
+ ) {
+-    val marker = File(directory, "local-mqa-tags-v1")
++    val marker = File(directory, "local-mqa-tags-v2")
+     if (marker.exists()) return
+     val dao = database.trackDao()
+     var after = ""
++    var readFailed = false
+     while (true) {
+         coroutineContext.ensureActive()
+         val page = dao.getMqaBackfillPage(after, 32)
+         if (page.isEmpty()) break
+ 
+-        val checked = HashMap<String, Boolean>()
++        val checked = HashMap<String, Boolean?>()
++        val unreadable = ArrayList<LibraryTrackEntity>()
+         val tagged = page.filter { track ->
+             coroutineContext.ensureActive()
+             val sourceUri = CueSheetPolicy.playbackUri(track.contentUri)
+-            checked.getOrPut(sourceUri) { read(track, sourceUri) }
++            if (!checked.containsKey(sourceUri)) checked[sourceUri] = read(track, sourceUri)
++            val mqa = checked[sourceUri]
++            if (mqa == null) unreadable += track
++            mqa == true
+         }
+-        if (tagged.isNotEmpty()) database.withTransaction {
++        if (unreadable.isNotEmpty()) readFailed = true
++        if (tagged.isNotEmpty() || unreadable.isNotEmpty()) database.withTransaction {
++            for (track in unreadable) {
++                dao.retryMqaReadIfUnchanged(
++                    track.id, track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.lastSeenScanRunId,
++                )
++            }
+             for (track in tagged) {
+                 dao.markMqaIfUnchanged(
+                     track.id, track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.lastSeenScanRunId,
+@@ -38,5 +49,5 @@
+         after = page.last().id
+         yield()
+     }
+-    runCatching { marker.writeText("1") }
++    if (!readFailed) runCatching { marker.writeText("1") }
+ }
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoDsdRates.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoDsdRates.kt
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoDsdRates.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoDsdRates.kt
+@@ -10,12 +10,18 @@
+     const val DopDsd256Hz = 705_600
+     const val DopDsd512Hz = 1_411_200
+ 
+-    fun familyLabel(dsdRateHz: Int): String? {
+-        if (dsdRateHz < Dsd64Hz || dsdRateHz % Dsd64Hz != 0) return null
+-        return "DSD${(dsdRateHz / Dsd64Hz) * 64}"
++    private fun familyMultiplier(rate: Int): Int? =
++        multiplier(rate, 44_100) ?: multiplier(rate, 48_000)
++
++    private fun multiplier(rate: Int, clock: Int): Int? {
++        if (rate <= 0 || rate % clock != 0) return null
++        val ratio = rate / clock
++        return ratio.takeIf { it >= 64 && (it and (it - 1)) == 0 }
+     }
+ 
+-    fun isDsdRate(hz: Int): Boolean = familyLabel(hz) != null
++    fun familyLabel(dsdRateHz: Int): String? = familyMultiplier(dsdRateHz)?.let { "DSD$it" }
++
++    fun isDsdRate(hz: Int): Boolean = familyMultiplier(hz) != null
+ 
+     fun decoderPcmRateHz(dsdRateHz: Int): Int = if (dsdRateHz > 0) dsdRateHz / 8 else dsdRateHz
+ 
+@@ -33,14 +39,8 @@
+ 
+     /** 16 DSD bits per 24-bit DoP frame; the USB clock must accept this exact carrier rate. */
+     fun dopSampleRateHz(dsdRateHz: Int): Int? {
+-        if (!isDsdRate(dsdRateHz)) return null
+-        return when (dsdRateHz / 16) {
+-            DopDsd64Hz -> DopDsd64Hz
+-            DopDsd128Hz -> DopDsd128Hz
+-            DopDsd256Hz -> DopDsd256Hz
+-            DopDsd512Hz -> DopDsd512Hz
+-            else -> null
+-        }
++        val ratio = familyMultiplier(dsdRateHz) ?: return null
++        return if (ratio in 64..512) dsdRateHz / 16 else null
+     }
+ 
+     fun dopSampleRateFromDecoderPcm(decoderPcmRateHz: Int): Int? =
+diff --git a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+@@ -356,7 +356,7 @@
+     val mimeCodec = codecLabel(mimeType)
+     val sourceRate = sourceSampleRateHz?.takeIf { it > 0 }
+     val formatRate = formatSampleRateHz?.takeIf { it > 0 }
+-    val sourceIsDsd = mimeCodec == "DSD" ||
++    val sourceIsDsd = mimeCodec == "DSD" || mimeCodec == "WavPack DSD" ||
+         EchoDsdMime.isDecoderMime(mimeType) ||
+         LibraryPlaybackSupport.isDsd(mimeType, mediaUri) ||
+         (sourceRate != null && EchoDsdRates.isDsdRate(sourceRate))
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoLinkPlaybackUri.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoLinkPlaybackUri.kt
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoLinkPlaybackUri.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoLinkPlaybackUri.kt
+@@ -1,6 +1,7 @@
+ package app.echo.android.model.playback
+ 
+ import app.echo.android.model.library.LibrarySource
++import app.echo.android.model.library.CueSheetPolicy
+ import java.net.URLDecoder
+ import java.net.URLEncoder
+ import java.nio.charset.StandardCharsets
+@@ -29,14 +30,14 @@
+ 
+     fun trackIdFromPersistUri(uri: String): String? {
+         if (!uri.startsWith(PersistUriPrefix)) return null
+-        return decodeSegment(uri.removePrefix(PersistUriPrefix).substringBefore(SourceParameter)).takeIf { it.isNotBlank() }
++        return decodeSegment(uri.removePrefix(PersistUriPrefix).substringBefore('#').substringBefore(SourceParameter)).takeIf { it.isNotBlank() }
+     }
+ 
+     fun sourceKey(mediaId: String, uri: String): String? = when {
+         mediaId.startsWith(ScopedMediaIdPrefix) ->
+             decodeSegment(mediaId.removePrefix(ScopedMediaIdPrefix).substringBefore('/')).takeIf { it.isNotBlank() }
+         uri.startsWith(PersistUriPrefix) ->
+-            decodeSegment(uri.substringAfter(SourceParameter, "")).takeIf { it.isNotBlank() }
++            decodeSegment(uri.substringBefore('#').substringAfter(SourceParameter, "")).takeIf { it.isNotBlank() }
+         else -> null
+     }
+ 
+@@ -51,8 +52,13 @@
+ 
+     fun persistableUri(mediaId: String, playUri: String): String {
+         val trackId = trackId(mediaId, playUri)
+-        if (trackId != null) return persistUri(trackId, sourceKey(mediaId, playUri))
+-        return playUri
++        if (trackId == null) return playUri
++        return withSourceRange(persistUri(trackId, sourceKey(mediaId, playUri)), playUri)
++    }
++
++    fun withSourceRange(uri: String, original: String): String {
++        val range = CueSheetPolicy.clipRangeUs(original) ?: return uri
++        return CueSheetPolicy.contentUri(uri, 0, range)
+     }
+ 
+     fun requiresStreamResolve(mediaId: String, uri: String): Boolean {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt
+@@ -103,7 +103,9 @@
+                     // with a stable URI so playback cannot reuse a rejected URL.
+                     app.echo.android.model.playback.EchoLinkPlaybackUri.persistableUri(track.id, track.uri)
+                 }
+-                if (playUri == track.uri) track else track.copy(uri = playUri)
++                if (playUri == track.uri) track else track.copy(
++                    uri = app.echo.android.model.playback.EchoLinkPlaybackUri.withSourceRange(playUri, track.uri),
++                )
+             }
+             val resolved = snapshot.copy(queue = resolvedQueue)
+             val queueUris = resolved.queue[resolved.currentIndex].let { if (EchoRadioStation.isRadio(it.id)) emptyList() else listOf(it.uri) }
+diff --git a/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt b/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
+--- a/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
++++ b/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
+@@ -20,6 +20,7 @@
+     val album: String? = null, val durationMs: Long? = null, val canPlay: Boolean? = null,
+     val sampleRate: Int? = null, val genre: String? = null, val year: Int? = null,
+     val fileSize: Long? = null, val playCount: Long? = null,
++    val codec: String? = null, val bitDepth: Int? = null, val channelCount: Int? = null, val mqa: Boolean? = null,
+ )
+ data class EchoPhoneCatalogPage(val entries: List<EchoPhoneCatalogEntry>, val total: Int, val page: Int,
+     val parentKind: String? = null, val parentId: String? = null,
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+@@ -132,8 +132,13 @@
+             t.artist, t.album, t.durationMs, t.sampleRateHz AS sampleRate, t.discNumber, t.trackNumber,
+             t.genre, t.year, t.sizeBytes AS fileSize, t.dateModifiedSeconds AS modified,
+             COALESCE(stats.playCount, 0) AS playCount, stats.lastPlayedAtEpochMs AS lastPlayed,
+-            CASE WHEN COALESCE(t.mimeType,'') NOT LIKE '%dsd%' AND COALESCE(t.mimeType,'') NOT LIKE '%dsf%'
+-                AND COALESCE(t.mimeType,'') NOT LIKE '%dff%' THEN 1 ELSE 0 END AS canPlay,
++            1 AS canPlay, t.mqa, t.dsdChannelCount AS channelCount,
++            CASE WHEN t.dsdChannelCount IS NOT NULL OR lower(t.mimeType) IN
++                ('audio/dsf','audio/x-dsf','audio/dff','audio/x-dff','audio/dsd','audio/x-dsd',
++                 'audio/x-dff-dst','audio/x-wavpack-dsd') THEN 'DSD' END AS codec,
++            CASE WHEN t.dsdChannelCount IS NOT NULL OR lower(t.mimeType) IN
++                ('audio/dsf','audio/x-dsf','audio/dff','audio/x-dff','audio/dsd','audio/x-dsd',
++                 'audio/x-dff-dst','audio/x-wavpack-dsd') THEN 1 END AS bitDepth,
+             $order AS sortOrder FROM $from LEFT JOIN library_playback_stats stats ON stats.trackId = t.id WHERE $where"""
+     }
+ 
+@@ -165,7 +170,9 @@
+         return EchoPhoneCatalogEntry(kind, id, title, value("subtitle").orEmpty(), value("count")?.toInt() ?: 0,
+             value("coverId"), value("artist"), value("album"), value("durationMs")?.toLong(),
+             value("canPlay")?.let { it == "1" }, value("sampleRate")?.toInt(),
+-            value("genre"), value("year")?.toInt(), value("fileSize")?.toLong(), value("playCount")?.toLong())
++            value("genre"), value("year")?.toInt(), value("fileSize")?.toLong(), value("playCount")?.toLong(),
++            codec = value("codec"), bitDepth = value("bitDepth")?.toInt(),
++            channelCount = value("channelCount")?.toInt(), mqa = value("mqa")?.let { it == "1" })
+     }
+ 
+     private companion object {
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastServer.kt
+@@ -51,6 +51,7 @@
+     val format: EchoRemoteAudioFormat? = null,
+     val peerHost: String? = null,
+     val sourceRange: app.echo.android.model.connect.EchoRemoteSourceRange? = null,
++    val mqa: Boolean? = null,
+ )
+ 
+ data class EchoLinkHttpReply(val status: Int = 200, val body: String)
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+@@ -62,7 +62,9 @@
+                     .put("coverId", row.coverId ?: JSONObject.NULL).putOpt("artist", row.artist).putOpt("album", row.album)
+                     .putOpt("durationMs", row.durationMs).putOpt("canPlay", row.canPlay).putOpt("sampleRate", row.sampleRate)
+                     .putOpt("genre", row.genre).putOpt("year", row.year).putOpt("fileSize", row.fileSize)
+-                    .putOpt("playCount", row.playCount)) }
++                    .putOpt("playCount", row.playCount).putOpt("codec", row.codec)
++                    .putOpt("bitDepth", row.bitDepth).putOpt("channelCount", row.channelCount)
++                    .putOpt("mqa", row.mqa)) }
+                 return EchoLinkHttpReply(body = JSONObject().put("catalog", JSONObject().put("entries", entries)
+                     .put("total", result.total).put("page", result.page).put("pageSize", 50).put("supportsScopedSearch", true)
+                     .apply {
+@@ -110,9 +112,13 @@
+             .put("album", item.album.orEmpty()).put("durationMs", item.durationMs)
+             .put("streamUrl", "$baseUrl/echo-link/phone-stream/$token/$id")
+             .putOpt("sourceRange", item.sourceRange?.toJson())
++            .putOpt("mqa", item.mqa)
++            .putOpt("codec", item.format?.codec).putOpt("sampleRate", item.format?.sampleRateHz)
++            .putOpt("bitDepth", item.format?.bitDepth).putOpt("channelCount", item.format?.channelCount)
+             .putOpt("artworkUrl", item.artworkUrl?.let { "$baseUrl/echo-link/phone-art/$token/$id" })
+             .putOpt("audio", item.format?.let { format -> JSONObject().putOpt("mimeType", format.mimeType)
+-                .putOpt("sampleRateHz", format.sampleRateHz).putOpt("codec", format.codec) })
++                .putOpt("sampleRateHz", format.sampleRateHz).putOpt("codec", format.codec)
++                .putOpt("bitDepth", format.bitDepth).putOpt("channelCount", format.channelCount) })
+     }
+ 
+     private fun decode(value: String) = URLDecoder.decode(value, Charsets.UTF_8.name())
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -1097,6 +1097,13 @@
+           AND lastSeenScanRunId = :scanRun AND source IN ('mediastore', 'saf')
+     """)
+     suspend fun markMqaIfUnchanged(id: String, contentUri: String, sizeBytes: Long, dateModified: Long, scanRun: Long)
++
++    @Query("""
++        UPDATE library_tracks SET fingerprint = 'saf:metadata-pending' WHERE id = :id AND contentUri = :contentUri
++          AND sizeBytes = :sizeBytes AND dateModifiedSeconds = :dateModified
++          AND lastSeenScanRunId = :scanRun AND source IN ('mediastore', 'saf')
++    """)
++    suspend fun retryMqaReadIfUnchanged(id: String, contentUri: String, sizeBytes: Long, dateModified: Long, scanRun: Long)
+ 
+ 
+     @Query("SELECT * FROM library_tracks WHERE id IN (:ids)")
+diff --git a/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt b/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
+@@ -10,6 +10,13 @@
+ import org.junit.Test
+ 
+ class EchoDsdMetadataTest {
++    @Test fun declaredDsfPayloadMustFitTheActualStream() {
++        val header = dsf().copyOf(92)
++        org.junit.Assert.assertThrows(TruncatedDsfException::class.java) {
++            LocalAudioContainerMetadata.read(header.inputStream())
++        }
++    }
++
+     @Test
+     fun dffReadsJapaneseTitleAfterAudioWithoutChangingDuration() {
+         val original = dff(frames = 64)
+diff --git a/core/model/src/test/java/app/echo/android/model/playback/EchoDsdRatesTest.kt b/core/model/src/test/java/app/echo/android/model/playback/EchoDsdRatesTest.kt
+--- a/core/model/src/test/java/app/echo/android/model/playback/EchoDsdRatesTest.kt
++++ b/core/model/src/test/java/app/echo/android/model/playback/EchoDsdRatesTest.kt
+@@ -7,6 +7,13 @@
+ import org.junit.Test
+ 
+ class EchoDsdRatesTest {
++    @org.junit.Test fun recognizesThe48KhzDsdFamilyAndItsDopClock() {
++        org.junit.Assert.assertEquals("DSD64", EchoDsdRates.familyLabel(3_072_000))
++        org.junit.Assert.assertEquals("DSD128", EchoDsdRates.familyLabel(6_144_000))
++        org.junit.Assert.assertEquals(192_000, EchoDsdRates.dopSampleRateHz(3_072_000))
++        org.junit.Assert.assertEquals(3_072_000, EchoDsdRates.dsdRateFromDecoderPcm(384_000))
++    }
++
+     @Test
+     fun familyLabelUsesDsd64Multiples() {
+         assertEquals("DSD64", EchoDsdRates.familyLabel(2_822_400))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt b/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
+@@ -10,17 +10,20 @@
+ import androidx.media3.extractor.ExtractorsFactory
+ import androidx.media3.extractor.TrackOutput
+ import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.playback.EchoLinkPlaybackUri
+ 
+ internal const val EchoCueMime = "audio/x-echo-cue"
+ 
+ @UnstableApi
+ internal fun MediaItem.cueClip(): EchoCueClip? {
+-    if (!CueSheetPolicy.isCueTrackId(mediaId)) return null
++    val originalUri = mediaMetadata.extras?.getString(EchoPlaybackPersistUriExtra)
++    val linkRange = EchoLinkPlaybackUri.trackIdFromMediaId(mediaId) != null &&
++        originalUri?.let(CueSheetPolicy::clipRangeUs) != null
++    if (!CueSheetPolicy.isCueTrackId(mediaId) && !linkRange) return null
+     val uri = localConfiguration?.uri?.toString()?.takeIf { it.isNotBlank() } ?: return null
+     val start = clippingConfiguration.startPositionUs
+     val end = clippingConfiguration.endPositionUs.takeUnless { it == C.TIME_END_OF_SOURCE } ?: 0L
+     if (start < 0 || end < 0 || (end > 0 && end <= start) || (start == 0L && end == 0L)) return null
+-    val originalUri = mediaMetadata.extras?.getString(EchoPlaybackPersistUriExtra)
+     return EchoCueClip(mediaId, CueSheetPolicy.playbackUri(uri), start, end,
+         originalUri?.let(CueSheetPolicy::cdImagePcm))
+ }
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastFormat.kt b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastFormat.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastFormat.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoLinkCastFormat.kt
+@@ -31,7 +31,18 @@
+ 
+     fun merge(base: EchoRemoteAudioFormat?, sniffed: EchoRemoteAudioFormat?): EchoRemoteAudioFormat? {
+         if (base == null) return sniffed
+-        return base.merge(sniffed)
++        if (sniffed == null) return base
++        // The byte-range requests after the probe must use the same verified format.
++        // FRM8 and generic wvpk magic alone cannot contradict catalogued compression.
++        val sameDsdContainer = when (base.mimeType) {
++            "audio/dsf", "audio/x-dsf" -> sniffed.mimeType == "audio/x-dsf"
++            "audio/dff", "audio/x-dff", "audio/x-dff-dst" -> sniffed.mimeType == "audio/x-dff"
++            "audio/x-wavpack-dsd" -> sniffed.mimeType in setOf("audio/x-wavpack", "audio/x-wavpack-dsd")
++            else -> false
++        }
++        return if (sameDsdContainer) {
++            base.merge(sniffed.copy(codec = "dsd", mimeType = base.mimeType, bitDepth = 1))
++        } else base.merge(sniffed)
+     }
+ 
+     fun formatLabel(format: EchoRemoteAudioFormat?): String? {
+@@ -96,8 +107,8 @@
+                 (header.ascii(8, 4) == "AIFF" || header.ascii(8, 4) == "AIFC") -> "aiff"
+             header.startsWith("OggS") -> "ogg"
+             header.startsWith("DSD ") -> "dsd"
+-            header.startsWith("FRM8") -> "dsd"
+-            header.startsWith("wvpk") -> "wavpack"
++            header.startsWith("FRM8") && header.size >= 16 && header.ascii(12, 4) == "DSD " -> "dsd"
++            header.startsWith("wvpk") -> if (header.size >= 28 && header[27] < 0) "dsd" else "wavpack"
+             header.startsWith("ID3") || isMpegFrame(header) -> "mp3"
+             header.size >= 8 && header.ascii(4, 4) == "ftyp" -> m4aCodec(header)
+             else -> null
+@@ -107,13 +118,18 @@
+             "wav" -> "audio/wav"
+             "aiff" -> "audio/aiff"
+             "ogg", "opus" -> "audio/ogg"
+-            "dsd" -> if (header.startsWith("DSD ")) "audio/x-dsf" else "audio/x-dff"
++            "dsd" -> when {
++                header.startsWith("DSD ") -> "audio/x-dsf"
++                header.startsWith("wvpk") -> "audio/x-wavpack-dsd"
++                else -> "audio/x-dff"
++            }
+             "wavpack" -> "audio/x-wavpack"
+             "mp3" -> "audio/mpeg"
+             "alac", "aac" -> "audio/mp4"
+             else -> null
+         }
+-        return EchoRemoteAudioFormat(codec = codec, mimeType = mime, lossless = isLosslessCodec(codec))
++        return EchoRemoteAudioFormat(codec = codec, mimeType = mime,
++            bitDepth = 1.takeIf { codec == "dsd" }, lossless = isLosslessCodec(codec))
+     }
+ 
+     private fun parseFlac(header: ByteArray): EchoRemoteAudioFormat? {

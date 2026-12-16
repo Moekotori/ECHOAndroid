@@ -1,0 +1,251 @@
+--- a/core/data/src/main/java/app/echo/android/data/LastFmClient.kt
++++ b/core/data/src/main/java/app/echo/android/data/LastFmClient.kt
+@@ -67,23 +67,40 @@
+         val response = request(linkedMapOf(
+             "method" to if (loved) "user.getLovedTracks" else "user.getTopTracks",
+             "api_key" to credentials.apiKey, "user" to username, "period" to "overall",
+-            "limit" to "200", "page" to page.toString(),
++            "limit" to "100", "page" to page.toString(),
+         ), sharedSecret = null, post = false).getJSONObject(rootKey)
+-        val rows = response.optJSONArray("track")
+-        val tracks = buildList {
+-            if (rows != null) for (index in 0 until rows.length()) {
+-                val row = rows.getJSONObject(index)
+-                val title = row.optString("name").trim()
+-                val artist = (row.optJSONObject("artist")?.optString("name") ?: row.optString("artist")).trim()
+-                if (title.isNotBlank() && artist.isNotBlank()) add(LastFmImportTrack(
+-                    title.take(500), artist.take(500), loved, row.optLong("playcount").coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
+-                ))
+-            }
+-        }
+-        val total = response.optJSONObject("@attr")?.optInt("totalPages", 1) ?: 1
++        val attributes = response.getJSONObject("@attr")
++        val total = attributes.opt("totalPages")?.toString()?.toIntOrNull()
++            ?: throw IOException("Invalid Last.fm page count")
+         require(total in 0..100_000) { "Last.fm library exceeds supported page count" }
++        require(attributes.opt("page")?.toString()?.toIntOrNull() == page) { "Unexpected Last.fm page" }
++        val rows = when (val payload = response.opt("track")) {
++            is org.json.JSONArray -> {
++                require(payload.length() <= 100) { "Too many tracks in the Last.fm page" }
++                List(payload.length(), payload::getJSONObject)
++            }
++            is JSONObject -> listOf(payload)
++            null -> {
++                require(total == 0) { "Missing Last.fm tracks" }
++                emptyList()
++            }
++            else -> throw IOException("Invalid Last.fm track list")
++        }
++        require(rows.isNotEmpty() || page >= total) { "Incomplete Last.fm page" }
++        val tracks = rows.map { row ->
++            val title = validLastFmImportText(row.opt("name"))
++            val artist = validLastFmImportText(row.optJSONObject("artist")?.opt("name"))
++            val count = if (loved) 0 else row.opt("playcount")?.toString()?.toLongOrNull()
++                ?.takeIf { it in 0..4_294_967_295L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
++                ?: throw IOException("Invalid Last.fm play count")
++            LastFmImportTrack(title, artist, loved, count)
++        }
+         return LastFmImportPage(tracks, total)
+     }
++    private fun validLastFmImportText(value: Any?): String =
++        (value as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2048 && '\u0000' !in it }
++            ?: throw IOException("Invalid Last.fm track metadata")
++
+     suspend fun createWebAuthToken(apiKey: String, sharedSecret: String): Result<LastFmWebAuthStart> = lastFmResult {
+         val normalizedApiKey = apiKey.trim()
+         val params = linkedMapOf(
+@@ -145,8 +162,13 @@
+             "sk" to credentials.sessionKey,
+         )
+         track.album?.let { params["album"] = it }
+-        if (track.durationMs > 0L) params["duration"] = (track.durationMs / 1000L).toString()
+-        request(params, credentials.sharedSecret).let { }
++        if (track.durationMs > 0L) params["duration"] = roundedDurationSeconds(track.durationMs)
++        val response = request(params, credentials.sharedSecret)
++        val code = response.optJSONObject("nowplaying")?.optJSONObject("ignoredMessage")?.opt("code")?.toString()
++        if (code != null && code != "0") {
++            throw LastFmApiException(100 + (code.toIntOrNull() ?: 0).coerceIn(0, 10_000),
++                "Last.fm ignored Now Playing")
++        }
+     }
+ 
+     suspend fun scrobble(
+@@ -163,6 +185,7 @@
+             "sk" to credentials.sessionKey,
+         )
+         track.album?.let { params["album"] = it }
++        if (track.durationMs > 0L) params["duration"] = roundedDurationSeconds(track.durationMs)
+         val response = request(params, credentials.sharedSecret)
+         val scrobbles = response.optJSONObject("scrobbles")
+         if (scrobbles?.optJSONObject("@attr")?.optInt("accepted", 0) != 1) {
+@@ -171,6 +194,9 @@
+                 ignored?.optString("#text")?.takeIf(String::isNotBlank) ?: "Last.fm did not accept the listen")
+         }
+     }
++
++    private fun roundedDurationSeconds(ms: Long): String =
++        (ms / 1_000 + if (ms % 1_000 >= 500) 1L else 0L).toString()
+ 
+     private suspend fun request(
+         params: LinkedHashMap<String, String>,
+--- a/core/data/src/test/java/app/echo/android/data/LastFmClientTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LastFmClientTest.kt
+@@ -54,7 +54,7 @@
+         assertFalse(error.retryable)
+     } }
+ 
+-    @Test fun importsOverallCountsWithExplicitPagination() = server("""{"toptracks":{"track":[{"name":"Song","artist":{"name":"Artist"},"playcount":"42"}],"@attr":{"totalPages":"3"}}}""") { client, params -> runBlocking {
++    @Test fun importsOverallCountsWithExplicitPagination() = server("""{"toptracks":{"track":[{"name":"Song","artist":{"name":"Artist"},"playcount":"42"}],"@attr":{"totalPages":"3","page":"2"}}}""") { client, params -> runBlocking {
+         val page = client.importPage(credentials, "listener", false, 2)
+         assertEquals(listOf(LastFmImportTrack("Song", "Artist", false, 42)), page.tracks)
+         assertEquals(3, page.totalPages)
+@@ -63,4 +63,33 @@
+         assertFalse(params().containsKey("sk"))
+         assertFalse(params().containsKey("api_sig"))
+     } }
++
++    @Test fun ignoredNowPlayingAndRoundedDuration() = server(
++        """{"nowplaying":{"ignoredMessage":{"code":"1"}}}""",
++    ) { client, params -> runBlocking {
++        val error = client.updateNowPlaying(credentials, LastFmTrack("id", "Song", "Artist", null, 180_501))
++            .exceptionOrNull() as LastFmApiException
++        assertEquals(101, error.code)
++        assertEquals("181", params()["duration"])
++    } }
++
++    @Test fun scrobbleSendsDuration() = server("""{"scrobbles":{"@attr":{"accepted":"1"}}}""") { client, params -> runBlocking {
++        client.scrobble(credentials, LastFmTrack("id", "Song", "Artist", null, 95_500), 1).getOrThrow()
++        assertEquals("96", params()["duration"])
++    } }
++
++    @Test fun acceptsSingleFavoriteObject() = server(
++        """{"lovedtracks":{"track":{"name":"Song","artist":{"name":"Artist"}},"@attr":{"totalPages":"1","page":"1"}}}""",
++    ) { client, _ -> runBlocking {
++        assertEquals(listOf(LastFmImportTrack("Song", "Artist", true, 0)),
++            client.importPage(credentials, "listener", true, 1).tracks)
++    } }
++
++    @Test fun rejectsWrongPageAndTruncatedNonFinalPage() {
++        server("""{"toptracks":{"track":[],"@attr":{"totalPages":"3","page":"1"}}}""") { client, _ -> runBlocking {
++            assertTrue(runCatching { client.importPage(credentials, "listener", false, 2) }.isFailure)
++            assertTrue(runCatching { client.importPage(credentials, "listener", false, 1) }.isFailure)
++        } }
++    }
++
+ }
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSurfaceSnapshot.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSurfaceSnapshot.kt
+@@ -15,7 +15,45 @@
+     val positionMs: Long = 0L,
+     val durationMs: Long = 0L,
+     val hasNextTrack: Boolean = false,
++    val albumArtist: String? = null,
++    val listen: EchoPlaybackListen? = null,
++    val finishedListen: EchoPlaybackListen? = null,
+ )
++
++data class EchoPlaybackListen(val occurrence: Long, val playedMs: Long, val startedAtEpochSeconds: Long)
++
++/** Media3 item transitions define listening occurrences. Seeks leave the clock intact. */
++internal class EchoPlaybackListenClock {
++    private var changed = false
++    private var current: EchoPlaybackListen? = null
++    private var finished: EchoPlaybackListen? = null
++    private var itemId: String? = null
++    private var lastAudibleAt: Long? = null
++
++    fun transition() { changed = true }
++
++    fun sample(snapshot: EchoPlaybackSurfaceSnapshot, realtimeMs: Long, epochMs: Long): EchoPlaybackSurfaceSnapshot {
++        val lastTick = lastAudibleAt
++        if (lastTick != null) {
++            current = current?.let { it.copy(playedMs = it.playedMs + (realtimeMs - lastTick).coerceAtLeast(0)) }
++        }
++        if (changed || itemId != snapshot.mediaId) {
++            current?.takeIf { it.startedAtEpochSeconds > 0 }?.let { finished = it }
++            itemId = snapshot.mediaId
++            current = itemId?.let { EchoPlaybackListen(occurrences.incrementAndGet(), 0L, 0L) }
++            changed = false
++        }
++        if (snapshot.isPlaying && current?.startedAtEpochSeconds == 0L) {
++            current = current?.copy(startedAtEpochSeconds = (epochMs / 1_000L).coerceAtLeast(1L))
++        }
++        lastAudibleAt = realtimeMs.takeIf { snapshot.isPlaying && current != null }
++        return snapshot.copy(listen = current, finishedListen = finished)
++    }
++
++    private companion object {
++        val occurrences = java.util.concurrent.atomic.AtomicLong()
++    }
++}
+ 
+ fun Player.toPlaybackSurfaceSnapshot(): EchoPlaybackSurfaceSnapshot {
+     val item = currentMediaItem
+@@ -35,6 +73,7 @@
+         artworkUri = metadata?.artworkUri?.toString(),
+         playUri = playUri,
+         positionMs = currentPosition.coerceAtLeast(0L),
++        albumArtist = metadata?.albumArtist?.toString(),
+         durationMs = duration.takeIf { it > 0L } ?: 0L,
+     )
+ }
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -51,12 +51,21 @@
+         super.attachBaseContext(base.wrapEchoAppLocaleToMatchApplication())
+     }
+ 
++    private val listenClock = EchoPlaybackListenClock()
++
++    private fun publishSurface(player: Player) {
++        EchoPlaybackProcessRuntime.publishSurface(listenClock.sample(
++            player.toPlaybackSurfaceSnapshot(), android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis(),
++        ))
++    }
++
+     private val playerListener = object : Player.Listener {
+         override fun onPlaybackStateChanged(state: Int) {
+             if (state == Player.STATE_ENDED) EchoPlaybackProcessRuntime.onSleepTimerEndOfMediaItem()
+             app.echo.android.model.error.EchoDiagnosticEvents.record(app.echo.android.model.error.EchoDiagnosticEvents.Event.PlaybackState, state.toLong())
+         }
+         override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
++            listenClock.transition()
+             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                 EchoPlaybackProcessRuntime.onSleepTimerEndOfMediaItem()
+             }
+@@ -86,7 +95,7 @@
+             ) {
+                 return
+             }
+-            EchoPlaybackProcessRuntime.publishSurface(player.toPlaybackSurfaceSnapshot())
++            publishSurface(player)
+             updateSurfaceProgress(player)
+             if (events.containsAny(
+                     Player.EVENT_MEDIA_ITEM_TRANSITION,
+@@ -128,7 +137,7 @@
+                 delay(1_000L)
+                 if (player.isPlaying) {
+                     smartTransitions?.onAudibleProgress()
+-                    EchoPlaybackProcessRuntime.publishSurface(player.toPlaybackSurfaceSnapshot())
++                    publishSurface(player)
+                 }
+             }
+         }
+@@ -246,7 +255,7 @@
+                 createLaunchPendingIntent()?.let(builder::setSessionActivity)
+             }
+             .build()
+-        EchoPlaybackProcessRuntime.publishSurface(exoPlayer.toPlaybackSurfaceSnapshot())
++        publishSurface(exoPlayer)
+         updateSurfaceProgress(exoPlayer)
+         setMediaNotificationProvider(EchoMediaNotificationProvider(this))
+         statusLyricsOverlay = EchoStatusLyricsOverlay(this, serviceScope)
+@@ -296,7 +305,7 @@
+         serviceScope.launch {
+             restorer.restore(userRequestedPlay = false)
+             player?.let { live ->
+-                EchoPlaybackProcessRuntime.publishSurface(live.toPlaybackSurfaceSnapshot())
++                publishSurface(live)
+                 callback.onPlayerSurfaceChanged(live)
+             }
+         }

@@ -1,0 +1,433 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+@@ -18,4 +18,7 @@
+     val fileName: String? = null,
+     val startUs: Long? = null,
+     val endUs: Long? = null,
++    val cdImagePcm: CueCdImagePcm? = null,
+ )
++
++enum class CueCdImagePcm { LittleEndian, BigEndian }
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+@@ -6,7 +6,7 @@
+     const val MaxTracks = 4096
+     const val MaxCueBytes = 256 * 1024
+     val LosslessReplacementExtensions = listOf("flac", "fla", "ape", "wv", "tak")
+-    private val TimedFragment = Regex("""echo-cue=\d+&us=(\d+):(\d+)""")
++    private val TimedFragment = Regex("""echo-cue=\d+&us=(\d+):(\d+)(?:&cd=(le|be))?""")
+ 
+     fun cueTrackId(baseId: String, number: Int): String = "$baseId$CueSuffix$number"
+ 
+@@ -17,11 +17,36 @@
+         return if (index < 0) id else id.substring(0, index)
+     }
+ 
+-    fun contentUri(baseUri: String, number: Int, clip: CueClipRangeUs? = null): String {
++    fun contentUri(baseUri: String, number: Int, clip: CueClipRangeUs? = null, cdImagePcm: CueCdImagePcm? = null): String {
+         val trimmed = baseUri.substringBefore('#')
+         val timing = clip?.let { "&us=${it.startUs}:${it.endUs ?: 0}" }.orEmpty()
+-        return "$trimmed#$CueUriFragment=$number$timing"
++        val cdImage = when (cdImagePcm) {
++            CueCdImagePcm.LittleEndian -> "&cd=le"
++            CueCdImagePcm.BigEndian -> "&cd=be"
++            null -> ""
++        }
++        return "$trimmed#$CueUriFragment=$number$timing$cdImage"
+     }
++
++    const val CdSectorBytes = 2352
++    const val CdSampleRate = 44100
++    const val CdImageMime = "audio/x-echo-cd-image"
++
++    fun isCdImageName(name: String) = name.substringAfterLast('.', "").equals("bin", ignoreCase = true)
++
++    /** Only complete raw CD sectors can be indexed as CD-DA. */
++    fun cdImageDurationUs(bytes: Long): Long? {
++        val sectors = bytes / CdSectorBytes
++        if (bytes % CdSectorBytes != 0L || sectors !in 1..Long.MAX_VALUE / 1_000_000) return null
++        return sectors * 1_000_000 / 75
++    }
++
++    fun cdImagePcm(contentUri: String): CueCdImagePcm? =
++        when (TimedFragment.matchEntire(contentUri.substringAfter('#', ""))?.groupValues?.get(3)) {
++            "le" -> CueCdImagePcm.LittleEndian
++            "be" -> CueCdImagePcm.BigEndian
++            else -> null
++        }
+ 
+     fun playbackUri(contentUri: String): String = contentUri.substringBefore('#')
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+@@ -1,5 +1,6 @@
+ package app.echo.android.data
+ 
++import app.echo.android.model.library.CueCdImagePcm
+ import app.echo.android.model.library.CueSheet
+ import app.echo.android.model.library.CueSheetPolicy
+ import app.echo.android.model.library.CueSheetTrack
+@@ -10,7 +11,7 @@
+     private val TrackHeader = Regex("""^(\d+)\s+(\S+)$""")
+     private val Index = Regex("""^0*([01])\s+(\d+)(?::(\d+):(\d+))?$""")
+     private val DataMode = Regex("""^(?:MODE[12]/\d+|CDI/\d+|MODEx/2xxx)$""", RegexOption.IGNORE_CASE)
+-    private val FileValue = Regex("""^(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'|(.+?))(?:\s+\S+)?$""")
++    private val FileValue = Regex("""^(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'|(.+?))(?:\s+(\S+))?$""")
+ 
+     fun parse(bytes: ByteArray, referenceExists: ((String) -> Boolean)? = null): CueSheet? =
+         if (bytes.isEmpty() || bytes.size > CueSheetPolicy.MaxCueBytes) null else
+@@ -27,7 +28,7 @@
+     /** All FILE lines in an embedded sheet describe the containing physical image. */
+     internal fun parseEmbedded(text: String): CueSheet? =
+         parseText(text.trimStart('\uFEFF').trimEnd('\u0000')) { "embedded" }
+-            ?.let { sheet -> sheet.copy(fileName = null, tracks = sheet.tracks.map { it.copy(fileName = null) }) }
++            ?.let { sheet -> sheet.copy(fileName = null, tracks = sheet.tracks.map { it.copy(fileName = null, cdImagePcm = null) }) }
+ 
+     private fun parseText(text: String, resolveSource: (String) -> String): CueSheet? {
+         if (text.isEmpty() || text.length > CueSheetPolicy.MaxCueBytes || text.any {
+@@ -35,6 +36,7 @@
+         }) return null
+         var file: String? = null
+         var firstFile: String? = null
++        var cdImagePcm: CueCdImagePcm? = null
+         var album: String? = null
+         var performer: String? = null
+         var year: Int? = null
+@@ -70,7 +72,7 @@
+                     lastBySource[sourceKey()] = tracks.size
+                     tracks += CueSheetTrack(
+                         n, title?.takeIf { it.isNotBlank() } ?: "Track $n", artist, offset,
+-                        fileName = file, startUs = CueSheetPolicy.frameTimeUs(offset),
++                        fileName = file, startUs = CueSheetPolicy.frameTimeUs(offset), cdImagePcm = cdImagePcm,
+                     )
+                 }
+             }
+@@ -92,6 +94,13 @@
+                         if (file != next) pregap = null
+                     } else commit()
+                     file = next
++                    cdImagePcm = if (CueSheetPolicy.isCdImageName(next)) {
++                        when (match.groupValues[4].uppercase(Locale.ROOT)) {
++                            "BINARY" -> CueCdImagePcm.LittleEndian
++                            "MOTOROLA" -> CueCdImagePcm.BigEndian
++                            else -> null
++                        }
++                    } else null
+                     if (firstFile == null) firstFile = next
+                 }
+                 "TRACK" -> {
+@@ -101,7 +110,8 @@
+                     if (n < 0 || !numbers.add(n) || numbers.size > CueSheetPolicy.MaxTracks) return null
+                     val mode = match.groupValues[2]
+                     data = !mode.equals("AUDIO", true)
+-                    if (data && !DataMode.matches(mode)) return null
++                    if (data && (!DataMode.matches(mode) ||
++                            (cdImagePcm != null && !mode.endsWith("/2352")))) return null
+                     number = n
+                 }
+                 "TITLE", "PERFORMER" -> {
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -118,7 +118,8 @@
+                     continue
+                 }
+                 val isCue = LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)
+-                if (!isCue && !isSupportedAudio(child.name, child.mimeType)) continue
++                val isCdImage = CueSheetPolicy.isCdImageName(child.name)
++                if (!isCue && !isCdImage && !isSupportedAudio(child.name, child.mimeType)) continue
+                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
+                 if (isCue) {
+                     if (options.explicitRejection(childRelative, child.name) != null) continue
+@@ -137,7 +138,7 @@
+                     documentId = child.documentId,
+                     documentUri = childUri,
+                     displayName = child.name,
+-                    mimeType = resolvedAudioMimeType(child.name, child.mimeType),
++                    mimeType = if (isCdImage) CueSheetPolicy.CdImageMime else resolvedAudioMimeType(child.name, child.mimeType),
+                     sizeBytes = child.sizeBytes,
+                     lastModifiedMs = child.lastModifiedMs,
+                     relativePath = childRelative,
+@@ -184,7 +185,16 @@
+                     continue
+                 }
+                 val cueSheet = cueByAudioName[row.displayName]
+-                val duplicate = mediaStoreDuplicateKeys.find(
++                val isCdImage = row.mimeType == CueSheetPolicy.CdImageMime
++                if (isCdImage) {
++                    val tracks = cueSheet?.let { CueSheetPolicy.tracksForAudio(it, row.displayName) }.orEmpty()
++                    val byteOrders = tracks.map { it.cdImagePcm }.distinct()
++                    if (byteOrders.singleOrNull() == null || CueSheetPolicy.cdImageDurationUs(row.sizeBytes) == null) {
++                        if (externalReadFailed) preserveFailedCue("saf:${Uri.encode(row.documentId)}")
++                        continue
++                    }
++                }
++                val duplicate = if (isCdImage) null else mediaStoreDuplicateKeys.find(
+                     relativePath = row.relativePath,
+                     sizeBytes = row.sizeBytes,
+                     dateModifiedSeconds = row.lastModifiedMs.toEpochSeconds(),
+@@ -284,7 +294,8 @@
+                     scannedCount++
+                     continue
+                 }
+-                if (!options.acceptsFileFormat(row.displayName, existingTrack != null)) {
++                val formatName = if (isCdImage) "disc.wav" else row.displayName
++                if (!options.acceptsFileFormat(formatName, existingTrack != null)) {
+                     scannedCount++
+                     onSkipped()
+                     onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.Format, row.displayName, row.documentUri.toString()))
+@@ -527,7 +538,10 @@
+                 source = LibraryScanPolicy.SafSourceId,
+             )
+         }
+-        val metadata = readMetadata(this, readSampleRate, mimeType, displayName, persistArtwork)
++        val metadata = if (mimeType == CueSheetPolicy.CdImageMime) {
++            DocumentAudioMetadata(durationMs = requireNotNull(CueSheetPolicy.cdImageDurationUs(sizeBytes)) / 1000,
++                sampleRateHz = CueSheetPolicy.CdSampleRate)
++        } else readMetadata(this, readSampleRate, mimeType, displayName, persistArtwork)
+         val title = localAudioTitle(metadata.title, displayName)
+         val artist = metadata.artist.takeUnlessUnknownMetadata() ?: canonicalUnknownArtist()
+         return LibraryTrackEntity(
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+@@ -240,7 +240,7 @@
+         val cue = ended.single()
+         val startsAtZero = cue.startMs <= 0L
+         val endsAtFile = cue.endMs <= 0L || (durationMs > 0L && cue.endMs >= durationMs)
+-        if (startsAtZero && endsAtFile) {
++        if (startsAtZero && endsAtFile && cue.cdImagePcm == null) {
+             return listOf(
+                 copy(
+                     fingerprint = CueScanState.markWholeFile(fingerprint.orEmpty()),
+@@ -262,12 +262,13 @@
+         val length = if (end > start) end - start else (durationMs - start).coerceAtLeast(0L)
+         // With no explicit cue boundary, the final track ends at the decoder's actual EOF.
+         val timing = cue.startUs?.takeIf { LibraryScanPolicy.isLocalLibrarySource(source) }?.let { startUs ->
+-            CueClipRangeUs(startUs, cue.endUs)
++            val endUs = cue.endUs ?: cue.cdImagePcm?.let { CueSheetPolicy.cdImageDurationUs(sizeBytes) }
++            CueClipRangeUs(startUs, endUs)
+         }
+         copy(
+             fingerprint = mp4CodecFingerprintSuffix().takeIf { it.isNotEmpty() },
+             id = app.echo.android.model.library.CueSheetPolicy.cueTrackId(id, cue.number),
+-            contentUri = CueSheetPolicy.contentUri(contentUri, cue.number, timing),
++            contentUri = CueSheetPolicy.contentUri(contentUri, cue.number, timing, cue.cdImagePcm),
+             title = cue.title,
+             artist = cue.performer ?: sheet.performer ?: artist,
+             album = sheet.album ?: album,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoCueClip.kt b/core/playback/src/main/java/app/echo/android/playback/EchoCueClip.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoCueClip.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoCueClip.kt
+@@ -1,11 +1,14 @@
+ package app.echo.android.playback
+ 
++import app.echo.android.model.library.CueCdImagePcm
+ import app.echo.android.model.library.CueSheetPolicy
+ 
+ /** Physical source coordinates, carried by each decoded stream rather than the UI's current item. */
+-internal data class EchoCueClip(val id: String, val uri: String, val startUs: Long, val endUs: Long) {
++internal data class EchoCueClip(
++    val id: String, val uri: String, val startUs: Long, val endUs: Long, val cdImagePcm: CueCdImagePcm? = null,
++) {
+     fun continuesInto(next: EchoCueClip?): Boolean = next != null &&
+-        CueSheetPolicy.baseTrackId(id) == CueSheetPolicy.baseTrackId(next.id) && uri == next.uri &&
++        CueSheetPolicy.baseTrackId(id) == CueSheetPolicy.baseTrackId(next.id) && uri == next.uri && cdImagePcm == next.cdImagePcm &&
+         endUs > startUs && endUs == next.startUs
+ }
+ 
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt b/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoCueMediaSource.kt
+@@ -20,7 +20,9 @@
+     val start = clippingConfiguration.startPositionUs
+     val end = clippingConfiguration.endPositionUs.takeUnless { it == C.TIME_END_OF_SOURCE } ?: 0L
+     if (start < 0 || end < 0 || (end > 0 && end <= start) || (start == 0L && end == 0L)) return null
+-    return EchoCueClip(mediaId, CueSheetPolicy.playbackUri(uri), start, end)
++    val originalUri = mediaMetadata.extras?.getString(EchoPlaybackPersistUriExtra)
++    return EchoCueClip(mediaId, CueSheetPolicy.playbackUri(uri), start, end,
++        originalUri?.let(CueSheetPolicy::cdImagePcm))
+ }
+ 
+ @UnstableApi
+@@ -38,7 +40,12 @@
+     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
+         wrap(source.createExtractors(uri, responseHeaders))
+ 
+-    private fun wrap(extractors: Array<Extractor>): Array<Extractor> = extractors.map { extractor ->
++    private fun wrap(extractors: Array<Extractor>): Array<Extractor> {
++        val sources = clip.cdImagePcm?.let { arrayOf<Extractor>(EchoCdImageExtractor(it)) } ?: extractors
++        return sources.map { extractor -> wrapTrackFormat(extractor) }.toTypedArray()
++    }
++
++    private fun wrapTrackFormat(extractor: Extractor): Extractor =
+         object : Extractor by extractor {
+             override fun init(output: ExtractorOutput) {
+                 extractor.init(object : ExtractorOutput by output {
+@@ -58,5 +65,4 @@
+                 })
+             }
+         }
+-    }.toTypedArray()
+ }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoCdImageExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoCdImageExtractor.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoCdImageExtractor.kt
+@@ -0,0 +1,78 @@
++package app.echo.android.playback
++
++import androidx.media3.common.C
++import androidx.media3.common.Format
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.ParserException
++import androidx.media3.common.util.ParsableByteArray
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.extractor.Extractor
++import androidx.media3.extractor.ExtractorInput
++import androidx.media3.extractor.ExtractorOutput
++import androidx.media3.extractor.PositionHolder
++import androidx.media3.extractor.SeekMap
++import androidx.media3.extractor.SeekPoint
++import androidx.media3.extractor.TrackOutput
++import app.echo.android.model.library.CueCdImagePcm
++import app.echo.android.model.library.CueSheetPolicy
++
++/** Raw CD-DA input selected by a validated local CUE, with no heuristic sniffing. */
++@UnstableApi
++internal class EchoCdImageExtractor(private val byteOrder: CueCdImagePcm) : Extractor {
++    private val bytesPerSector = CueSheetPolicy.CdSectorBytes
++    private val buffer = ParsableByteArray(bytesPerSector)
++    private lateinit var output: ExtractorOutput
++    private lateinit var track: TrackOutput
++    private var durationUs: Long? = null
++
++    override fun sniff(input: ExtractorInput): Boolean =
++        CueSheetPolicy.cdImageDurationUs(input.length) != null
++
++    override fun init(output: ExtractorOutput) {
++        this.output = output
++        track = output.track(0, C.TRACK_TYPE_AUDIO)
++        track.format(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
++            .setPcmEncoding(C.ENCODING_PCM_16BIT).setSampleRate(CueSheetPolicy.CdSampleRate)
++            .setChannelCount(2).setMaxInputSize(buffer.capacity()).build())
++        output.endTracks()
++    }
++
++    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
++        if (durationUs == null) {
++            val duration = CueSheetPolicy.cdImageDurationUs(input.length)
++                ?: throw ParserException.createForMalformedContainer("Incomplete CD audio image", null)
++            durationUs = duration
++            val lastSector = input.length / bytesPerSector - 1
++            output.seekMap(object : SeekMap {
++                override fun isSeekable() = true
++                override fun getDurationUs() = duration
++                override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
++                    val sector = (timeUs.coerceIn(0, duration) * 75 / 1_000_000).coerceAtMost(lastSector)
++                    return SeekMap.SeekPoints(SeekPoint(sectorTimeUs(sector), sector * bytesPerSector))
++                }
++            })
++        }
++        val position = input.position
++        if (position == input.length) return Extractor.RESULT_END_OF_INPUT
++        val size = minOf(input.length - position, buffer.capacity().toLong()).toInt()
++        if (position % bytesPerSector != 0L || size <= 0)
++            throw ParserException.createForMalformedContainer("Unaligned CD audio position", null)
++        input.readFully(buffer.data, 0, size)
++        if (byteOrder == CueCdImagePcm.BigEndian) {
++            for (offset in 0 until size step 2) {
++                val high = buffer.data[offset]
++                buffer.data[offset] = buffer.data[offset + 1]
++                buffer.data[offset + 1] = high
++            }
++        }
++        buffer.reset(buffer.data, size)
++        track.sampleData(buffer, size)
++        track.sampleMetadata(sectorTimeUs(position / bytesPerSector), C.BUFFER_FLAG_KEY_FRAME, size, 0, null)
++        return Extractor.RESULT_CONTINUE
++    }
++
++    override fun seek(position: Long, timeUs: Long) = Unit
++    override fun release() = Unit
++
++    private fun sectorTimeUs(sector: Long) = sector * 1_000_000 / 75
++}
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+--- a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+@@ -20,6 +20,8 @@
+ import androidx.media3.extractor.TrackOutput
+ import androidx.test.ext.junit.runners.AndroidJUnit4
+ import androidx.test.platform.app.InstrumentationRegistry
++import app.echo.android.model.library.CueCdImagePcm
++import app.echo.android.model.library.CueSheetPolicy
+ import java.io.ByteArrayOutputStream
+ import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+@@ -39,6 +41,32 @@
+ 
+     @Test fun ttaTakAndWave64DecodeAndSeek() {
+         checkContainers(listOf("tone.tta", "sample.tak", "tone.w64"))
++    }
++
++    @Test fun binaryAndMotorolaCdImagesYieldTheSameStereoPcm() {
++        val sectorBytes = CueSheetPolicy.CdSectorBytes
++        val bytes = ByteArray(sectorBytes * 16) { it.toByte() }
++        val reversed = bytes.copyOf()
++        for (i in reversed.indices step 2) {
++            reversed[i] = bytes[i + 1]
++            reversed[i + 1] = bytes[i]
++        }
++        val uri = Uri.parse("memory:///disc.bin")
++        for ((order, image) in listOf(CueCdImagePcm.LittleEndian to bytes, CueCdImagePcm.BigEndian to reversed)) {
++            val extractor = EchoCdImageExtractor(order)
++            val capture = Packets()
++            extractor.init(capture)
++            try {
++                extract(extractor, image, uri, sniff = true)
++                assertEquals(44_100, capture.format!!.sampleRate)
++                assertEquals(2, capture.format!!.channelCount)
++                assertEquals(16, capture.values.size)
++                assertEquals(13_333L, capture.values[1].first)
++                assertArrayEquals(bytes, capture.values.flatMap { it.second.asIterable() }.toByteArray())
++                val points = capture.seekMap!!.getSeekPoints(106_667)
++                assertEquals(8L * sectorBytes, points.first.position)
++            } finally { extractor.release() }
++        }
+     }
+ 
+     @Test fun bw64AndAuSeekAndDecode() {
+diff --git a/core/data/src/test/java/app/echo/android/data/CueSheetParserTest.kt b/core/data/src/test/java/app/echo/android/data/CueSheetParserTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/CueSheetParserTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/CueSheetParserTest.kt
+@@ -6,6 +6,26 @@
+ import org.junit.Test
+ 
+ class CueSheetParserTest {
++    @org.junit.Test
++    fun rawCdImageRetainsByteOrderAndStopsBeforeData() {
++        val cue = """
++            FILE "Disc.bin" MOTOROLA
++              TRACK 01 AUDIO
++                INDEX 01 00:00:00
++              TRACK 02 AUDIO
++                INDEX 01 00:01:00
++              TRACK 03 MODE1/2352
++                INDEX 00 00:02:00
++                INDEX 01 00:03:00
++        """.trimIndent()
++        val sheet = requireNotNull(CueSheetParser.parseText(cue))
++        org.junit.Assert.assertEquals(2, sheet.tracks.size)
++        org.junit.Assert.assertEquals(2_000_000L, sheet.tracks.last().endUs)
++        org.junit.Assert.assertEquals(app.echo.android.model.library.CueCdImagePcm.BigEndian,
++            sheet.tracks.last().cdImagePcm)
++        org.junit.Assert.assertNull(CueSheetParser.parseText(cue.replace("MODE1/2352", "MODE1/2048")))
++    }
++
+     @Test
+     fun truncatedDataTracksCannotLeaveAudioPlayingIntoTheDataRegion() {
+         val audio = "FILE \"album.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 MODE1/2352\n"

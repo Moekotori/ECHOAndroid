@@ -1,0 +1,204 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+index 690b2ae..2ed5757 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -757,6 +757,8 @@ internal object AudioFileTagRewriter {
+             artworkMime = artwork?.mime,
+             replayGainTrackGainDb = custom.firstOrNull { it.first.equals("REPLAYGAIN_TRACK_GAIN", true) }
+                 ?.second?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
++            replayGainAlbumGainDb = custom.firstOrNull { it.first.equals("REPLAYGAIN_ALBUM_GAIN", true) }
++                ?.second?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
+         )
+     }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+index 0909969..ff09484 100644
+--- a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+@@ -114,6 +114,7 @@ internal object Mp4TagReader {
+                 fields = when (name) {
+                     "LYRICS", "UNSYNCEDLYRICS" -> old.copy(lyrics = old.lyrics ?: freeValue)
+                     "REPLAYGAIN_TRACK_GAIN" -> old.copy(replayGainTrackGainDb = freeValue.substringBefore(' ').toFloatOrNull()?.takeIf { it.isFinite() })
++                    "REPLAYGAIN_ALBUM_GAIN" -> old.copy(replayGainAlbumGainDb = freeValue.substringBefore(' ').toFloatOrNull()?.takeIf { it.isFinite() })
+                     else -> old.copy(musicRelations = musicRelationTags(listOf(name to freeValue)).withFallback(old.musicRelations))
+                 }
+             }
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt b/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
+index ac4a7dc..fceb5c0 100644
+--- a/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
+@@ -13,7 +13,7 @@ internal object Mp4TagRewriter {
+     }
+ 
+     fun rewrite(source: File, destination: File, fields: AudioTagFields): AudioTagRewriteStatus {
+-        if (fields.title.isBlank() || fields.artist.isBlank()) return AudioTagRewriteStatus.InvalidSource
++        if (!fields.hasValidRequiredFields()) return AudioTagRewriteStatus.InvalidSource
+         RandomAccessFile(source, "r").use { file ->
+             var moovOffset = -1L
+             var moovSize = 0L
+diff --git a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+index 3bccae0..df04000 100644
+--- a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+@@ -67,6 +67,7 @@ internal object VorbisTagReader {
+             lyrics = values["LYRICS"] ?: values["UNSYNCEDLYRICS"] ?: values["SYNCEDLYRICS"],
+             artworkBytes = artwork?.bytes, artworkMime = artwork?.mime,
+             replayGainTrackGainDb = values["REPLAYGAIN_TRACK_GAIN"]?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
++            replayGainAlbumGainDb = values["REPLAYGAIN_ALBUM_GAIN"]?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
+         )
+     }
+ 
+diff --git a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+index 49ae606..d8ecc2b 100644
+--- a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+@@ -6,6 +6,33 @@ import org.junit.Assert.*
+ import org.junit.Test
+ 
+ class ContainerTagRewriteTest {
++    @Test fun manualTrackAndAlbumGainRoundTripIndependently() {
++        for (extension in listOf("m4a", "ogg", "opus", "wav")) {
++            val path = if (extension == "wav") "/audio-scan/pcm.wav" else "/format-tags/tone.$extension"
++            val source = checkNotNull(javaClass.getResourceAsStream(path)).use { it.readBytes() }
++            val fields = AudioTagFields("", "", null, null, null, null, null, editedFields = emptySet(),
++                extraTagEdits = mapOf("REPLAYGAIN_TRACK_GAIN" to listOf("-7.25 dB"),
++                    "REPLAYGAIN_ALBUM_GAIN" to listOf("+2.50 dB")))
++            val output = ByteArrayOutputStream()
++            assertEquals(extension, AudioTagRewriteStatus.Written,
++                AudioFileTagRewriter.rewrite(source.inputStream(), output, fields))
++            val tagged = output.toByteArray()
++            val read = AudioFileTagRewriter.readFields(tagged.inputStream(), includeExtraTags = true)
++            assertTrue("$extension: ${read?.extraTags}", read.matchesWrittenTags(fields))
++            assertEquals("$extension track gain", -7.25f, read?.replayGainTrackGainDb)
++            assertEquals("$extension album gain", 2.5f, read?.replayGainAlbumGainDb)
++            if (extension != "wav") assertAudioEquals(source, tagged, extension)
++
++            val clearTrack = fields.copy(extraTagEdits = mapOf("REPLAYGAIN_TRACK_GAIN" to emptyList()))
++            output.reset()
++            assertEquals(extension, AudioTagRewriteStatus.Written,
++                AudioFileTagRewriter.rewrite(tagged.inputStream(), output, clearTrack))
++            val after = AudioFileTagRewriter.readFields(output.toByteArray().inputStream(), includeExtraTags = true)
++            assertTrue("$extension: ${after?.extraTags}", after.matchesWrittenTags(clearTrack))
++            assertEquals(listOf("+2.50 dB"), after?.extraTags?.get("REPLAYGAIN_ALBUM_GAIN"))
++        }
++    }
++
+     @Test fun partialLyricsEditKeepsTheFilesMetadataInsteadOfTheIndexSnapshot() {
+         val lyricsEdit = AudioTagFields("Stale title", "Stale artist", null, null, 8, 2, 1990,
+             composer = "Stale composer", genre = "Stale genre", lyrics = "New lyrics",
+diff --git a/core/playback/build.gradle.kts b/core/playback/build.gradle.kts
+index 704f02b..d466601 100644
+--- a/core/playback/build.gradle.kts
++++ b/core/playback/build.gradle.kts
+@@ -90,6 +90,7 @@ tasks.configureEach {
+ }
+ 
+ dependencies {
++    implementation(project(":core:data"))
+     implementation(project(":core:i18n"))
+     implementation(project(":core:model"))
+     implementation(project(":core:smb"))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+index 5eec3da..19e59c9 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -1,5 +1,7 @@
+ package app.echo.android.playback
+ 
++import app.echo.android.data.inspectLocalAudioTags
++
+ import android.content.Context
+ import androidx.core.net.toUri
+ import androidx.media3.common.C
+@@ -489,7 +491,14 @@ class EchoPlaybackEnginePolicy(
+                         replayGainReadOutcome(
+                             streamOpened = true,
+                             parseResult = runCatching {
+-                                stream.use { input -> EchoReplayGainReader.readTags(input) }
++                                stream.use { input ->
++                                    val localTags: (() -> EchoReplayGainTags)? = when (replayGainStreamKind(uri)) {
++                                        ReplayGainStreamKind.LocalContent, ReplayGainStreamKind.LocalFile ->
++                                            ({ readLocalReplayGainTags(uri) })
++                                        else -> null
++                                    }
++                                    EchoReplayGainReader.readTags(input, localTags)
++                                }
+                             },
+                         )
+                     }
+@@ -527,6 +536,14 @@ class EchoPlaybackEnginePolicy(
+             ?.toString()
+     }
+ 
++    private fun readLocalReplayGainTags(uri: String): EchoReplayGainTags {
++        val tags = appContext.contentResolver.inspectLocalAudioTags(uri.toUri())?.tags
++        return EchoReplayGainTags(
++            trackGainDb = tags?.replayGainTrackGainDb?.takeIf { it in -40f..20f },
++            albumGainDb = tags?.replayGainAlbumGainDb?.takeIf { it in -40f..20f },
++        )
++    }
++
+     private fun openReplayGainStream(uri: String): InputStream? {
+         val parsed = runCatching { uri.toUri() }.getOrNull() ?: return null
+         val webDavReady = EchoRemotePlaybackAuthRegistry.isWebDavAuthReadyForUris(listOf(uri))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+index 59b11ca..ebc8533 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+@@ -9,7 +9,7 @@ object EchoReplayGainReader {
+     fun readTrackGainDb(input: InputStream): Float? =
+         readTags(input).selectedGainDb(app.echo.android.model.playback.EchoReplayGainMode.Auto)
+ 
+-    fun readTags(input: InputStream): EchoReplayGainTags {
++    fun readTags(input: InputStream, readLocalTags: (() -> EchoReplayGainTags)? = null): EchoReplayGainTags {
+         val header = ByteArray(10)
+         val read = input.readFully(header)
+         if (read < 3) return EchoReplayGainTags()
+@@ -21,6 +21,8 @@ object EchoReplayGainReader {
+                 val nextRead = input.readFully(next)
+                 if (isFlac(next, nextRead)) {
+                     id3.orElse(readFlacTags(input))
++                } else if (readLocalTags != null && nextRead == 4 && next.decodeToString() == "RIFF") {
++                    id3.orElse(readLocalTags())
+                 } else {
+                     id3
+                 }
+@@ -31,10 +33,14 @@ object EchoReplayGainReader {
+             }
+             Mp4ReplayGainReader.looksLike(header, read) ->
+                 Mp4ReplayGainReader.read(PrefixInputStream(header.copyOf(read), input), ::parseGainDb)
++            readLocalTags != null && read >= 4 && header.decodeToString(0, 4) in localTagContainers ->
++                readLocalTags()
+             else -> EchoReplayGainTags()
+         }
+     }
+ 
++    private val localTagContainers = setOf("RIFF", "RF64", "OggS", "MAC ", "wvpk", "TTA1", "tBaK")
++
+     private fun readId3Tags(input: InputStream, header: ByteArray): EchoReplayGainTags {
+         val majorVersion = header[3].toInt()
+         val flags = header[5].toInt() and 0xFF
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+index 633ced8..fb58272 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+@@ -7,6 +7,19 @@ import org.junit.Assert.assertNull
+ import org.junit.Test
+ 
+ class EchoReplayGainReaderTest {
++    @Test
++    fun secondaryLocalContainersUseTheSameTagReaderAsTheEditor() {
++        val expected = app.echo.android.model.playback.EchoReplayGainTags(-7.25f, 2.5f)
++        for (header in listOf("RIFF", "RF64", "MAC ", "wvpk", "OggS")) {
++            val stream = ByteArrayInputStream(header.toByteArray() + ByteArray(6))
++            assertEquals(expected, EchoReplayGainReader.readTags(stream) { expected })
++        }
++        val flac = flacFile(comments = listOf("REPLAYGAIN_TRACK_GAIN=+1.50 dB"))
++        assertEquals(1.5f, EchoReplayGainReader.readTags(flac.inputStream()) {
++            error("FLAC should use the streaming reader")
++        }.trackGainDb)
++    }
++
+     @Test
+     fun flacVorbisCommentsSurviveTheTenByteProbe() {
+         val tags = EchoReplayGainReader.readTags(

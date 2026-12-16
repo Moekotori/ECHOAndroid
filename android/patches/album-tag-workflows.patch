@@ -1,0 +1,428 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+index 5ac46ee..6d95021 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -86,7 +86,9 @@ internal object AudioFileTagRewriter {
+         }
+         if (isFlac(peek, peeked)) return readFlacFields(peek, peeked, input, includeExtraTags)
+         if (looksLikeWaveContainer(peek, peeked)) return readWavFields(PrefixInputStream(peek.copyOf(peeked), input), includeExtraTags)
+-        if (looksLikeMp4(peek, peeked)) return Mp4TagReader.read(PrefixInputStream(peek.copyOf(peeked), input), onAlac, includeExtraTags)
++        if (looksLikeMp4(peek, peeked)) return Mp4TagReader.read(
++            PrefixInputStream(peek.copyOf(peeked), input), onAlac, includeExtraTags,
++        ).withTagOrigin("MP4")
+         if (looksLikeOgg(peek, peeked)) return OggTagReader.read(PrefixInputStream(peek.copyOf(peeked), input), includeExtraTags)
+         if (peeked >= 4 && peek.decodeToString(0, 4) in setOf("DSD ", "FRM8")) {
+             return EchoDsdMetadata.read(PrefixInputStream(peek.copyOf(peeked), input))?.tags
+@@ -107,7 +109,7 @@ internal object AudioFileTagRewriter {
+             is TagTailReader -> try { input.tail(ID3V1_BYTES) } catch (_: java.io.IOException) { null }
+             else -> null
+         } ?: return null
+-        return parseId3v1(tail, includeExtraTags)
++        return parseId3v1(tail, includeExtraTags).withTagOrigin("ID3v1")
+     }
+ 
+     private fun inMemoryTail(input: ByteArrayInputStream, peek: ByteArray): ByteArray? {
+@@ -245,11 +247,12 @@ internal object AudioFileTagRewriter {
+     private fun readId3Fields(header: ByteArray, input: InputStream, includeExtraTags: Boolean = false): AudioTagFields? {
+         val parsed = Id3TagReader.read(header, input, includeExtraTags = includeExtraTags) ?: return null
+         return fieldsFromId3Frames(parsed.frames.map { Id3Frame(it.id, it.flags, it.payload) }, parsed.version, includeExtraTags)
++            .withTagOrigin("ID3v2." + parsed.version)
+     }
+ 
+     private fun readApeFields(input: InputStream, onFailure: ((java.io.IOException) -> Unit)?, includeExtraTags: Boolean): AudioTagFields? =
+         try {
+-            ApeTagReader.readChecked(input, includeExtraTags)
++            ApeTagReader.readChecked(input, includeExtraTags).withTagOrigin("APEv2")
+         } catch (error: java.io.IOException) {
+             onFailure?.invoke(error)
+             null
+@@ -314,7 +317,7 @@ internal object AudioFileTagRewriter {
+                     if (chunkSize in 1L..MAX_INFO_BYTES) {
+                         val payload = input.readExact(chunkSize.toInt()) ?: break
+                         if (!skipExact(input, padded - chunkSize)) break
+-                        parseInfoList(payload, includeExtraTags)?.let { parsed ->
++                        parseInfoList(payload, includeExtraTags).withTagOrigin("RIFF INFO")?.let { parsed ->
+                             info = mergeAudioTags(preferred = info, fallback = parsed)
+                         }
+                     } else if (!skipExact(input, padded)) {
+@@ -435,7 +438,8 @@ internal object AudioFileTagRewriter {
+             if (total > MAX_METADATA_BYTES) return result()
+             if (type == FLAC_VORBIS_COMMENT) {
+                 if (length <= MAX_TAG_BYTES) {
+-                    fields = mergeAudioTags(fields, fieldsFromVorbis(rest.readExact(length) ?: return result(), includeExtraTags))
++                    fields = mergeAudioTags(fields, fieldsFromVorbis(rest.readExact(length) ?: return result(), includeExtraTags)
++                        .withTagOrigin("FLAC Vorbis Comment"))
+                 } else if (!skipExact(rest, length.toLong())) return result()
+             } else if (type == FLAC_PICTURE && artwork?.type != 3) {
+                 val picture = EmbeddedTagArtwork.readFlac(rest, length)
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+index 6295d7c..39afb94 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+@@ -28,6 +28,8 @@ data class AudioTagFields(
+     val extraTagEdits: Map<String, List<String>> = emptyMap(),
+     val editedFields: Set<String>? = null,
+     val mqa: Boolean = false,
++    val extraTagOrigins: Map<String, Set<String>> = emptyMap(),
++    val opusTags: Boolean = false,
+     val releaseDate: String? = null,
+ ) {
+     internal fun writes(field: String): Boolean = editedFields == null || field in editedFields
+@@ -50,6 +52,11 @@ data class AudioTagFields(
+     }
+ }
+ 
++internal fun AudioTagFields?.withTagOrigin(origin: String): AudioTagFields? =
++    this?.let { if (it.extraTags.isEmpty()) it else it.copy(
++        extraTagOrigins = it.extraTags.keys.associateWith { setOf(origin) },
++    ) }
++
+ fun readLocalAudioTags(input: InputStream): AudioTagFields? =
+     AudioFileTagRewriter.readFields(input)?.takeUnless { it.isBlank() }
+ 
+@@ -142,6 +149,10 @@ internal fun mergeAudioTags(preferred: AudioTagFields?, fallback: AudioTagFields
+         replayGainAlbumGainDb = preferred.replayGainAlbumGainDb ?: fallback.replayGainAlbumGainDb,
+         extraTags = if (fallback.extraTags.isEmpty()) preferred.extraTags else fallback.extraTags + preferred.extraTags,
+         mqa = preferred.mqa || fallback.mqa,
++        extraTagOrigins = (fallback.extraTagOrigins.keys + preferred.extraTagOrigins.keys).associateWith {
++            fallback.extraTagOrigins[it].orEmpty() + preferred.extraTagOrigins[it].orEmpty()
++        },
++        opusTags = preferred.opusTags || fallback.opusTags,
+     )
+ }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/OggTagReader.kt b/core/data/src/main/java/app/echo/android/data/OggTagReader.kt
+index e9c26f1..2e725d0 100644
+--- a/core/data/src/main/java/app/echo/android/data/OggTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/OggTagReader.kt
+@@ -50,7 +50,8 @@ internal object OggTagReader {
+                         val valid = if (codec == "opus") bytes.size >= 8 && bytes.copyOfRange(0, 8).toString(Charsets.US_ASCII) == "OpusTags"
+                             else bytes.size >= 7 && bytes[0] == 3.toByte() && bytes.copyOfRange(1, 7).toString(Charsets.US_ASCII) == "vorbis"
+                         if (!valid) return null
+-                        return VorbisTagReader.fields(bytes.copyOfRange(prefix, bytes.size), includeExtraTags).takeUnless { it.isBlank() }
++                        return VorbisTagReader.fields(bytes.copyOfRange(prefix, bytes.size), includeExtraTags, codec == "opus")
++                            .takeUnless { it.isBlank() }.withTagOrigin(if (codec == "opus") "OpusTags" else "Vorbis Comment")
+                     }
+                     packetNumber++
+                     packet.reset()
+diff --git a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+index f7d0cd4..8f7ca86 100644
+--- a/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/VorbisTagReader.kt
+@@ -36,10 +36,13 @@ internal object VorbisTagReader {
+         return comments
+     }
+ 
+-    fun fields(payload: ByteArray, includeExtraTags: Boolean = false): AudioTagFields {
++    fun fields(payload: ByteArray, includeExtraTags: Boolean = false, opus: Boolean = false): AudioTagFields {
+         val comments = comments(payload)
+         val values = HashMap<String, String>()
+         comments.forEach { (key, value) -> if (value.isNotBlank()) values.putIfAbsent(key.uppercase(Locale.ROOT), value) }
++        fun gain(kind: String): Float? =
++            values["REPLAYGAIN_" + kind + "_GAIN"]?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() }
++                ?: if (opus) values["R128_" + kind + "_GAIN"]?.trim()?.toShortOrNull()?.let { it / 256f + 5f } else null
+         fun names(vararg keys: String): String? = LibraryArtistPolicy.display(comments
+             .filter { (key, _) -> key.uppercase(Locale.ROOT) in keys }.map { it.second })
+         var artwork: TagArtwork? = null
+@@ -68,8 +71,9 @@ internal object VorbisTagReader {
+             releaseDate = releaseDateTag(values["RELEASEDATE"]) ?: releaseDateTag(values["DATE"] ?: values["YEAR"]),
+             lyrics = values["LYRICS"] ?: values["UNSYNCEDLYRICS"] ?: values["SYNCEDLYRICS"],
+             artworkBytes = artwork?.bytes, artworkMime = artwork?.mime,
+-            replayGainTrackGainDb = values["REPLAYGAIN_TRACK_GAIN"]?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
+-            replayGainAlbumGainDb = values["REPLAYGAIN_ALBUM_GAIN"]?.substringBefore(' ')?.toFloatOrNull()?.takeIf { it.isFinite() },
++            replayGainTrackGainDb = gain("TRACK"),
++            replayGainAlbumGainDb = gain("ALBUM"),
++            opusTags = opus,
+         )
+     }
+ 
+diff --git a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+index d8ecc2b..e510a86 100644
+--- a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+@@ -6,6 +6,25 @@ import org.junit.Assert.*
+ import org.junit.Test
+ 
+ class ContainerTagRewriteTest {
++    @Test
++    fun opusR128KeepsItsRawTagAndExposesThePlaybackReference() {
++        val source = checkNotNull(javaClass.getResourceAsStream("/format-tags/tone.opus")).use { it.readBytes() }
++        val output = ByteArrayOutputStream()
++        val fields = AudioTagFields("", "", null, null, null, null, null,
++            editedFields = emptySet(), extraTagEdits = mapOf(
++                "R128_TRACK_GAIN" to listOf("-2560"),
++                "REPLAYGAIN_TRACK_GAIN" to emptyList(),
++            ))
++        assertEquals(AudioTagRewriteStatus.Written, AudioFileTagRewriter.rewrite(source.inputStream(), output, fields))
++        val edited = output.toByteArray()
++        val tags = requireNotNull(AudioFileTagRewriter.readFields(edited.inputStream(), includeExtraTags = true))
++        assertTrue(tags.opusTags)
++        assertEquals(-5f, tags.replayGainTrackGainDb)
++        assertEquals(setOf("OpusTags"), tags.extraTagOrigins["R128_TRACK_GAIN"])
++        assertTrue(tags.matchesWrittenTags(fields))
++        assertAudioEquals(source, edited, "opus")
++    }
++
+     @Test fun manualTrackAndAlbumGainRoundTripIndependently() {
+         for (extension in listOf("m4a", "ogg", "opus", "wav")) {
+             val path = if (extension == "wav") "/audio-scan/pcm.wav" else "/format-tags/tone.$extension"
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainLoudness.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainLoudness.kt
+index 9ed8368..a3e2e6b 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainLoudness.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainLoudness.kt
+@@ -1,6 +1,7 @@
+ package app.echo.android.playback
+ 
+ import kotlin.math.ln
++import kotlin.math.log10
+ import kotlin.math.roundToInt
+ 
+ object EchoReplayGainLoudness {
+@@ -33,7 +34,7 @@ class EchoReplayGainAccumulator {
+     private var sumSquares = 0.0
+     private var count = 0L
+ 
+-    fun add(sample: Float) {
++    internal fun weightedPower(sample: Float): Double {
+         val x = sample.toDouble()
+         val y = PreB0 * x + PreB1 * preX1 + PreB2 * preX2 - PreA1 * preY1 - PreA2 * preY2
+         preX2 = preX1
+@@ -45,7 +46,11 @@ class EchoReplayGainAccumulator {
+         rlbX1 = y
+         rlbY2 = rlbY1
+         rlbY1 = z
+-        sumSquares += z * z
++        return z * z
++    }
++
++    fun add(sample: Float) {
++        sumSquares += weightedPower(sample)
+         count++
+     }
+ 
+@@ -73,3 +78,57 @@ class EchoReplayGainAccumulator {
+         const val RlbA2 = 0.99007225036621
+     }
+ }
++
++data class EchoReplayGainMeasurement(
++    val blockPowers: List<Double>,
++    val peak: Double,
++    val opus: Boolean = false,
++) {
++    fun gainDb(): Float {
++        fun loudness(power: Double) = -0.691 + 10 * log10(power)
++        val audible = blockPowers.filter { it > 0 && loudness(it) >= -70.0 }
++        val reference = if (audible.isEmpty()) -70.0 else {
++            val threshold = loudness(audible.average()) - 10.0
++            loudness(audible.filter { loudness(it) >= threshold }.average())
++        }
++        val requested = (EchoReplayGainLoudness.ReferenceLufs - reference)
++            .coerceIn(EchoReplayGainLoudness.MinGainDb, EchoReplayGainLoudness.MaxGainDb)
++        return (if (requested > 0 && peak > 0) minOf(requested, -20 * log10(peak)) else requested)
++            .coerceAtLeast(-40.0).toFloat()
++    }
++
++    companion object {
++        fun album(tracks: List<EchoReplayGainMeasurement>): EchoReplayGainMeasurement =
++            EchoReplayGainMeasurement(tracks.flatMap { it.blockPowers }, tracks.maxOf { it.peak })
++    }
++}
++
++internal class EchoReplayGainMeter {
++    private val channels = arrayOf(EchoReplayGainAccumulator(), EchoReplayGainAccumulator())
++    private val window = DoubleArray(EchoReplayGainLoudness.TargetRateHz * 4 / 10)
++    private val blockPowers = mutableListOf<Double>()
++    private var samples = 0L
++    private var sum = 0.0
++    private var peak = 0.0
++
++    fun observePeak(left: Float, right: Float?) {
++        peak = maxOf(peak, kotlin.math.abs(left.toDouble()), kotlin.math.abs((right ?: 0f).toDouble()))
++    }
++
++    fun add(left: Float, right: Float?) {
++        val power = channels[0].weightedPower(left) + (right?.let(channels[1]::weightedPower) ?: 0.0)
++        val index = (samples % window.size).toInt()
++        sum += power - window[index]
++        window[index] = power
++        samples++
++        if (samples >= window.size && (samples - window.size) % (EchoReplayGainLoudness.TargetRateHz / 10) == 0L) {
++            blockPowers += (sum / window.size).coerceAtLeast(0.0)
++        }
++    }
++
++    fun result(): EchoReplayGainMeasurement? {
++        if (samples < EchoReplayGainLoudness.TargetRateHz / 10) return null
++        val powers = blockPowers.ifEmpty { listOf((sum / samples).coerceAtLeast(0.0)) }
++        return EchoReplayGainMeasurement(powers.toList(), peak)
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainScanner.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainScanner.kt
+index 8bb4dff..644f55f 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainScanner.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainScanner.kt
+@@ -4,26 +4,31 @@ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.CancellationException
+ import android.content.Context
++import android.media.AudioFormat
+ import android.media.MediaCodec
+ import android.media.MediaExtractor
+ import android.media.MediaFormat
+ import android.os.SystemClock
+ import androidx.core.net.toUri
+ import app.echo.android.model.library.LibraryPlaybackSupport
+-import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+ 
+ class EchoReplayGainScanner(context: Context) {
+     private val appContext = context.applicationContext
+ 
+-    suspend fun scanTrackGainDb(uri: String, mimeType: String? = null): Float? {
++    suspend fun scanTrackGainDb(uri: String, mimeType: String? = null): Float? =
++        scanTrack(uri, mimeType)?.gainDb()
++
++    suspend fun scanTrack(uri: String, mimeType: String? = null): EchoReplayGainMeasurement? {
+         if (LibraryPlaybackSupport.isDsd(mimeType, uri)) return null
+         val parsed = runCatching { uri.toUri() }.getOrNull() ?: return null
+         val scheme = parsed.scheme?.lowercase()
+         if (scheme != "content" && scheme != "file") return null
+         val extractor = MediaExtractor()
+         val startedAt = SystemClock.elapsedRealtime()
++        var sourceRead: java.io.Closeable? = null
+         return try {
++            sourceRead = EchoLocalAudioMutation.tryRead(appContext.contentResolver, parsed) ?: return null
+             extractor.setDataSource(appContext, parsed, null)
+             val track = selectAudioTrack(extractor) ?: return null
+             extractor.selectTrack(track)
+@@ -33,10 +38,11 @@ class EchoReplayGainScanner(context: Context) {
+             val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+             if (sampleRate < 8_000 || channels > 2) return null
+             val codec = MediaCodec.createDecoderByType(mime)
+-            codec.configure(format, null, null, 0)
+-            codec.start()
+             try {
++                codec.configure(format, null, null, 0)
++                codec.start()
+                 drain(extractor, codec, sampleRate, channels, startedAt)
++                    ?.copy(opus = mime == MediaFormat.MIMETYPE_AUDIO_OPUS)
+             } finally {
+                 runCatching { codec.stop() }
+                 runCatching { codec.release() }
+@@ -47,6 +53,7 @@ class EchoReplayGainScanner(context: Context) {
+             null
+         } finally {
+             runCatching { extractor.release() }
++            sourceRead?.close()
+         }
+     }
+ 
+@@ -64,13 +71,14 @@ class EchoReplayGainScanner(context: Context) {
+         sampleRate: Int,
+         channels: Int,
+         startedAt: Long,
+-    ): Float? {
++    ): EchoReplayGainMeasurement? {
+         val info = MediaCodec.BufferInfo()
+-        val acc = EchoReplayGainAccumulator()
++        val meter = EchoReplayGainMeter()
+         val producedPerInput = EchoReplayGainLoudness.TargetRateHz.toDouble() / sampleRate
+         var pending = 0.0
+         var inputDone = false
+         var outputDone = false
++        var encoding = AudioFormat.ENCODING_PCM_16BIT
+         while (!outputDone) {
+             currentCoroutineContext().ensureActive()
+             if (SystemClock.elapsedRealtime() - startedAt > MaxScanMs) return null
+@@ -89,16 +97,29 @@ class EchoReplayGainScanner(context: Context) {
+                 }
+             }
+             val outIndex = codec.dequeueOutputBuffer(info, 10_000)
++            if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
++                val format = codec.outputFormat
++                if (format.getInteger(MediaFormat.KEY_SAMPLE_RATE) != sampleRate ||
++                    format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != channels) return null
++                if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) encoding = format.getInteger(MediaFormat.KEY_PCM_ENCODING)
++                if (encoding != AudioFormat.ENCODING_PCM_16BIT && encoding != AudioFormat.ENCODING_PCM_FLOAT) return null
++            }
+             if (outIndex >= 0) {
+                 val buffer = codec.getOutputBuffer(outIndex)
+                 if (buffer != null && info.size > 0) {
+                     buffer.position(info.offset)
+                     buffer.limit(info.offset + info.size)
+-                    val pcm = decodePcm16Mono(buffer, channels)
+-                    pcm.forEach { sample ->
++                    buffer.order(ByteOrder.LITTLE_ENDIAN)
++                    val frameBytes = channels * if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
++                    fun sample() = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) buffer.float else buffer.short / 32768f
++                    while (buffer.remaining() >= frameBytes) {
++                        val left = sample()
++                        val right = if (channels == 2) sample() else null
++                        if (!left.isFinite() || (right != null && !right.isFinite())) return null
++                        meter.observePeak(left, right)
+                         pending += producedPerInput
+                         while (pending >= 1.0) {
+-                            acc.add(sample)
++                            meter.add(left, right)
+                             pending -= 1.0
+                         }
+                     }
+@@ -107,23 +128,7 @@ class EchoReplayGainScanner(context: Context) {
+                 codec.releaseOutputBuffer(outIndex, false)
+             }
+         }
+-        return acc.gainDb()
+-    }
+-
+-    private fun decodePcm16Mono(buffer: ByteBuffer, channels: Int): FloatArray {
+-        buffer.order(ByteOrder.LITTLE_ENDIAN)
+-        val shorts = buffer.remaining() / 2
+-        val frames = (shorts / channels).coerceAtLeast(0)
+-        val out = FloatArray(frames)
+-        var index = 0
+-        repeat(frames) { frame ->
+-            var sum = 0f
+-            repeat(channels) {
+-                sum += buffer.short / 32768f
+-            }
+-            out[index++] = sum / channels
+-        }
+-        return out
++        return if (outputDone) meter.result() else null
+     }
+ 
+     private companion object {
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainLoudnessTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainLoudnessTest.kt
+index 3f3ac39..7fd3efb 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainLoudnessTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainLoudnessTest.kt
+@@ -8,6 +8,28 @@ import kotlin.math.PI
+ import kotlin.math.sin
+ 
+ class EchoReplayGainLoudnessTest {
++    @Test
++    fun albumUsesGatingBlocksAndMaxPeakInsteadOfAveragingTrackGains() {
++        val quiet = EchoReplayGainMeasurement(listOf(0.00001), 0.04)
++        val loud = EchoReplayGainMeasurement(List(20) { 0.1 }, 0.9)
++        val album = EchoReplayGainMeasurement.album(listOf(quiet, loud))
++        org.junit.Assert.assertEquals(0.9, album.peak, 0.0)
++        org.junit.Assert.assertEquals(loud.gainDb(), album.gainDb(), 0.3f)
++    }
++
++    @Test
++    fun oppositeStereoPhasesStillHaveLoudnessAndPeak() {
++        val meter = EchoReplayGainMeter()
++        repeat(48_000) { index ->
++            val sample = (0.5 * kotlin.math.sin(index * 2.0 * kotlin.math.PI / 48)).toFloat()
++            meter.add(sample, -sample)
++            meter.observePeak(sample, -sample)
++        }
++        val measured = requireNotNull(meter.result())
++        org.junit.Assert.assertEquals(0.5, measured.peak, 0.001)
++        org.junit.Assert.assertTrue(measured.gainDb() < 0f)
++    }
++
+     @Test
+     fun quieterSineGetsHigherGainThanFullScale() {
+         val loud = sine(amplitude = 1f)

@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="connect_direct_unavailable">電腦拒絕免配對連線。請在電腦的 Echo Link → 手機產生配對連結，再貼到手機的連線頁。</string>
-</resources>

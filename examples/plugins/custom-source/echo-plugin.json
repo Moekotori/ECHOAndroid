@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "api": 1,
+  "id": "echo.sample.custom-source",
+  "name": "我的音源",
+  "version": "1.2.0",
+  "entry": "main.js",
+  "summary": "播放你填入的 HTTP 或 HTTPS 音频直链。",
+  "permissions": ["source.provider", "network"],
+  "mobile": {
+    "api": 1,
+    "settings": [
+      {"key": "title", "label": "音频名称", "type": "text", "default": "我的音频"},
+      {"key": "url", "label": "音频直链（HTTP / HTTPS）", "type": "text", "default": ""},
+      {"key": "artwork", "label": "封面直链（可选）", "type": "text", "default": ""},
+      {"key": "openingLine", "label": "开头一句歌词（可选）", "type": "text", "default": ""},
+      {"key": "secondTitle", "label": "第二首音频名称（可选）", "type": "text", "default": "第二首音频"},
+      {"key": "secondUrl", "label": "第二首音频直链（可选）", "type": "text", "default": ""}
+    ]
+  }
+}

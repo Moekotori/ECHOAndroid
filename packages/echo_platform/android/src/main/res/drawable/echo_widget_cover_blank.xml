@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 封面位的静态底色，只用于小组件选择器里的预览；没有固有尺寸，按视图大小铺满，圆角不随之放大。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="12dp" />
+    <solid android:color="@color/echo_widget_high" />
+</shape>

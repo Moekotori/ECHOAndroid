@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="listening_interruption">短暫中斷</string>
-    <string name="listening_interruption_detail">導航提示等短暫中斷時生效；直通模式只暫停。</string>
-    <string name="listening_duck">降低音量</string>
-    <string name="listening_pause">暫停後恢復</string>
-    <string name="listening_finish_track">定時到點播完目前歌曲</string>
-    <string name="listening_finish_track_detail">倒數結束後等待正在播放的歌曲結束。直播或未知長度音訊會到點停止；等待期間手動操作播放控制會取消定時。</string>
-</resources>

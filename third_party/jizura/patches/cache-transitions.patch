@@ -1,0 +1,95 @@
+diff --git a/jizura.js b/jizura.js
+index 8d4952b..c7fdbc6 100644
+--- a/jizura.js
++++ b/jizura.js
+@@ -3926,6 +3926,7 @@ class Renderer {
+
+   /* main entry: draw frame at time t into ctx (canvas px = design * scale) */
+   frame(ctx, plan, t, opt = {}) {
++    if (this.transitionRest && this.transitionRest.plan !== plan) this.transitionRest = null;
+     const W = plan.W, H = plan.H, scale = opt.scale || 1;
+     const cw = ctx.canvas.width, ch = ctx.canvas.height;
+     const fx = plan.fx, st = plan.style, fps = plan.fps;
+@@ -4068,9 +4069,20 @@ class Renderer {
+       const lt = tq - mainCut.start, dur = mainCut.transDur || 0.35;
+       const prev = plan.cuts[mainCut.index - 1];
+       if (lt < dur && prev && Math.abs(prev.end - mainCut.start) < 0.06) {
+-        const A = this.ensure(this.transA || (this.transA = mk(2, 2)), cw, ch), B = this.ensure(this.transB || (this.transB = mk(2, 2)), cw, ch);
++        const A = this.transA || (this.transA = mk(2, 2)), B = this.ensure(this.transB || (this.transB = mk(2, 2)), cw, ch);
+         const bx = B.getContext('2d'); bx.setTransform(1, 0, 0, 1, 0, 0); bx.globalCompositeOperation = 'copy'; bx.drawImage(ctx.canvas, 0, 0); bx.globalCompositeOperation = 'source-over';
+-        this.frame(A.getContext('2d'), plan, Math.max(prev.start, prev.end - 1e-3), Object.assign({}, opt, { noTrans: true, noPost: true, noHud: true }));
++        // The outgoing frame is sampled at a fixed time. Reuse its pixels throughout the transition.
++        const cacheable = opt.cacheTransition && !opt.glyphLog;
++        const rest = this.transitionRest;
++        const noGhost = !!opt.noGhost, transparent = !!opt.transparent;
++        if (!cacheable || rest?.plan !== plan || rest.cut !== prev || A.width !== cw || A.height !== ch ||
++            rest.scale !== scale || rest.allowFilter !== allowFilter || rest.noGhost !== noGhost ||
++            rest.transparent !== transparent || rest.layer !== layer) {
++          this.transitionRest = null;
++          this.ensure(A, cw, ch);
++          this.frame(A.getContext('2d'), plan, Math.max(prev.start, prev.end - 1e-3), Object.assign({}, opt, { noTrans: true, noPost: true, noHud: true }));
++          if (cacheable) this.transitionRest = { plan, cut: prev, scale, allowFilter, noGhost, transparent, layer };
++        }
+         const psc = st.schemes[prev.scheme % st.schemes.length] || st.schemes[0];
+         ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+         try { J.TRANS[mainCut.trans].draw(ctx, A, B, J.clamp(lt / dur), { cw, ch, sc, scPrev: psc, st, P: mainCut.transP || {}, step, t, scale, allowFilter, seed: mainCut.seed | 0, tmp: (w, h) => this.ensure(this.transC || (this.transC = mk(2, 2)), w, h) }); }
+@@ -4118,25 +4130,32 @@ class Renderer {
+   /* モーフ: where every glyph of the previous cut rests at its end, and where this cut's glyphs land (cached) */
+   morphLogs(plan, A, B, cw, ch, scale, opt) {
+     if (!this.morphCache || this.morphCache.plan !== plan) this.morphCache = { plan, map: new Map() };
+-    const key = A.index + ':' + B.index + ':' + cw + 'x' + ch + ':' + scale.toFixed(4), M = this.morphCache.map;
++    const key = A.index + ':' + B.index + ':' + cw + 'x' + ch + ':' + scale.toFixed(4) + ':' + !!opt.transparent, M = this.morphCache.map;
+     if (M.has(key)) return M.get(key);
+     const cv = this.ensure(this.morphCv || (this.morphCv = mk(2, 2)), cw, ch), x = cv.getContext('2d');
+     const o2 = { scale, noPost: true, noHud: true, noTrans: true, noGhost: true, transparent: opt.transparent, fast: true };
+     const la = [], lb = [];
+     this.frame(x, plan, Math.max(A.start, A.end - 1e-3), Object.assign({}, o2, { glyphLog: la }));
+     this.frame(x, plan, B.start + B.morph.dur + 1e-3, Object.assign({}, o2, { glyphLog: lb }));
+-    const r = { A: la, B: lb };
++    // Match glyphs once per morph, keeping the first unused occurrence of a repeated character.
++    const byChar = new Map();
++    for (let i = la.length - 1; i >= 0; i--) {
++      const ch = la[i].ch;
++      if (!byChar.has(ch)) byChar.set(ch, []);
++      byChar.get(ch).push(i);
++    }
++    const used = new Set();
++    const pairs = lb.map(b => {
++      const i = byChar.get(b.ch)?.pop();
++      if (i === undefined) return [null, b];
++      used.add(i);
++      return [la[i], b];
++    });
++    const r = { outgoing: la.filter((_, i) => !used.has(i)), pairs };
+     M.set(key, r); if (M.size > 24) M.delete(M.keys().next().value);
+     return r;
+   }
+   drawMorph(ctx, L, e, allowFilter) {
+-    const used = new Array(L.A.length).fill(false), pairs = [];
+-    for (const g of L.B) {
+-      let j = -1;
+-      for (let q = 0; q < L.A.length; q++) if (!used[q] && L.A[q].ch === g.ch) { j = q; break; }
+-      if (j >= 0) used[j] = true;
+-      pairs.push([j >= 0 ? L.A[j] : null, g]);
+-    }
+     const det = m => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+     const put = (g, col, alpha, blur) => {
+       if (alpha <= 0.01) return;
+@@ -4148,14 +4167,13 @@ class Renderer {
+     };
+     ctx.save();
+     // the rest of the old line melts away (drips, swells, blurs)…
+-    L.A.forEach((a, q) => {
+-      if (used[q]) return;
++    for (const a of L.outgoing) {
+       ctx.setTransform(a.m[0], a.m[1], a.m[2], a.m[3], a.m[4], a.m[5]);
+       ctx.translate(0, e * a.px * 0.45); ctx.scale(1 + e * 0.12, 1 + e * 0.6);
+       put(a, a.color, a.a * Math.pow(1 - e, 1.4), e * a.px * 0.14 * det(a.m));
+-    });
++    }
+     // …shared characters glide to their new place, new ones condense out of a blur
+-    for (const [a, b] of pairs) {
++    for (const [a, b] of L.pairs) {
+       if (a) {
+         const m = a.m.map((v, i) => v + (b.m[i] - v) * e);
+         ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);

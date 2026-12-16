@@ -1,0 +1,15 @@
+--- a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+@@ -253,6 +253,12 @@
+ 
+     val volumeSnapshot: Flow<EchoVolumeSnapshot> = context.echoSettings.data
+         .map(EchoVolumePreferences::snapshot).distinctUntilChanged()
++
++    /** Mobile migration also reads retired fixed-format keys from older settings. */
++    suspend fun readUsbOutputOptionsForMigration(): org.json.JSONObject? =
++        context.echoSettings.data.first()[Keys.UsbOutputOptions]?.takeIf { it.length <= 8192 }?.let { raw ->
++            runCatching { org.json.JSONObject(raw) }.getOrNull()
++        }
+ 
+     suspend fun readLaunchPerformanceMode(): EchoPerformanceMode =
+         EchoPerformanceMode.fromId(context.echoSettings.data.first()[Keys.PerformanceMode])

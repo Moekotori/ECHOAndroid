@@ -1,0 +1,1529 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+index fe46a91..39fafd6 100644
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+@@ -46,6 +46,9 @@ data class EchoUsbOutputOptions(
+     /** Pause keep-alive overrides by USB VID:PID; missing devices use the saved default. */
+     val keepAliveByDevice: Map<String, Boolean> = emptyMap(),
+     val dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Dop,
++    val pcmUpsampling: EchoUsbPcmUpsamplingMode = EchoUsbPcmUpsamplingMode.Off,
++    val pcmVoicing: EchoUsbPcmVoicing = EchoUsbPcmVoicing.Reference,
++    val pcmReconstruction: EchoUsbPcmReconstruction = EchoUsbPcmReconstruction.Kaiser,
+ ) {
+     val effectiveVolumeStep: Int get() = volumeStep?.coerceIn(0, 300) ?: EchoUsbFineVolume.fromPercent(volumePercent)
+     val volumeGain: Float get() = volumeStep?.let(EchoUsbFineVolume::gain) ?: (volumePercent.coerceIn(0, 100) / 100f)
+@@ -74,7 +77,8 @@ data class EchoUsbOutputOptions(
+             keepAliveByDevice != previous.keepAliveByDevice ||
+             (strict && (dsdMode != previous.dsdMode || dopDeviceLimits != previous.dopDeviceLimits)) ||
+             (!strict && (sampleRateHz != previous.sampleRateHz || bitDepth != previous.bitDepth ||
+-                channelCount != previous.channelCount))
++                channelCount != previous.channelCount || pcmUpsampling != previous.pcmUpsampling ||
++                (pcmUpsampling != EchoUsbPcmUpsamplingMode.Off && pcmReconstruction != previous.pcmReconstruction)))
+ 
+     companion object {
+         const val MAX_KEEP_ALIVE_DEVICES = 32
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbPcmUpsampling.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbPcmUpsampling.kt
+new file mode 100644
+index 0000000..f98516a
+--- /dev/null
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbPcmUpsampling.kt
+@@ -0,0 +1,41 @@
++package app.echo.android.model.playback
++
++enum class EchoUsbPcmUpsamplingMode(val id: String, val factor: Int) {
++    Off("off", 1), Double("doubleRate", 2), Quadruple("quadrupleRate", 4);
++
++    companion object {
++        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Off
++    }
++}
++
++enum class EchoUsbPcmReconstruction(val id: String) {
++    Kaiser("kaiser"), EchoFir("echoFir");
++
++    companion object {
++        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Kaiser
++    }
++}
++
++enum class EchoUsbPcmVoicing(val id: String, val nativeId: Int) {
++    Reference("reference", 0), Warm("warm", 1), Clear("clear", 2);
++
++    companion object {
++        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Reference
++    }
++}
++
++enum class EchoUsbPcmUpsamplingFallback(val id: String) {
++    RateLimit("rateLimit"), UnsupportedRate("unsupportedRate"),
++    OutputRejected("outputRejected"), ConverterUnavailable("converterUnavailable"),
++}
++
++data class EchoUsbPcmUpsamplingReadout(
++    val mode: EchoUsbPcmUpsamplingMode,
++    val deviceName: String,
++    val sourceRateHz: Int,
++    val outputRateHz: Int,
++    val factor: Int,
++    val fallback: EchoUsbPcmUpsamplingFallback?,
++    val voicing: EchoUsbPcmVoicing = EchoUsbPcmVoicing.Reference,
++    val reconstruction: EchoUsbPcmReconstruction = EchoUsbPcmReconstruction.Kaiser,
++)
+diff --git a/core/playback/src/main/cpp/CMakeLists.txt b/core/playback/src/main/cpp/CMakeLists.txt
+index 36287ab..37d362c 100644
+--- a/core/playback/src/main/cpp/CMakeLists.txt
++++ b/core/playback/src/main/cpp/CMakeLists.txt
+@@ -26,7 +26,8 @@ target_link_options(echo_dsp PRIVATE "-Wl,-z,max-page-size=16384")
+ add_library(ffmpegJNI SHARED ../../../third_party/media3-ffmpeg/jni/ffmpeg_jni.cc)
+ target_sources(ffmpegJNI PRIVATE echo_usb_resample.cpp)
+ target_sources(ffmpegJNI PRIVATE echo_ffmpeg_demux.cpp)
+-target_include_directories(ffmpegJNI PRIVATE "${ffmpeg_prefix}/include")
++target_compile_features(ffmpegJNI PRIVATE cxx_std_20)
++target_include_directories(ffmpegJNI PRIVATE "${ffmpeg_prefix}/include" "${sound_effect_root}")
+ target_link_libraries(ffmpegJNI PRIVATE avformat avcodec swresample avutil android log)
+ target_link_options(ffmpegJNI PRIVATE "-Wl,-z,max-page-size=16384")
+ if(ANDROID_ABI STREQUAL "arm64-v8a")
+diff --git a/core/playback/src/main/cpp/EchoUsbFir.h b/core/playback/src/main/cpp/EchoUsbFir.h
+new file mode 100644
+index 0000000..38ba087
+--- /dev/null
++++ b/core/playback/src/main/cpp/EchoUsbFir.h
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++
++#include "EchoUsbFirCoefficients.h"
++
++#include <array>
++#include <cstdint>
++
++namespace echo {
++
++// Desktop ECHO SRC's symmetric polyphase convolution, specialized for 2x.
++// Mirror the ring so each output phase can read history without wrapping per tap.
++template <int MaxHistory>
++class UsbFirStage {
++public:
++    UsbFirStage(const float* taps, int halfLength, int channels)
++        : taps_(taps), half_length_(halfLength), channels_(channels) {}
++
++    void process(const double* frame, double* output) {
++        const int center = half_length_ - 1;
++        for (int channel = 0; channel < channels_; ++channel) {
++            auto* latest = history_.data() + channel * 2 * MaxHistory + half_length_ + cursor_;
++            latest[0] = latest[-half_length_] = frame[channel];
++            for (int phase = 0; phase < 2; ++phase) {
++                double sum = 0.0;
++                for (int tap = phase; tap < center; tap += 2) {
++                    sum += taps_[tap] * (latest[-tap / 2] + latest[-(2 * center - tap) / 2]);
++                }
++                if (center % 2 == phase) sum += taps_[center] * latest[-center / 2];
++                output[phase * channels_ + channel] = 2.0 * sum;
++            }
++        }
++        if (++cursor_ == half_length_) cursor_ = 0;
++    }
++
++    int delay() const { return half_length_ - 1; }
++
++private:
++    const float* taps_;
++    int half_length_;
++    int channels_;
++    int cursor_ = 0;
++    std::array<double, 2 * MaxHistory * 8> history_{};
++};
++
++class UsbFirCascade {
++public:
++    UsbFirCascade(int inputRate, int ratio, int channels)
++        : first_(inputRate < 50000 ? usbFirCoefficients::firstStage : usbFirCoefficients::highRate,
++              inputRate < 50000 ? 384 : 128, channels),
++          second_(usbFirCoefficients::highRate, 128, channels), ratio_(ratio), channels_(channels),
++          discard_(ratio == 4 ? first_.delay() * 2 + second_.delay() : first_.delay()) {}
++
++    int process(const double* input, int frames, double* output, int capacity) {
++        // Linear phase delay is trimmed at startup. At EOF, process silence to
++        // finish only the output frames belonging to the original clip.
++        if (input && static_cast<int64_t>(frames) * ratio_ - discard_ > capacity) return -1;
++        if (!input && expected_ - emitted_ > capacity) return -1;
++        const int64_t before = emitted_;
++        if (input) {
++            expected_ += static_cast<int64_t>(frames) * ratio_;
++            for (int i = 0; i < frames; ++i) push(input + i * channels_, output);
++        } else {
++            const std::array<double, 8> silence{};
++            while (emitted_ < expected_) push(silence.data(), output);
++        }
++        return static_cast<int>(emitted_ - before);
++    }
++
++private:
++    void push(const double* frame, double*& output) {
++        double pair[16];
++        first_.process(frame, pair);
++        if (ratio_ == 2) {
++            append(pair, output);
++            return;
++        }
++        double doubled[16];
++        for (int phase = 0; phase < 2; ++phase) {
++            second_.process(pair + phase * channels_, doubled);
++            append(doubled, output);
++        }
++    }
++
++    void append(const double* pair, double*& output) {
++        for (int phase = 0; phase < 2; ++phase) {
++            if (discard_ > 0) {
++                --discard_;
++            } else if (emitted_ < expected_) {
++                for (int c = 0; c < channels_; ++c) *output++ = pair[phase * channels_ + c];
++                ++emitted_;
++            }
++        }
++    }
++
++    UsbFirStage<384> first_;
++    UsbFirStage<128> second_;
++    int ratio_;
++    int channels_;
++    int discard_;
++    int64_t expected_ = 0;
++    int64_t emitted_ = 0;
++};
++
++} // namespace echo
+diff --git a/core/playback/src/main/cpp/EchoUsbFirCoefficients.h b/core/playback/src/main/cpp/EchoUsbFirCoefficients.h
+new file mode 100644
+index 0000000..a15371c
+--- /dev/null
++++ b/core/playback/src/main/cpp/EchoUsbFirCoefficients.h
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++
++// Symmetric first halves, including the center, exported from ECHO desktop.
++// Source f2950b5feec1e450173c6055ebdd24f010f82088, EchoSrcFirEngine.ts
++// createEchoSrcFirTaps(createEchoSrcFirPlan(profile, 44100, 88200)).
++// The normalized cutoff depends on the ratio, not the rate, for these profiles.
++namespace echo::usbFirCoefficients {
++
++// echo-steep-medium
++inline constexpr float firstStage[] = {
++    9.75329773e-9f, -4.86588867e-8f, -1.99959729e-8f, 5.09981639e-8f, 3.42255255e-8f,
++    -5.55492363e-8f, -5.49326735e-8f, 5.95442273e-8f, 8.37653431e-8f, -5.93820744e-8f,
++    -1.21249343e-7f, 5.09138189e-8f, 1.66570331e-7f, -2.97931564e-8f, -2.17433339e-7f,
++    -8.12199552e-9f, 2.70014738e-7f, 6.63348914e-8f, -3.19018085e-7f, -1.47263449e-7f,
++    3.57842396e-7f, 2.51806171e-7f, -3.78866702e-7f, -3.78947192e-7f, 3.73849957e-7f,
++    5.25428561e-7f, -3.34438283e-7f, -6.85519296e-7f, 2.52766256e-7f, 8.50908236e-7f,
++    -1.22130530e-7f, -0.00000101074716f, -6.22926493e-8f, 0.00000115186538f, 3.02720849e-7f,
++    -0.00000125917063f, -5.98072063e-7f, 0.00000131624370f, 9.43350869e-7f, -0.00000130612409f,
++    -0.00000132916284f, 0.00000121227345f, 0.00000174140962f, -0.00000101968885f, -0.00000216121043f,
++    7.16127602e-7f, 0.00000256509657f, -2.93390542e-7f, -0.00000292550999f, -2.51399456e-7f,
++    0.00000321163202f, 9.14600378e-7f, -0.00000339055032f, -0.00000168501492f, 0.00000342875182f,
++    0.00000254310430f, -0.00000329391287f, -0.00000346053548f, 0.00000295693576f, 0.00000440014355f,
++    -0.00000239415567f, -0.00000531638079f, 0.00000158962598f, 0.00000615630142f, -5.37363235e-7f,
++    -0.00000686112389f, -7.56571296e-7f, 0.00000736836319f, 0.00000227229998f, -0.00000761452202f,
++    -0.00000397480881f, 0.00000753826816f, 0.00000581321774f, -0.00000708401421f, -0.00000772077783f,
++    0.00000620576566f, 0.00000961570004f, -0.00000487106581f, -0.0000114029017f, 0.00000306486413f,
++    0.0000129767068f, -7.93065226e-7f, -0.0000142245190f, -0.00000191444269f, 0.0000150313881f,
++    0.00000500153737f, -0.0000152853972f, -0.00000838460346f, 0.0000148836834f, 0.0000119524730f,
++    -0.0000137388879f, -0.0000155677390f, 0.0000117857662f, 0.0000190695682f, -0.00000898764574f,
++    -0.0000222780727f, 0.00000534239052f, 0.0000250002249f, -8.87489136e-7f, -0.0000270372639f,
++    -0.00000429606735f, 0.0000281933808f, 0.0000100815105f, -0.0000282854417f, -0.0000162959132f,
++    0.0000271534263f, 0.0000227219844f, -0.0000246711370f, -0.0000291022170f, 0.0000207566918f,
++    0.0000351455092f, -0.0000153823075f, -0.0000405362371f, 0.00000858275143f, 0.0000449456238f,
++    -4.61953675e-7f, -0.0000480451854f, -0.00000880280641f, 0.0000495218774f, 0.0000189596049f,
++    -0.0000490943639f, -0.0000296838971f, 0.0000465298363f, 0.0000405841347f, -0.0000416606235f,
++    -0.0000512111728f, 0.0000343998545f, 0.0000610714269f, -0.0000247552089f, -0.0000696436546f,
++    0.0000128400288f, 0.0000763989228f, 0.00000111906854f, -0.0000808232871f, -0.0000167788639f,
++    0.0000824423914f, 0.0000336810663f, -0.0000808470941f, -0.0000512592160f, 0.0000757190137f,
++    0.0000688511427f, -0.0000668549910f, -0.0000857172272f, 0.0000541889531f, 0.000101063917f,
++    -0.0000378102377f, -0.000114072413f, 0.0000179769431f, 0.000123931401f, 0.00000487670877f,
++    -0.000129873108f, -0.0000301399941f, 0.000131211127f, 0.0000570329794f, -0.000127378778f,
++    -0.0000846219918f, 0.000117966178f, 0.000111843416f, -0.000102754246f, -0.000137535535f,
++    0.0000817440960f, 0.000160477939f, -0.0000551796984f, -0.000179437382f, 0.0000235623775f,
++    0.000193218730f, 0.0000123442660f, -0.000200719514f, -0.0000515202446f, 0.000200985640f,
++    0.0000927066212f, -0.000193266387f, -0.000134434813f, 0.000177065798f, 0.000175067733f,
++    -0.000152188455f, -0.000212851766f, 0.000118776625f, 0.000245978910f, -0.0000773366774f,
++    -0.000272656849f, 0.0000287526673f, 0.000291184813f, 0.0000257148095f, -0.000300032727f,
++    -0.0000844456008f, 0.000297920400f, 0.000145493657f, -0.000283893314f, -0.000206637284f,
++    0.000257391861f, 0.000265445356f, -0.000218310030f, -0.000319358311f, 0.000167040605f,
++    0.000365781307f, -0.000104503779f, -0.000402187143f, 0.0000321560874f, 0.000426225335f,
++    0.0000480216113f, -0.000435833324f, -0.000133559035f, 0.000429345091f, 0.000221554350f,
++    -0.000405592989f, -0.000308754534f, 0.000363997533f, 0.000391657115f, -0.000304640795f,
++    -0.000466629921f, 0.000228318895f, 0.000530046818f, -0.000136569579f, -0.000578433741f,
++    0.0000316723053f, 0.000608620408f, 0.0000833820304f, -0.000617892365f, -0.000204952332f,
++    0.000604136440f, 0.000328839669f, -0.000565974042f, -0.000450409570f, 0.000502874725f,
++    0.000564741087f, -0.000415245391f, -0.000666799431f, 0.000304488582f, 0.000751626329f,
++    -0.000173025634f, -0.000814541592f, 0.0000242808892f, 0.000851350080f, 0.000137374911f,
++    -0.000858544372f, -0.000306723290f, 0.000833495636f, 0.000477837631f, -0.000774624525f,
++    -0.000644261017f, 0.000681542908f, 0.000799218658f, -0.000555159524f, -0.000935857999f,
++    0.000397743192f, 0.00104750984f, -0.000212935644f, -0.00112796191f, 0.00000571370674f,
++    0.00117173325f, 0.000217704728f, -0.00117434142f, -0.000450009247f, 0.00113254914f,
++    0.000682998623f, -0.00104458095f, -0.000907831243f, 0.000910298957f, 0.00111531850f,
++    -0.000731326698f, -0.00129625190f, 0.000511115883f, 0.00144175405f, -0.000254946499f,
++    -0.00154364167f, -0.0000301428772f, 0.00159478723f, 0.000335496297f, -0.00158946647f,
++    -0.000651053095f, 0.00152367493f, 0.000965628482f, -0.00139540306f, -0.00126725575f,
++    0.00120485353f, 0.00154358195f, -0.000954591844f, -0.00178230368f, 0.000649616530f,
++    0.00197163271f, -0.000297345570f, -0.00210077222f, -0.0000924896012f, 0.00216038898f,
++    0.000508042343f, -0.00214306335f, -0.000935640361f, 0.00204369915f, 0.00136016181f,
++    -0.00185987493f, -0.00176548946f, 0.00159212248f, 0.00213503116f, -0.00124411564f,
++    -0.00245229271f, 0.000822758477f, 0.00270148320f, -0.000338163052f, -0.00286813802f,
++    -0.000196488065f, 0.00293973135f, 0.000765197852f, -0.00290626497f, -0.00134952622f,
++    0.00276080356f, 0.00192907196f, -0.00249993708f, -0.00248205126f, 0.00212415564f,
++    0.00298596523f, -0.00163810898f, -0.00341832894f, 0.00105074479f, 0.00375745120f,
++    -0.000375312229f, -0.00398323266f, -0.000370780879f, 0.00407796493f, 0.00116625230f,
++    -0.00402709330f, -0.00198637438f, 0.00381993456f, 0.00280353823f, -0.00345030287f,
++    -0.00358793861f, 0.00291704014f, 0.00430836808f, -0.00222441833f, -0.00493309461f,
++    0.00138240191f, 0.00543079805f, -0.000406755193f, -0.00577153964f, -0.000681005884f,
++    0.00592773687f, 0.00185382576f, -0.00587510644f, -0.00307947421f, 0.00559354713f,
++    0.00432105083f, -0.00506793847f, -0.00553761469f, 0.00428881729f, 0.00668489654f,
++    -0.00325291278f, -0.00771607179f, 0.00196351646f, 0.00858253147f, -0.000430675806f,
++    -0.00923459698f, -0.00132880907f, 0.00962207839f, 0.00329158269f, -0.00969459023f,
++    -0.00542812888f, 0.00940144528f, 0.00770335272f, -0.00869089365f, -0.0100773424f,
++    0.00750833750f, 0.0125062866f, -0.00579287903f, -0.0149435168f, 0.00347106601f,
++    0.0173406657f, -0.000445641519f, -0.0196488947f, -0.00342519977f, 0.0218201429f,
++    0.00836805068f, -0.0238083918f, -0.0147785787f, 0.0255708806f, 0.0234180316f,
++    -0.0270692576f, -0.0359459855f, 0.0282706097f, 0.0567302257f, -0.0291483514f,
++    -0.101892859f, 0.0296829604f, 0.316897780f, 0.470137537f,
++};
++
++// echo-hb
++inline constexpr float highRate[] = {
++    1.28114635e-7f, -2.75638588e-8f, -3.33782396e-7f, -5.99965944e-8f, 6.39383359e-7f,
++    3.25483057e-7f, -0.00000101444220f, -8.74676800e-7f, 0.00000137330574f, 0.00000181402720f,
++    -0.00000155897374f, -0.00000322166989f, 0.00000133485810f, 0.00000510812743f, -3.90346770e-7f,
++    -0.00000737007622f, -0.00000163419952f, 0.00000974344402f, 0.00000509884876f, -0.0000117648869f,
++    -0.0000102905078f, 0.0000127528156f, 0.0000173270273f, -0.0000118200724f, -0.0000260467459f,
++    0.00000792942865f, 0.0000358966863f, -5.21547923e-19f, -0.0000458378308f, -0.0000129328610f,
++    0.0000542896487f, 0.0000315093421f, -0.0000591376993f, -0.0000558031788f, 0.0000578264007f,
++    0.0000850704964f, -0.0000475535162f, -0.000117523625f, 0.0000255731866f, 0.000150171050f,
++    0.0000103990733f, -0.000178768300f, -0.0000617025798f, 0.000197922214f, 0.000128209664f,
++    -0.000201382922f, -0.000207823570f, 0.000182542106f, 0.000296067505f, -0.000135134964f,
++    -0.000385844003f, 0.0000541154768f, 0.000467442878f, 0.0000633541276f, -0.000528866309f,
++    -0.000216888846f, 0.000556516170f, 0.000401955098f, -0.000536259206f, -0.000609164475f,
++    0.000454841618f, 0.000823922805f, -0.000301580498f, -0.00102656090f, 0.0000702104080f,
++    0.00119304587f, 0.000239279427f, -0.00129633199f, -0.000619016355f, 0.00130834815f,
++    0.00105203968f, -0.00120255689f, -0.00151173491f, 0.000956942968f, 0.00196209550f,
++    -0.000557221938f, -0.00235895137f, 1.60624562e-17f, 0.00265223254f, 0.000704426318f,
++    -0.00278924499f, -0.00152995472f, 0.00271883979f, 0.00243355660f, -0.00239624735f,
++    -0.00335541507f, 0.00178826810f, 0.00422049873f, -0.000878426421f, -0.00494165160f,
++    -0.000328338589f, 0.00542413397f, 0.00180187565f, -0.00557143288f, -0.00348430662f,
++    0.00529199885f, 0.00528908707f, -0.00450647715f, -0.00710179657f, 0.00315488246f,
++    0.00878261216f, -0.00120314246f, -0.0101701850f, -0.00135157839f, 0.0110863047f,
++    0.00447730627f, -0.0113403229f, -0.00810586289f, 0.0107316654f, 0.0121339243f,
++    -0.00904758181f, -0.0164266285f, 0.00605094619f, 0.0208236258f, -0.00144742313f,
++    -0.0251472536f, -0.00519319624f, 0.0292123333f, 0.0146301454f, -0.0328369550f,
++    -0.0284836758f, 0.0358534567f, 0.0510469191f, -0.0381188542f, -0.0983365998f,
++    0.0395238772f, 0.315687478f, 0.460000008f,
++};
++
++} // namespace echo::usbFirCoefficients
+diff --git a/core/playback/src/main/cpp/EchoUsbVoicing.h b/core/playback/src/main/cpp/EchoUsbVoicing.h
+new file mode 100644
+index 0000000..36ff994
+--- /dev/null
++++ b/core/playback/src/main/cpp/EchoUsbVoicing.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++#include "EqBand.h"
++
++namespace echo {
++
++enum class UsbPcmVoicing : int { Reference = 0, Warm = 1, Clear = 2 };
++
++// Run both shelves on the same input history so a rapid change can retarget the
++// crossfade from its current blend without resetting either channel or filter.
++class UsbVoicing {
++public:
++    UsbVoicing(int sample_rate, UsbPcmVoicing initial)
++        : warm_filter(makeHighShelfCoefficients(sample_rate, 3200, -4.0, 1.0)),
++          clear_filter(makeLowShelfCoefficients(sample_rate, 280, -3.5, 1.0)),
++          fade_frames(sample_rate / 40),
++          warm_weight(initial == UsbPcmVoicing::Warm ? 1.0 : 0.0),
++          clear_weight(initial == UsbPcmVoicing::Clear ? 1.0 : 0.0) {}
++
++    void select(UsbPcmVoicing voicing) {
++        warm_target = voicing == UsbPcmVoicing::Warm ? 1.0 : 0.0;
++        clear_target = voicing == UsbPcmVoicing::Clear ? 1.0 : 0.0;
++        warm_step = (warm_target - warm_weight) / fade_frames;
++        clear_step = (clear_target - clear_weight) / fade_frames;
++        remaining = fade_frames;
++    }
++
++    void advance() {
++        if (remaining == 0) return;
++        warm_weight += warm_step;
++        clear_weight += clear_step;
++        if (--remaining == 0) {
++            warm_weight = warm_target;
++            clear_weight = clear_target;
++        }
++    }
++
++    double process(double input, int channel) {
++        const double warm = warm_state[channel].processDouble(input, warm_filter);
++        const double clear = clear_state[channel].processDouble(input, clear_filter);
++        return input + warm_weight * (warm - input) + clear_weight * (clear - input);
++    }
++
++private:
++    const BiquadCoefficients warm_filter, clear_filter;
++    const int fade_frames;
++    std::array<BiquadState, 8> warm_state{}, clear_state{};
++    double warm_weight, clear_weight;
++    double warm_target = 0, clear_target = 0;
++    double warm_step = 0, clear_step = 0;
++    int remaining = 0;
++};
++
++} // namespace echo
+diff --git a/core/playback/src/main/cpp/echo_usb_resample.cpp b/core/playback/src/main/cpp/echo_usb_resample.cpp
+index 87e311d..d25e83a 100644
+--- a/core/playback/src/main/cpp/echo_usb_resample.cpp
++++ b/core/playback/src/main/cpp/echo_usb_resample.cpp
+@@ -2,7 +2,12 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <algorithm>
++#include <memory>
+ #include <new>
++#include <optional>
++
++#include "EchoUsbFir.h"
++#include "EchoUsbVoicing.h"
+ extern "C" {
+ #include <libswresample/swresample.h>
+ #include <libavutil/channel_layout.h>
+@@ -12,9 +17,18 @@ extern "C" {
+ // Fixed scratch capacities; conversion input is sliced before entering this function.
+ static const int USB_INPUT_FRAMES = 1024;
+ static const int USB_OUTPUT_FRAMES = 8192;
++static const int USB_PLAYBACK_FILTER_SIZE = 128;
+ struct UsbResampler {
+     SwrContext* swr = nullptr;
+     int in_channels, out_channels, in_bits, out_bits;
++    std::optional<echo::UsbVoicing> voicing;
++    std::unique_ptr<echo::UsbFirCascade> fir;
++    std::unique_ptr<double[]> fir_output;
++    int upsampling_ratio = 0;
++    int startup_input = 0;
++    int startup_output = 0;
++    int padded_tail_remaining = -1;
++    double voiced_input[USB_INPUT_FRAMES * 8];
+     int32_t input[USB_INPUT_FRAMES * 8];
+     int32_t output[USB_OUTPUT_FRAMES * 2];
+ };
+@@ -25,8 +39,21 @@ static void usb_resampler_close(UsbResampler* state) {
+     delete state;
+ }
+ 
++// The playback profile preserves the 20 kHz band of CD-rate material and rejects its
++// interpolation images. Double-precision filtering leaves room for reconstructed peaks
++// until the fixed -3.2 dB gain is applied ahead of integer quantization.
++static bool configure_playback_upsampling(SwrContext* swr) {
++    constexpr double peak_headroom_gain = 0.6918309709189365; // 10^(-3.2 / 20)
++    return av_opt_set_sample_fmt(swr, "internal_sample_fmt", AV_SAMPLE_FMT_DBLP, 0) >= 0 &&
++        av_opt_set_int(swr, "filter_type", SWR_FILTER_TYPE_KAISER, 0) >= 0 &&
++        av_opt_set_int(swr, "filter_size", USB_PLAYBACK_FILTER_SIZE, 0) >= 0 &&
++        av_opt_set_double(swr, "kaiser_beta", 12.0, 0) >= 0 &&
++        av_opt_set_double(swr, "rematrix_volume", peak_headroom_gain, 0) >= 0;
++}
++
+ static UsbResampler* usb_resampler_create(int in_rate, int in_channels, int in_bits,
+-        int out_rate, int out_channels, int out_bits) {
++        int out_rate, int out_channels, int out_bits, bool playback_upsampling = false,
++        echo::UsbPcmVoicing voicing = echo::UsbPcmVoicing::Reference, bool use_fir = false) {
+     if (in_rate < 8000 || in_rate > 384000 || out_rate < 8000 || out_rate > 384000 ||
+         in_channels < 1 || in_channels > 8 || out_channels < 1 || out_channels > 2 ||
+         (in_bits != 16 && in_bits != 24 && in_bits != 32 && in_bits != -32) ||
+@@ -35,19 +62,41 @@ static UsbResampler* usb_resampler_create(int in_rate, int in_channels, int in_b
+     if (!state) return nullptr;
+     state->in_channels = in_channels; state->out_channels = out_channels;
+     state->in_bits = in_bits; state->out_bits = out_bits;
++    if (playback_upsampling && out_rate > in_rate) {
++        state->voicing.emplace(in_rate, voicing);
++        if (out_rate % in_rate == 0) state->upsampling_ratio = out_rate / in_rate;
++    }
++    if (use_fir && (state->upsampling_ratio == 2 || state->upsampling_ratio == 4)) {
++        state->fir.reset(new(std::nothrow) echo::UsbFirCascade(in_rate, state->upsampling_ratio, in_channels));
++        state->fir_output.reset(new(std::nothrow) double[USB_OUTPUT_FRAMES * in_channels]);
++        if (!state->fir || !state->fir_output) { usb_resampler_close(state); return nullptr; }
++    }
+     AVChannelLayout input_layout{}, output_layout{};
+     av_channel_layout_default(&input_layout, in_channels);
+     av_channel_layout_default(&output_layout, out_channels);
+     const int result = swr_alloc_set_opts2(&state->swr, &output_layout,
+         out_bits == 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32, out_rate,
+-        &input_layout, in_bits == -32 ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S32, in_rate, 0, nullptr);
++        &input_layout, state->voicing ? AV_SAMPLE_FMT_DBL :
++            (in_bits == -32 ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S32), state->fir ? out_rate : in_rate, 0, nullptr);
+     av_channel_layout_uninit(&input_layout); av_channel_layout_uninit(&output_layout);
+     if (result < 0 || !state->swr) { usb_resampler_close(state); return nullptr; }
+     if (out_bits < std::abs(in_bits) || in_rate != out_rate) {
+         av_opt_set_int(state->swr, "dither_method", SWR_DITHER_TRIANGULAR_HIGHPASS, 0);
+-        av_opt_set_int(state->swr, "output_sample_bits", out_bits, 0);
++        if (state->voicing && out_bits == 24) {
++            // Keep all 32 output bits until packing, with dither at the 24-bit LSB scale.
++            if (av_opt_set_double(state->swr, "dither_scale", 256.0, 0) < 0) {
++                usb_resampler_close(state);
++                return nullptr;
++            }
++        } else {
++            av_opt_set_int(state->swr, "output_sample_bits", out_bits, 0);
++        }
++    }
++    if ((state->voicing && !configure_playback_upsampling(state->swr)) ||
++            swr_init(state->swr) < 0) {
++        usb_resampler_close(state);
++        return nullptr;
+     }
+-    if (swr_init(state->swr) < 0) { usb_resampler_close(state); return nullptr; }
+     return state;
+ }
+ 
+@@ -58,7 +107,21 @@ static int usb_resampler_convert(UsbResampler* state, const uint8_t* input, int
+         (frames > 0 && !input)) return -1;
+     const int out_sample_bytes = state->out_bits / 8;
+     const int capacity = std::min(USB_OUTPUT_FRAMES, output_bytes / (out_sample_bytes * state->out_channels));
+-    if (capacity <= 0 || swr_get_out_samples(state->swr, frames) > capacity) return -1;
++    if (capacity <= 0) return -1;
++    if (!input && state->padded_tail_remaining == 0) return 0;
++    if (!input && !state->fir && state->upsampling_ratio > 0 && state->padded_tail_remaining < 0 &&
++            state->startup_input > 0 && state->startup_input < USB_PLAYBACK_FILTER_SIZE) {
++        // libswresample's EOF reflection can be too short to start a full kernel on
++        // a very short clip. Pad once and emit only the original clip's duration.
++        const int injected = swr_inject_silence(state->swr, USB_PLAYBACK_FILTER_SIZE);
++        if (injected < 0) return injected;
++        state->padded_tail_remaining = state->startup_input * state->upsampling_ratio - state->startup_output;
++        if (state->padded_tail_remaining <= 0) {
++            state->padded_tail_remaining = 0;
++            return 0;
++        }
++    }
++    if (!state->fir && swr_get_out_samples(state->swr, frames) > capacity) return -1;
+     const int input_bytes = std::abs(state->in_bits) / 8;
+     for (int n = 0; n < frames * state->in_channels; ++n) {
+         uint32_t value = 0;
+@@ -69,13 +132,50 @@ static int usb_resampler_convert(UsbResampler* state, const uint8_t* input, int
+         memcpy(&state->input[n], &value, sizeof(value));
+     }
+     const uint8_t* source = reinterpret_cast<const uint8_t*>(state->input);
++    if (state->voicing) {
++        for (int frame = 0; frame < frames; ++frame) {
++            state->voicing->advance();
++            for (int channel = 0; channel < state->in_channels; ++channel) {
++                const int index = frame * state->in_channels + channel;
++                double amplitude = state->input[index] / 2147483648.0;
++                if (state->in_bits == -32) {
++                    float sample;
++                    memcpy(&sample, &state->input[index], sizeof(sample));
++                    amplitude = std::isfinite(sample) ? sample : 0.0;
++                }
++                state->voiced_input[index] = state->voicing->process(amplitude, channel);
++            }
++        }
++        source = reinterpret_cast<const uint8_t*>(state->voiced_input);
++    }
++    int input_frames = frames;
++    if (state->fir) {
++        auto* fir_output = state->fir_output.get();
++        input_frames = state->fir->process(input ? state->voiced_input : nullptr, frames, fir_output, capacity);
++        if (input_frames <= 0) return input_frames;
++        source = reinterpret_cast<const uint8_t*>(fir_output);
++    }
+     uint8_t* target = reinterpret_cast<uint8_t*>(state->output);
+-    const int converted = swr_convert(state->swr, &target, capacity,
+-        input ? &source : nullptr, frames);
++    int converted = swr_convert(state->swr, &target, capacity,
++        input || state->fir ? &source : nullptr, input_frames);
+     if (converted < 0) return converted;
++    if (input && !state->fir && state->upsampling_ratio > 0 && state->startup_input < USB_PLAYBACK_FILTER_SIZE) {
++        state->startup_input += frames;
++        state->startup_output += converted;
++    } else if (!input && state->padded_tail_remaining >= 0) {
++        converted = std::min(converted, state->padded_tail_remaining);
++        state->padded_tail_remaining -= converted;
++    }
+     if (state->out_bits == 24) {
+         for (int n = 0; n < converted * state->out_channels; ++n) {
+-            const uint32_t sample = (uint32_t)state->output[n] >> 8;
++            const uint32_t full = static_cast<uint32_t>(state->output[n]);
++            uint32_t sample = full >> 8;
++            if (state->voicing && sample != 0x7FFFFF) {
++                // Round the dithered value to nearest even before discarding eight bits.
++                // Truncation at this stage would create a half-LSB DC bias.
++                const uint32_t fractional = full & 0xFF;
++                sample += fractional > 0x80 || (fractional == 0x80 && (sample & 1));
++            }
+             output[n * 3] = (uint8_t)sample;
+             output[n * 3 + 1] = (uint8_t)(sample >> 8);
+             output[n * 3 + 2] = (uint8_t)(sample >> 16);
+@@ -88,8 +188,17 @@ static int usb_resampler_convert(UsbResampler* state, const uint8_t* input, int
+ #include <jni.h>
+ extern "C" JNIEXPORT jlong JNICALL
+ Java_app_echo_android_playback_EchoUsbResamplerNative_nativeCreate(JNIEnv*, jclass,
+-        jint in_rate, jint in_channels, jint in_bits, jint out_rate, jint out_channels, jint out_bits) {
+-    return reinterpret_cast<jlong>(usb_resampler_create(in_rate, in_channels, in_bits, out_rate, out_channels, out_bits));
++        jint in_rate, jint in_channels, jint in_bits, jint out_rate, jint out_channels, jint out_bits,
++        jboolean playback_upsampling, jint voicing, jboolean use_fir) {
++    return reinterpret_cast<jlong>(usb_resampler_create(in_rate, in_channels, in_bits,
++        out_rate, out_channels, out_bits, playback_upsampling == JNI_TRUE,
++        static_cast<echo::UsbPcmVoicing>(voicing), use_fir == JNI_TRUE));
++}
++
++extern "C" JNIEXPORT void JNICALL
++Java_app_echo_android_playback_EchoUsbResamplerNative_nativeSetVoicing(JNIEnv*, jclass, jlong handle, jint voicing) {
++    auto* state = reinterpret_cast<UsbResampler*>(handle);
++    if (state && state->voicing) state->voicing->select(static_cast<echo::UsbPcmVoicing>(voicing));
+ }
+ 
+ extern "C" JNIEXPORT jint JNICALL
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoAudioFocusController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoAudioFocusController.kt
+index a1614f5..7752f11 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoAudioFocusController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoAudioFocusController.kt
+@@ -162,6 +162,8 @@ internal class EchoAudioFocusController(
+     }
+     override fun onPlayerError(error: PlaybackException) {
+         resume.cancel()
++        // A rejected USB PCM rate is retried on the current item by the playback engine.
++        if (error.usbPcmRateFailure() != null) return
+         EchoPlaybackProcessRuntime.onSleepTimerUserCommand(
+             app.echo.android.model.playback.EchoSleepTimerCancellationReason.PlaybackError)
+     }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoAudioOutputProvider.kt b/core/playback/src/main/java/app/echo/android/playback/EchoAudioOutputProvider.kt
+index 98ba961..a128f68 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoAudioOutputProvider.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoAudioOutputProvider.kt
+@@ -25,6 +25,7 @@ import app.echo.android.usbaudio.UsbPcmSourceEncoding
+ @UnstableApi
+ internal class EchoAudioOutputProvider(
+     context: Context,
++    private val pendingUpsampling: () -> EchoUsbPcmRateAttempt? = { null },
+ ) : ForwardingAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context).build()) {
+     private val routes = EchoPlaybackProcessRuntime.outputRouteMonitor(context)
+     private val usbMonitor = EchoPlaybackProcessRuntime.usbAudioMonitor(context)
+@@ -154,6 +155,15 @@ internal class EchoAudioOutputProvider(
+                 ))
+             }
+             val snapshot = probe.snapshot()
++            pendingUpsampling()?.takeIf {
++                it.mode == options.pcmUpsampling && it.targetRateHz == spec.sampleRateHz &&
++                    it.deviceName == snapshot.deviceName && snapshot.permissionGranted
++            }?.let { attempt ->
++                session.close()
++                throw AudioOutputProvider.InitializationException(EchoUsbPcmRateOpenException(
++                    attempt, session.openResult.message ?: "USB PCM output rejected the requested sample rate",
++                ))
++            }
+             if (
+                 EchoUsbExclusiveApplyPolicy.shouldFallBackToMixer(
+                     connected = snapshot.connected,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+index 3e047ab..9dfb37c 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -313,6 +313,12 @@ class EchoPlaybackEnginePolicy(
+             }
+             return // Stop on a playback failure while bit-perfect is preferred.
+         }
++        val rateFailure = error.usbPcmRateFailure()
++        if (rateFailure != null && rateFailure.attempt.deviceName == usbAudioMonitor.status.value.hostDeviceName &&
++            EchoPlaybackProcessRuntime.rejectUsbPcmRate(rateFailure.attempt)) {
++            EchoPlaybackProcessRuntime.reconfigureAudioPipeline(forceSinkReset = true)
++            return
++        }
+         if (tryEchoLinkStreamRefresh(player)) {
+             return
+         }
+@@ -373,7 +379,8 @@ class EchoPlaybackEnginePolicy(
+         if (
+             !PlaybackSessionPolicy.shouldMuteUsbTransition(
+                 exclusiveStreaming = sinkStatus?.streaming == true,
+-                streamingSampleRateHz = sinkStatus?.sampleRateHz,
++                streamingSampleRateHz = EchoPlaybackProcessRuntime.usbPcmUpsampling.value
++                    ?.takeIf { it.outputRateHz == sinkStatus?.sampleRateHz }?.sourceRateHz ?: sinkStatus?.sampleRateHz,
+                 nextTrackSampleRateHz = sampleRateHz,
+             )
+         ) {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+index 7ce8d11..890dfc2 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -156,12 +156,42 @@ object EchoPlaybackProcessRuntime {
+ 
+     @Volatile internal var usbVolumeUpdater: ((app.echo.android.model.playback.EchoUsbOutputOptions) -> Unit)? = null
+ 
++    private val _usbPcmUpsampling = MutableStateFlow<app.echo.android.model.playback.EchoUsbPcmUpsamplingReadout?>(null)
++    val usbPcmUpsampling = _usbPcmUpsampling.asStateFlow()
++    private val pcmRateRejections = linkedSetOf<EchoUsbPcmRateAttempt>()
++
++    internal fun publishUsbPcmUpsampling(value: app.echo.android.model.playback.EchoUsbPcmUpsamplingReadout?) {
++        _usbPcmUpsampling.value = value?.takeIf {
++            usbExclusiveEnabled && !usbBitPerfectEnabled && it.mode == usbOutputOptions.pcmUpsampling
++        }
++    }
++
++    @Synchronized fun resetUsbPcmUpsampling() {
++        pcmRateRejections.clear()
++        _usbPcmUpsampling.value = null
++    }
++
++    @Synchronized internal fun rejectedUsbPcmRates(device: String, mode: app.echo.android.model.playback.EchoUsbPcmUpsamplingMode,
++        sourceRateHz: Int): Set<Int> = pcmRateRejections.filter {
++        it.deviceName == device && it.mode == mode && it.sourceRateHz == sourceRateHz
++    }.mapTo(mutableSetOf()) { it.targetRateHz }
++
++    @Synchronized internal fun rejectUsbPcmRate(attempt: EchoUsbPcmRateAttempt): Boolean {
++        if (!usbExclusiveEnabled || usbBitPerfectEnabled || usbOutputOptions.pcmUpsampling != attempt.mode) return false
++        if (!pcmRateRejections.add(attempt)) return false
++        if (pcmRateRejections.size > 64) pcmRateRejections.remove(pcmRateRejections.first())
++        return true
++    }
++
+     fun setUsbOutputOptions(options: app.echo.android.model.playback.EchoUsbOutputOptions) {
+         val next = options.normalized
+         val previous = usbOutputOptions
+         if (next == previous) return
+         usbOutputOptions = next
+-        usbVolumeUpdater?.invoke(next)
++        if (next.pcmUpsampling != previous.pcmUpsampling) resetUsbPcmUpsampling()
++        if (next.copy(pcmVoicing = previous.pcmVoicing, pcmReconstruction = previous.pcmReconstruction) != previous) {
++            usbVolumeUpdater?.invoke(next)
++        }
+         if (usbExclusiveEnabled && next.needsRebuild(previous, usbBitPerfectEnabled)) {
+             reconfigureAudioPipeline(forceSinkReset = true)
+         }
+@@ -171,6 +201,7 @@ object EchoPlaybackProcessRuntime {
+         val mode = UsbOutputMode(exclusive, strict)
+         if (usbOutputMode.value == mode) return
+         usbOutputMode.value = mode
++        resetUsbPcmUpsampling()
+         if (!exclusive) clearExclusiveOutput()
+         bitPerfectStatus = EchoBitPerfectSnapshot(if (strict) app.echo.android.model.playback.EchoBitPerfectState.Waiting
+             else app.echo.android.model.playback.EchoBitPerfectState.Off)
+@@ -236,6 +267,8 @@ object EchoPlaybackProcessRuntime {
+         private set
+     private val _usbExclusiveSinkActive = MutableStateFlow(false)
+     val usbExclusiveSinkActive: StateFlow<Boolean> = _usbExclusiveSinkActive.asStateFlow()
++    private val _usbExclusiveStreamingRate = MutableStateFlow<Int?>(null)
++    val usbExclusiveStreamingRate = _usbExclusiveStreamingRate.asStateFlow()
+ 
+     @Volatile
+     var exclusiveMakeupGain: Float = 1f
+@@ -359,6 +392,7 @@ object EchoPlaybackProcessRuntime {
+     private fun clearExclusiveOutput() {
+         usbExclusiveSinkStatus = null
+         _usbExclusiveSinkActive.value = false
++        _usbExclusiveStreamingRate.value = null
+         exclusiveMakeupGain = 1f
+     }
+ 
+@@ -387,6 +421,7 @@ object EchoPlaybackProcessRuntime {
+         app.echo.android.model.error.EchoDiagnosticEvents.record(app.echo.android.model.error.EchoDiagnosticEvents.Event.UsbOpen, if (status?.streaming == true) 1 else 0, status?.sampleRateHz?.toLong() ?: 0)
+         usbExclusiveSinkStatus = status
+         _usbExclusiveSinkActive.value = status != null
++        _usbExclusiveStreamingRate.value = status?.takeIf { it.streaming }?.sampleRateHz
+         if (status?.streaming != true) {
+             exclusiveMakeupGain = 1f
+         }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+index b24c11c..4f59790 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+@@ -52,13 +52,28 @@ internal class EchoRenderersFactory(
+         enableAudioTrackPlaybackParams: Boolean,
+     ): AudioSink {
+         val processor = EchoDspAudioProcessor(arrayOf(smartTransitionProcessor, equalizerProcessor, headphoneCorrectionProcessor, channelBalanceProcessor))
++        val usbProcessor = EchoUsbFormatAudioProcessor(context, audioPipelineState)
+         val sink = DefaultAudioSink.Builder(context)
+             // Custom DSP uses internal float buffers and preserves the negotiated output encoding.
+             .setEnableFloatOutput(false)
+             .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+-            .setAudioProcessors(arrayOf(EchoPcm8AudioProcessor(), processor, EchoUsbFormatAudioProcessor(context, audioPipelineState)))
+-            .setAudioOutputProvider(EchoAudioOutputProvider(context))
++            .setAudioProcessorChain(EchoUsbOutputAudioProcessorChain(
++                arrayOf(EchoPcm8AudioProcessor(), processor), usbProcessor,
++            ))
++            .setAudioOutputProvider(EchoAudioOutputProvider(context) { usbProcessor.pendingUpsampling })
+             .build()
+         return EchoCuePcmAudioSink(EchoTransitionClockAudioSink(sink, processor))
+     }
+ }
++
++@UnstableApi
++internal class EchoUsbOutputAudioProcessorChain(
++    beforeOutput: Array<AudioProcessor>,
++    usbFormat: AudioProcessor,
++) : DefaultAudioSink.DefaultAudioProcessorChain(*beforeOutput) {
++    // Media3's silence skipping and Sonic accept PCM16. Negotiate the USB rate
++    // and packed 24/32-bit output after those processors have configured.
++    private val processors = super.getAudioProcessors() + usbFormat
++
++    override fun getAudioProcessors(): Array<AudioProcessor> = processors
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbCompatibleFormat.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbCompatibleFormat.kt
+index 838ddeb..cfc4d2c 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoUsbCompatibleFormat.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbCompatibleFormat.kt
+@@ -15,6 +15,7 @@ internal fun selectUsbCompatibleFormat(
+     options: EchoUsbOutputOptions,
+     descriptor: UsbAudioDescriptorInfo,
+     reportedRates: List<Int>,
++    excludedRates: Set<Int> = emptySet(),
+ ): AudioProcessor.AudioFormat? {
+     val formats = descriptor.streamingFormats.filter {
+         it.formatType == 1 && it.pcmIntegerSupported == true && it.channelCount in 1..2 &&
+@@ -46,6 +47,7 @@ internal fun selectUsbCompatibleFormat(
+     val depth = options.bitDepth.takeIf { it > 0 } ?: pcmBits(input.encoding) ?: 32
+     for (count in channels) {
+         for (rate in rates) {
++            if (rate in excludedRates) continue
+             val spec = UsbPcmFormatSpec(rate, count, depth)
+             val selected = if (options.bitDepth > 0) UsbPcmFormatSelector.chooseFormat(pcmDescriptor, spec)
+                 else UsbPcmFormatSelector.chooseClosestFormat(pcmDescriptor, spec)
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbFormatAudioProcessor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbFormatAudioProcessor.kt
+index 476e958..89d6fca 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoUsbFormatAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbFormatAudioProcessor.kt
+@@ -1,6 +1,10 @@
+ package app.echo.android.playback
+ 
+ import app.echo.android.model.playback.EchoPcmReadout
++import app.echo.android.model.playback.EchoUsbPcmReconstruction
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingMode
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingReadout
++import app.echo.android.model.playback.EchoUsbPcmVoicing
+ import app.echo.android.model.playback.EchoUsbConversionDiagnostics
+ import android.content.Context
+ import androidx.media3.common.C
+@@ -19,7 +23,11 @@ internal class EchoUsbFormatAudioProcessor(
+     private val diagnostics: (EchoUsbConversionDiagnostics?) -> Unit = {},
+ ) : BaseAudioProcessor() {
+     constructor(context: Context, pipeline: EchoAudioPipelineState) : this(usbConversionComponents(context, pipeline))
+-    private constructor(parts: UsbConversionComponents) : this(parts.selector, EchoUsbResamplerNative, parts.reporter)
++    private constructor(parts: UsbConversionComponents) : this(parts.selector, EchoUsbResamplerNative, parts.reporter) {
++        upsampling = parts.upsampling
++    }
++    private var upsampling: UsbPcmUpsamplingConfiguration? = null
++    val pendingUpsampling get() = upsampling?.pending?.attempt
+     private var handle = 0L
+     private var pendingConversion = false
+     private var draining = false
+@@ -59,16 +67,32 @@ internal class EchoUsbFormatAudioProcessor(
+         close()
+         draining = false
+         tailDrained = !pendingConversion
+-        if (!pendingConversion) return
++        if (!pendingConversion) {
++            upsampling?.activate()
++            return
++        }
+         val bits = if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) -32 else checkNotNull(pcmBits(inputAudioFormat.encoding))
+         bigEndian = inputAudioFormat.encoding in listOf(C.ENCODING_PCM_16BIT_BIG_ENDIAN,
+             C.ENCODING_PCM_24BIT_BIG_ENDIAN, C.ENCODING_PCM_32BIT_BIG_ENDIAN)
+         inputFrameBytes = inputAudioFormat.channelCount * abs(bits) / 8
+         chunkFrames = minOf(1024, (6144L * inputAudioFormat.sampleRate / outputAudioFormat.sampleRate).toInt().coerceAtLeast(1))
+         val outBits = when (outputAudioFormat.encoding) { C.ENCODING_PCM_16BIT -> 16; C.ENCODING_PCM_24BIT -> 24; else -> 32 }
+-        handle = backend.create(inputAudioFormat.sampleRate, inputAudioFormat.channelCount,
+-            bits, outputAudioFormat.sampleRate, outputAudioFormat.channelCount, outBits)
+-        check(handle != 0L) { "USB format converter initialization failed" }
++        val voicing = upsampling?.requestedVoicing ?: EchoUsbPcmVoicing.Reference
++        val playbackUpsampling = pendingUpsampling != null
++        var reconstruction = if (playbackUpsampling) upsampling!!.requestedReconstruction else EchoUsbPcmReconstruction.Kaiser
++        fun open() = backend.create(inputAudioFormat.sampleRate, inputAudioFormat.channelCount,
++            bits, outputAudioFormat.sampleRate, outputAudioFormat.channelCount, outBits,
++            playbackUpsampling, voicing, reconstruction)
++        handle = open()
++        if (handle == 0L && reconstruction == EchoUsbPcmReconstruction.EchoFir) {
++            reconstruction = EchoUsbPcmReconstruction.Kaiser
++            handle = open()
++        }
++        if (handle == 0L) {
++            pendingUpsampling?.let { throw EchoUsbPcmRateOpenException(it, "USB PCM resampler initialization failed") }
++            error("USB format converter initialization failed")
++        }
++        upsampling?.activate(voicing, reconstruction)
+         // Allocate once at the stream boundary, not once per decoded buffer.
+         if (inputScratch.capacity() < 1024 * 8 * 4) inputScratch = ByteBuffer.allocateDirect(1024 * 8 * 4)
+         replaceOutputBuffer(OUTPUT_BYTES).limit(0)
+@@ -88,10 +112,13 @@ internal class EchoUsbFormatAudioProcessor(
+             input.limit(oldLimit)
+             inputScratch
+         }
++        val requestedVoicing = upsampling?.voicingChange()
++        if (requestedVoicing != null) backend.setVoicing(handle, requestedVoicing)
+         val output = replaceOutputBuffer(OUTPUT_BYTES)
+         val written = backend.convert(handle, source,
+             if (input.isDirect) offset else 0, frames, bigEndian, output, output.capacity())
+         check(written >= 0) { "USB PCM conversion failed ($written)" }
++        if (requestedVoicing != null) upsampling?.applyVoicing(requestedVoicing)
+         input.position(offset + count)
+         output.limit(written)
+     }
+@@ -115,13 +142,23 @@ internal class EchoUsbFormatAudioProcessor(
+         tailDrained = written == 0
+     }
+     private fun close() { if (handle != 0L) backend.close(handle); handle = 0L }
+-    override fun onReset() { diagnostics(null); close(); inputScratch = EMPTY_BUFFER; pendingConversion = false; draining = false; tailDrained = true }
++    override fun onReset() {
++        upsampling?.clear()
++        diagnostics(null)
++        close()
++        inputScratch = EMPTY_BUFFER
++        pendingConversion = false
++        draining = false
++        tailDrained = true
++    }
+     companion object { private const val OUTPUT_BYTES = 8192 * 2 * 4 }
+ }
+ 
+ internal interface UsbResamplerBackend {
+     val available: Boolean
+-    fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int, outBits: Int): Long
++    fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int,
++        outBits: Int, playbackUpsampling: Boolean, voicing: EchoUsbPcmVoicing, reconstruction: EchoUsbPcmReconstruction): Long
++    fun setVoicing(handle: Long, voicing: EchoUsbPcmVoicing)
+     fun convert(handle: Long, input: ByteBuffer?, offset: Int, frames: Int,
+         bigEndian: Boolean, output: ByteBuffer, capacity: Int): Int
+     fun close(handle: Long)
+@@ -129,22 +166,32 @@ internal interface UsbResamplerBackend {
+ 
+ internal object EchoUsbResamplerNative : UsbResamplerBackend {
+     override val available: Boolean by lazy { runCatching { System.loadLibrary("ffmpegJNI") }.isSuccess }
+-    override fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int, outBits: Int) =
+-        nativeCreate(inRate, inChannels, inBits, outRate, outChannels, outBits)
++    override fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int,
++        outBits: Int, playbackUpsampling: Boolean, voicing: EchoUsbPcmVoicing, reconstruction: EchoUsbPcmReconstruction) =
++        nativeCreate(inRate, inChannels, inBits, outRate, outChannels, outBits, playbackUpsampling, voicing.nativeId,
++            reconstruction == EchoUsbPcmReconstruction.EchoFir)
++    override fun setVoicing(handle: Long, voicing: EchoUsbPcmVoicing) = nativeSetVoicing(handle, voicing.nativeId)
+     override fun convert(handle: Long, input: ByteBuffer?, offset: Int, frames: Int,
+         bigEndian: Boolean, output: ByteBuffer, capacity: Int) = nativeConvert(handle, input, offset, frames, bigEndian, output, capacity)
+     override fun close(handle: Long) = nativeClose(handle)
+-    @JvmStatic external fun nativeCreate(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int, outBits: Int): Long
++    @JvmStatic external fun nativeCreate(inRate: Int, inChannels: Int, inBits: Int, outRate: Int,
++        outChannels: Int, outBits: Int, playbackUpsampling: Boolean, voicing: Int, useFir: Boolean): Long
++    @JvmStatic external fun nativeSetVoicing(handle: Long, voicing: Int)
+     @JvmStatic external fun nativeConvert(handle: Long, input: ByteBuffer?, offset: Int, frames: Int,
+         bigEndian: Boolean, output: ByteBuffer, capacity: Int): Int
+     @JvmStatic external fun nativeClose(handle: Long)
+ }
+ 
+ @UnstableApi
+-private fun usbFormatSelector(context: Context, requested: (app.echo.android.model.playback.EchoUsbOutputOptions) -> Unit): (AudioProcessor.AudioFormat) -> AudioProcessor.AudioFormat? {
++private fun usbFormatSelector(
++    context: Context,
++    upsampling: UsbPcmUpsamplingConfiguration,
++    requested: (app.echo.android.model.playback.EchoUsbOutputOptions) -> Unit,
++): (AudioProcessor.AudioFormat) -> AudioProcessor.AudioFormat? {
+     val probe = UsbAudioProbe(context)
+     val monitor = EchoPlaybackProcessRuntime.usbAudioMonitor(context)
+     return selector@ { format ->
++        upsampling.pending = null
+         if (!EchoPlaybackProcessRuntime.usbExclusiveEnabled) return@selector null
+         val options = EchoPlaybackProcessRuntime.usbOutputOptions
+         requested(options)
+@@ -154,7 +201,19 @@ private fun usbFormatSelector(context: Context, requested: (app.echo.android.mod
+         val status = monitor.status.value
+         val rates = if (status.vendorId == snapshot.vendorId && status.productId == snapshot.productId)
+             status.supportedSampleRates else emptyList()
+-        selectUsbCompatibleFormat(format, options, snapshot.descriptor, rates)
++        val mode = options.pcmUpsampling
++        val device = snapshot.deviceName
++        if (mode == EchoUsbPcmUpsamplingMode.Off || EchoPlaybackProcessRuntime.usbBitPerfectEnabled ||
++            options.sampleRateHz > 0 || device == null) {
++            return@selector selectUsbCompatibleFormat(format, options, snapshot.descriptor, rates)
++        }
++        val rejectedRates = EchoPlaybackProcessRuntime.rejectedUsbPcmRates(device, mode, format.sampleRate)
++        val selection = selectUsbPcmUpsampling(format, mode, device, snapshot.descriptor, rates,
++            rejectedRates, EchoUsbResamplerNative.available) { excluded ->
++            selectUsbCompatibleFormat(format, options, snapshot.descriptor, rates, excluded)
++        }
++        upsampling.pending = selection
++        selection.format
+     }
+ }
+ 
+@@ -166,18 +225,52 @@ private fun AudioProcessor.AudioFormat.pcmReadout(): EchoPcmReadout? = pcmBits(e
+ private data class UsbConversionComponents(
+     val selector: (AudioProcessor.AudioFormat) -> AudioProcessor.AudioFormat?,
+     val reporter: (EchoUsbConversionDiagnostics?) -> Unit,
++    val upsampling: UsbPcmUpsamplingConfiguration,
+ )
+ 
++@UnstableApi
++private class UsbPcmUpsamplingConfiguration {
++    var pending: EchoUsbPcmSelection? = null
++    private var active: EchoUsbPcmUpsamplingReadout? = null
++    val requestedVoicing get() = EchoPlaybackProcessRuntime.usbOutputOptions.pcmVoicing
++    val requestedReconstruction get() = EchoPlaybackProcessRuntime.usbOutputOptions.pcmReconstruction
++
++    fun activate(voicing: EchoUsbPcmVoicing = EchoUsbPcmVoicing.Reference,
++        reconstruction: EchoUsbPcmReconstruction = EchoUsbPcmReconstruction.Kaiser) {
++        active = pending?.readout?.let {
++            if (it.factor > 1) it.copy(voicing = voicing, reconstruction = reconstruction) else it
++        }
++        EchoPlaybackProcessRuntime.publishUsbPcmUpsampling(active)
++    }
++
++    fun voicingChange(): EchoUsbPcmVoicing? {
++        val readout = active?.takeIf { it.factor > 1 } ?: return null
++        return requestedVoicing.takeIf { it != readout.voicing }
++    }
++
++    fun applyVoicing(voicing: EchoUsbPcmVoicing) {
++        active = active?.copy(voicing = voicing)
++        EchoPlaybackProcessRuntime.publishUsbPcmUpsampling(active)
++    }
++
++    fun clear() {
++        pending = null
++        active = null
++        EchoPlaybackProcessRuntime.publishUsbPcmUpsampling(null)
++    }
++}
++
+ @UnstableApi
+ private fun usbConversionComponents(context: Context, pipeline: EchoAudioPipelineState): UsbConversionComponents {
+     val owner = Any()
+     var options = app.echo.android.model.playback.EchoUsbOutputOptions()
+-    val selector = usbFormatSelector(context) { options = it }
++    val upsampling = UsbPcmUpsamplingConfiguration()
++    val selector = usbFormatSelector(context, upsampling) { options = it }
+     val reporter: (EchoUsbConversionDiagnostics?) -> Unit = { value ->
+         val enabled = EchoPlaybackProcessRuntime.usbExclusiveEnabled
+         pipeline.conversion(owner, if (enabled) value?.copy(
+             requestedSampleRateHz = options.sampleRateHz, requestedBitDepth = options.bitDepth,
+             requestedChannelCount = options.channelCount) else null)
+     }
+-    return UsbConversionComponents(selector, reporter)
++    return UsbConversionComponents(selector, reporter, upsampling)
+ }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbPcmUpsampling.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbPcmUpsampling.kt
+new file mode 100644
+index 0000000..333b2c0
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbPcmUpsampling.kt
+@@ -0,0 +1,122 @@
++package app.echo.android.playback
++
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor.AudioFormat
++import androidx.media3.common.util.UnstableApi
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingFallback
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingMode
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingReadout
++import app.echo.android.usbaudio.UsbAudioClassVersion
++import app.echo.android.usbaudio.UsbAudioDescriptorInfo
++import app.echo.android.usbaudio.UsbAudioStreamingFormat
++import app.echo.android.usbaudio.UsbPcmFormatSelector
++import app.echo.android.usbaudio.UsbPcmFormatSpec
++
++internal data class EchoUsbPcmRateAttempt(
++    val deviceName: String,
++    val mode: EchoUsbPcmUpsamplingMode,
++    val sourceRateHz: Int,
++    val targetRateHz: Int,
++)
++
++internal class EchoUsbPcmRateOpenException(val attempt: EchoUsbPcmRateAttempt, message: String) :
++    IllegalStateException(message)
++
++internal fun Throwable.usbPcmRateFailure(): EchoUsbPcmRateOpenException? =
++    generateSequence(this) { it.cause }.filterIsInstance<EchoUsbPcmRateOpenException>().firstOrNull()
++
++@UnstableApi
++internal data class EchoUsbPcmSelection(
++    val format: AudioFormat?,
++    val attempt: EchoUsbPcmRateAttempt? = null,
++    val readout: EchoUsbPcmUpsamplingReadout? = null,
++)
++
++@UnstableApi
++internal fun selectUsbPcmUpsampling(
++    input: AudioFormat,
++    mode: EchoUsbPcmUpsamplingMode,
++    deviceName: String,
++    descriptor: UsbAudioDescriptorInfo,
++    reportedRates: List<Int>,
++    rejectedRates: Set<Int>,
++    converterAvailable: Boolean,
++    compatibleFormat: (Set<Int>) -> AudioFormat?,
++): EchoUsbPcmSelection {
++    val maxRate = 384_000
++    val sourceRate = input.sampleRate
++    var fallback = when {
++        sourceRate !in 8_000..maxRate || sourceRate.toLong() * mode.factor > maxRate ->
++            EchoUsbPcmUpsamplingFallback.RateLimit
++        !converterAvailable -> EchoUsbPcmUpsamplingFallback.ConverterUnavailable
++        else -> null
++    }
++    if (converterAvailable && sourceRate in 8_000..maxRate && pcmBits(input.encoding) in listOf(16, 24, 32)) {
++        val factors = if (mode == EchoUsbPcmUpsamplingMode.Quadruple) listOf(4, 2) else listOf(2)
++        for (factor in factors) {
++            val rate = sourceRate * factor
++            if (rate > maxRate) continue
++            if (rate in rejectedRates) {
++                fallback = EchoUsbPcmUpsamplingFallback.OutputRejected
++                continue
++            }
++            val format = chooseUpsampledFormat(input, rate, descriptor, reportedRates)
++            if (format != null) return EchoUsbPcmSelection(
++                format,
++                EchoUsbPcmRateAttempt(deviceName, mode, sourceRate, rate),
++                EchoUsbPcmUpsamplingReadout(mode, deviceName, sourceRate, rate, factor, fallback),
++            )
++            if (fallback == null) fallback = EchoUsbPcmUpsamplingFallback.UnsupportedRate
++        }
++    }
++    val format = compatibleFormat(rejectedRates)
++    return EchoUsbPcmSelection(
++        format,
++        readout = EchoUsbPcmUpsamplingReadout(
++            mode, deviceName, sourceRate, format?.sampleRate ?: sourceRate, 1,
++            fallback ?: EchoUsbPcmUpsamplingFallback.UnsupportedRate,
++        ),
++    )
++}
++
++@UnstableApi
++private fun chooseUpsampledFormat(
++    input: AudioFormat,
++    rate: Int,
++    descriptor: UsbAudioDescriptorInfo,
++    reportedRates: List<Int>,
++): AudioFormat? {
++    val eligible = descriptor.streamingFormats.filter {
++        it.formatType == 1 && it.pcmIntegerSupported == true && it.channelCount in 1..2 &&
++            it.bitResolution in listOf(16, 24, 32) && it.subslotSize in 2..4 &&
++            it.bitResolution!! <= it.subslotSize!! * 8 && it.advertisesRate(rate, reportedRates)
++    }
++    if (eligible.isEmpty()) return null
++    val pcmDescriptor = descriptor.copy(streamingFormats = eligible)
++    val channels = if (input.channelCount == 1) listOf(1, 2) else listOf(2, 1)
++    // Resampling creates fractional values, even with a 16-bit source. Prefer a wider DAC format.
++    val depths = if (pcmBits(input.encoding) == 32) listOf(32, 24, 16) else listOf(24, 32, 16)
++    for (channelCount in channels) {
++        for (depth in depths) {
++            val spec = UsbPcmFormatSpec(rate, channelCount, depth)
++            if (UsbPcmFormatSelector.chooseFormat(pcmDescriptor, spec) == null) continue
++            val encoding = when (depth) {
++                24 -> C.ENCODING_PCM_24BIT
++                32 -> C.ENCODING_PCM_32BIT
++                else -> C.ENCODING_PCM_16BIT
++            }
++            return AudioFormat(rate, channelCount, encoding)
++        }
++    }
++    return null
++}
++
++private fun UsbAudioStreamingFormat.advertisesRate(rate: Int, reportedRates: List<Int>): Boolean {
++    if (sampleRates.isNotEmpty()) return rate in sampleRates
++    val min = sampleRateMinHz
++    val max = sampleRateMaxHz
++    if (min != null && max != null) return rate in min..max
++    // UAC2 descriptors can omit rates. The open call then checks the active USB clock range.
++    return rate in reportedRates || (audioClassVersion == UsbAudioClassVersion.Uac2 &&
++        (clockSourceIds.isNotEmpty() || clockSelectorSources.isNotEmpty()))
++}
+diff --git a/core/playback/src/test/cpp/usb_resampler_regression.cpp b/core/playback/src/test/cpp/usb_resampler_regression.cpp
+index 77f6319..ef6a442 100644
+--- a/core/playback/src/test/cpp/usb_resampler_regression.cpp
++++ b/core/playback/src/test/cpp/usb_resampler_regression.cpp
+@@ -6,15 +6,17 @@
+ #include <vector>
+ 
+ static std::vector<uint8_t> convert(const std::vector<uint8_t>& bytes, int in_rate, int in_channels,
+-        int in_bits, int out_rate, int out_channels, int out_bits) {
+-    auto* state = usb_resampler_create(in_rate, in_channels, in_bits, out_rate, out_channels, out_bits);
++        int in_bits, int out_rate, int out_channels, int out_bits, bool playback_upsampling = false,
++        echo::UsbPcmVoicing voicing = echo::UsbPcmVoicing::Reference, bool use_fir = false, int chunk = 128) {
++    auto* state = usb_resampler_create(in_rate, in_channels, in_bits,
++        out_rate, out_channels, out_bits, playback_upsampling, voicing, use_fir);
+     assert(state);
+     std::vector<uint8_t> result;
+     uint8_t output[8192 * 2 * 4];
+     const int frame_bytes = in_channels * std::abs(in_bits) / 8;
+     int offset = 0;
+     while (offset < (int)bytes.size()) {
+-        const int frames = std::min(128, ((int)bytes.size() - offset) / frame_bytes);
++        const int frames = std::min(chunk, ((int)bytes.size() - offset) / frame_bytes);
+         const int written = usb_resampler_convert(state, bytes.data() + offset, frames, false, output, sizeof(output));
+         assert(written >= 0);
+         result.insert(result.end(), output, output + written);
+@@ -35,6 +37,213 @@ static void append16(std::vector<uint8_t>& bytes, int16_t value) {
+     bytes.push_back((uint8_t)value); bytes.push_back((uint8_t)((uint16_t)value >> 8));
+ }
+ 
++static constexpr double PI = 3.14159265358979323846;
++
++static std::vector<uint8_t> sine16(int rate, int frequency, double amplitude, double phase = 0) {
++    std::vector<uint8_t> pcm;
++    for (int n = 0; n < rate / 5; ++n) {
++        append16(pcm, (int16_t)std::lround(32767 * amplitude * std::sin(2 * PI * frequency * n / rate + phase)));
++    }
++    return pcm;
++}
++
++static double sample32(const std::vector<uint8_t>& pcm, int index) {
++    int32_t sample;
++    memcpy(&sample, &pcm[index * 4], sizeof(sample));
++    return sample / 2147483648.0;
++}
++
++// Project the settled middle 100 ms on coherent tones, away from stream boundaries.
++static double tone_amplitude(const std::vector<uint8_t>& pcm, int rate, int frequency) {
++    double real = 0;
++    double imaginary = 0;
++    for (int n = rate / 20; n < rate * 3 / 20; ++n) {
++        const double phase = 2 * PI * frequency * n / rate;
++        const double value = sample32(pcm, n);
++        real += value * std::cos(phase);
++        imaginary += value * std::sin(phase);
++    }
++    return std::hypot(real, imaginary) * 20 / rate;
++}
++
++static double db(double ratio) {
++    return 20 * std::log10(std::max(ratio, 1e-15));
++}
++
++static void check_playback_response(int source_rate, int ratio, int high_tone) {
++    const int rate = source_rate * ratio;
++    const auto bass = sine16(source_rate, 1000, 0.5);
++    const auto treble = sine16(source_rate, high_tone, 0.5);
++    const auto baseline = convert(treble, source_rate, 1, 16, rate, 1, 32);
++    const auto high_quality = convert(treble, source_rate, 1, 16, rate, 1, 32, true);
++    const auto gain_reference = convert(bass, source_rate, 1, 16, rate, 1, 32, true);
++    assert(high_quality.size() == treble.size() * ratio * 2);
++    const double gain = tone_amplitude(gain_reference, rate, 1000) / 0.5;
++    const double baseline_main = tone_amplitude(baseline, rate, high_tone);
++    const double high_quality_main = tone_amplitude(high_quality, rate, high_tone);
++    const double rolloff = db(high_quality_main / 0.5 / gain);
++    const double baseline_image = db(tone_amplitude(baseline, rate, source_rate - high_tone) / baseline_main);
++    const double high_quality_image = db(tone_amplitude(high_quality, rate, source_rate - high_tone) / high_quality_main);
++    printf("%d Hz x%d at %d Hz: level matched %.2f -> %.3f dB, image %.1f -> %.1f dBc\n",
++        source_rate, ratio, high_tone, db(baseline_main / 0.5), rolloff, baseline_image, high_quality_image);
++    assert(std::abs(db(gain) + 3.2) < 0.01);
++    assert(std::abs(rolloff) < 0.02);
++    assert(high_quality_image < -105.0 && baseline_image - high_quality_image > 55.0);
++}
++
++static void check_24_bit_quantization() {
++    const std::vector<uint8_t> silence(44100 * 2);
++    const auto baseline = convert(silence, 44100, 1, 16, 88200, 1, 24);
++    const auto high_quality = convert(silence, 44100, 1, 16, 88200, 1, 24, true);
++    auto statistics = [](const std::vector<uint8_t>& pcm) {
++        double sum = 0;
++        double energy = 0;
++        for (size_t i = 0; i < pcm.size(); i += 3) {
++            int value = pcm[i] | (pcm[i + 1] << 8) | (pcm[i + 2] << 16);
++            if (value >= 0x800000) value -= 0x1000000;
++            sum += value;
++            energy += value * value;
++        }
++        return std::pair<double, double>(sum * 3 / pcm.size(), std::sqrt(energy * 3 / pcm.size()));
++    };
++    const auto before = statistics(baseline);
++    const auto after = statistics(high_quality);
++    printf("24-bit output on silence: DC bias %.3f -> %.3f LSB, dither RMS %.3f LSB\n",
++        before.first, after.first, after.second);
++    assert(std::abs(after.first) < 0.02);
++    assert(after.second > 0.2 && after.second < 1.0);
++}
++
++static void check_reconstructed_peaks() {
++    const auto pcm = sine16(48000, 12000, std::sqrt(2.0), PI / 4);
++    const auto baseline = convert(pcm, 48000, 1, 16, 192000, 1, 32);
++    const auto protected_pcm = convert(pcm, 48000, 1, 16, 192000, 1, 32, true);
++    double peak = 0;
++    int clipped = 0;
++    int protected_clipped = 0;
++    for (int n = 192000 / 20; n < 192000 * 3 / 20; ++n) {
++        if (std::abs(sample32(baseline, n)) > 0.99999999) ++clipped;
++        const double value = std::abs(sample32(protected_pcm, n));
++        if (value > 0.99999999) ++protected_clipped;
++        peak = std::max(peak, value);
++    }
++    printf("48 kHz x4 intersample peak test: %d -> %d clipped samples, protected peak %.2f dBFS\n",
++        clipped, protected_clipped, db(peak));
++    assert(clipped > 0);
++    assert(protected_clipped == 0 && peak > 0.96 && peak < 0.99);
++}
++
++static void check_short_clip_drain() {
++    for (int frames : {1, 8, 32, 64, 65, 96, 127, 128, 256}) {
++        std::vector<uint8_t> pcm;
++        for (int frame = 0; frame < frames; ++frame) {
++            append16(pcm, frame % 2 == 0 ? 8000 : -8000);
++        }
++        for (int ratio : {2, 4}) {
++            const auto output = convert(pcm, 44100, 1, 16, 44100 * ratio, 1, 32, true);
++            assert(output.size() == static_cast<size_t>(frames * ratio * 4));
++            assert(sample32(output, 0) > 0.12);
++        }
++    }
++}
++
++static void check_voicing_response() {
++    constexpr int source_rate = 44100;
++    constexpr int output_rate = source_rate * 4;
++    auto shelf_gain = [&](echo::UsbPcmVoicing voicing, int frequency) {
++        const auto pcm = sine16(source_rate, frequency, 0.5);
++        const auto reference = convert(pcm, source_rate, 1, 16, output_rate, 1, 32, true);
++        const auto shaped = convert(pcm, source_rate, 1, 16, output_rate, 1, 32, true, voicing);
++        return db(tone_amplitude(shaped, output_rate, frequency) / tone_amplitude(reference, output_rate, frequency));
++    };
++    const double warm_high = shelf_gain(echo::UsbPcmVoicing::Warm, 8000);
++    const double warm_low = shelf_gain(echo::UsbPcmVoicing::Warm, 250);
++    const double clear_low = shelf_gain(echo::UsbPcmVoicing::Clear, 80);
++    const double clear_high = shelf_gain(echo::UsbPcmVoicing::Clear, 4000);
++    printf("Voicing: warm %.2f dB at 8 kHz, %.2f dB at 250 Hz; clear %.2f dB at 80 Hz, %.2f dB at 4 kHz\n",
++        warm_high, warm_low, clear_low, clear_high);
++    assert(warm_high < -3.8 && std::abs(warm_low) < 0.02);
++    assert(clear_low < -3.4 && std::abs(clear_high) < 0.02);
++}
++
++static void check_voicing_transition() {
++    constexpr int rate = 48000;
++    echo::UsbVoicing voicing(rate, echo::UsbPcmVoicing::Reference);
++    double last = 0;
++    for (int i = 0; i < rate / 20; ++i) {
++        last = voicing.process(0.5, 0);
++        assert(voicing.process(0, 1) == 0);
++    }
++    voicing.select(echo::UsbPcmVoicing::Clear);
++    for (int i = 0; i < rate / 80; ++i) {
++        voicing.advance();
++        const double current = voicing.process(0.5, 0);
++        assert(current < last && last - current < 0.001);
++        last = current;
++    }
++    const double midpoint = last;
++    voicing.select(echo::UsbPcmVoicing::Warm);
++    for (int i = 0; i < rate / 40; ++i) {
++        voicing.advance();
++        const double current = voicing.process(0.5, 0);
++        assert(std::abs(current - last) < 0.001);
++        assert(voicing.process(0, 1) == 0);
++        last = current;
++    }
++    assert(midpoint < 0.45 && std::abs(last - 0.5) < 0.0001);
++}
++
++static void check_desktop_fir() {
++    using echo::UsbPcmVoicing;
++    auto fir = [](const std::vector<uint8_t>& samples, int rate, int ratio, int chunk = 128) {
++        return convert(samples, rate, 1, 16, rate * ratio, 1, 32, true, UsbPcmVoicing::Reference, true, chunk);
++    };
++    for (int rate : {44100, 48000}) {
++        for (int ratio : {2, 4}) {
++            const int target = rate * ratio;
++            const auto pass = fir(sine16(rate, 20000, 0.5), rate, ratio);
++            const auto ref = fir(sine16(rate, 1000, 0.5), rate, ratio);
++            const auto transition = fir(sine16(rate, rate == 44100 ? 21500 : 23500, 0.5), rate, ratio);
++            const double pass_db = db(tone_amplitude(pass, target, 20000) / tone_amplitude(ref, target, 1000));
++            const double image_dbfs = db(tone_amplitude(pass, target, rate - 20000));
++            const double edge_image_dbfs = db(tone_amplitude(transition, target, rate == 44100 ? 22600 : 24500));
++            printf("Desktop FIR %d Hz x%d: at 20k %.3f dB, image %.1f dBFS; edge image %.1f dBFS\n",
++                rate, ratio, pass_db, image_dbfs, edge_image_dbfs);
++            assert(std::abs(pass_db) < 0.02 && image_dbfs < -125.0 && edge_image_dbfs < -120.0);
++        }
++    }
++    std::vector<uint8_t> impulse;
++    for (int i = 0; i < 2048; ++i) append16(impulse, i == 1024 ? 16384 : 0);
++    for (int ratio : {2, 4}) {
++        const auto response = fir(impulse, 44100, ratio);
++        assert(response.size() == 2048U * ratio * 4);
++        const int peak = 1024 * ratio;
++        assert(sample32(response, peak) > 0.30);
++        double before = 0;
++        double after = 0;
++        for (int i = 1; i < 1200; ++i) {
++            before += std::pow(sample32(response, peak - i), 2);
++            after += std::pow(sample32(response, peak + i), 2);
++        }
++        printf("Desktop FIR x%d impulse: peak aligned at %d, pre/post %.4f dB\n", ratio, peak, db(before / after) / 2);
++        assert(before > 0.0 && std::abs(db(before / after)) < 0.001);
++        assert(fir(impulse, 44100, ratio, 17) == response);
++        for (int frames : {1, 16, 65, 96}) {
++            std::vector<uint8_t> short_pcm(frames * 2);
++            short_pcm[1] = 32;
++            const auto output = fir(short_pcm, 44100, ratio);
++            assert(output.size() == static_cast<size_t>(frames * ratio * 4));
++            assert(sample32(output, 0) > 0.14);
++        }
++    }
++    const auto full_scale = sine16(48000, 12000, std::sqrt(2.0), PI / 4);
++    const auto peak_safe = fir(full_scale, 48000, 4);
++    double peak = 0;
++    for (int i = 9600; i < 28800; ++i) peak = std::max(peak, std::abs(sample32(peak_safe, i)));
++    printf("Desktop FIR x4 intersample peak: %.2f dBFS\n", db(peak));
++    assert(peak > 0.96 && peak < 0.99);
++}
++
+ int main() {
+     assert(!usb_resampler_create(0, 2, 16, 48000, 2, 16));
+     std::vector<uint8_t> pcm;
+@@ -68,5 +277,14 @@ int main() {
+     assert(std::abs(crossings - frames * 2000.0 / 48000) < 4);
+     assert(std::sqrt(energy / frames) > 0.19 && std::sqrt(energy / frames) < 0.24);
+     assert(convert(sine, 44100, 1, 16, 48000, 1, 32) == resampled);
++    check_playback_response(44100, 2, 20000);
++    check_playback_response(44100, 4, 20000);
++    check_playback_response(48000, 4, 22000);
++    check_reconstructed_peaks();
++    check_24_bit_quantization();
++    check_short_clip_drain();
++    check_voicing_response();
++    check_voicing_transition();
++    check_desktop_fir();
+     puts("PASS: PCM identity, 16-to-24 widening, stereo downmix, 44.1-to-48 kHz rate/pitch/tail and reset");
+ }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoUsbFormatAudioProcessorTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoUsbFormatAudioProcessorTest.kt
+index 267443e..0fa6aef 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoUsbFormatAudioProcessorTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoUsbFormatAudioProcessorTest.kt
+@@ -2,7 +2,11 @@ package app.echo.android.playback
+ 
+ import androidx.media3.common.C
+ import androidx.media3.common.audio.AudioProcessor
++import androidx.media3.common.audio.AudioProcessingPipeline
++import com.google.common.collect.ImmutableList
+ import app.echo.android.model.playback.EchoUsbOutputOptions
++import app.echo.android.model.playback.EchoUsbPcmReconstruction
++import app.echo.android.model.playback.EchoUsbPcmVoicing
+ import app.echo.android.usbaudio.UsbAudioClassVersion
+ import app.echo.android.usbaudio.UsbAudioDescriptorInfo
+ import app.echo.android.usbaudio.UsbAudioStreamingFormat
+@@ -16,6 +20,19 @@ import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+ 
+ class EchoUsbFormatAudioProcessorTest {
++    @Test fun media3ChainConfiguresPackedUsbPcmAfterThePlaybackProcessors() {
++        val source = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
++        for (encoding in listOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT)) {
++            val target = AudioProcessor.AudioFormat(176400, 2, encoding)
++            val converter = EchoUsbFormatAudioProcessor({ target }, Converter())
++            val chain = EchoUsbOutputAudioProcessorChain(arrayOf(EchoPcm8AudioProcessor()), converter)
++            val pipeline = AudioProcessingPipeline(ImmutableList.copyOf(chain.audioProcessors))
++            assertEquals(target, pipeline.configure(source))
++            pipeline.flush(AudioProcessor.StreamMetadata.DEFAULT)
++            pipeline.reset()
++        }
++    }
++
+     @Test fun unsignedEightBitPcmWidensBeforeUsbProcessing() {
+         val processor = EchoPcm8AudioProcessor()
+         val outputFormat = processor.configure(AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_8BIT))
+@@ -47,10 +64,13 @@ class EchoUsbFormatAudioProcessorTest {
+     private class Converter(override val available: Boolean = true) : UsbResamplerBackend {
+         var closes = 0
+         var tailRead = false
+-        override fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int, outBits: Int): Long {
++        override fun create(inRate: Int, inChannels: Int, inBits: Int, outRate: Int, outChannels: Int,
++            outBits: Int, playbackUpsampling: Boolean, voicing: EchoUsbPcmVoicing,
++            reconstruction: EchoUsbPcmReconstruction): Long {
+             tailRead = false
+             return 1L
+         }
++        override fun setVoicing(handle: Long, voicing: EchoUsbPcmVoicing) = Unit
+         override fun convert(handle: Long, input: ByteBuffer?, offset: Int, frames: Int,
+             bigEndian: Boolean, output: ByteBuffer, capacity: Int): Int {
+             if (input == null && tailRead) return 0
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoUsbPcmUpsamplingTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoUsbPcmUpsamplingTest.kt
+new file mode 100644
+index 0000000..c71a745
+--- /dev/null
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoUsbPcmUpsamplingTest.kt
+@@ -0,0 +1,84 @@
++package app.echo.android.playback
++
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor.AudioFormat
++import app.echo.android.model.playback.EchoUsbOutputOptions
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingFallback
++import app.echo.android.model.playback.EchoUsbPcmUpsamplingMode
++import app.echo.android.usbaudio.UsbAudioClassVersion
++import app.echo.android.usbaudio.UsbAudioDescriptorInfo
++import app.echo.android.usbaudio.UsbAudioStreamingFormat
++import app.echo.android.usbaudio.UsbEndpointDirection
++import app.echo.android.usbaudio.UsbEndpointTransferType
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class EchoUsbPcmUpsamplingTest {
++    @Test fun keepsTheRateFamilyAndUsesTheWiderOutputFormat() {
++        val dac = descriptor(listOf(44_100, 48_000, 176_400, 192_000), 16, 24)
++        val cd = select(44_100, dac)
++        assertEquals(AudioFormat(176_400, 2, C.ENCODING_PCM_24BIT), cd.format)
++        assertEquals(4, cd.readout?.factor)
++        assertNull(cd.readout?.fallback)
++        assertEquals(192_000, select(48_000, dac).format?.sampleRate)
++    }
++
++    @Test fun reducesTheMultiplierWithinTheLimitAndNeverCrossesRateFamilies() {
++        val dac = descriptor(listOf(44_100, 48_000, 88_200, 192_000, 352_800), 24)
++        val lower = select(44_100, dac)
++        assertEquals(88_200, lower.format?.sampleRate)
++        assertEquals(EchoUsbPcmUpsamplingFallback.UnsupportedRate, lower.readout?.fallback)
++        val limited = select(176_400, dac)
++        assertEquals(352_800, limited.format?.sampleRate)
++        assertEquals(EchoUsbPcmUpsamplingFallback.RateLimit, limited.readout?.fallback)
++        val unchanged = select(384_000, descriptor(listOf(384_000), 24))
++        assertEquals(384_000, unchanged.format?.sampleRate)
++        assertEquals(1, unchanged.readout?.factor)
++        assertNull(unchanged.attempt)
++    }
++
++    @Test fun skipsRejectedClocksAndReturnsToNormalUsbNegotiation() {
++        val dac = descriptor(listOf(44_100, 88_200, 176_400), 24)
++        val reduced = select(44_100, dac, rejected = setOf(176_400))
++        assertEquals(88_200, reduced.attempt?.targetRateHz)
++        assertEquals(EchoUsbPcmUpsamplingFallback.OutputRejected, reduced.readout?.fallback)
++        val unchanged = select(44_100, dac, rejected = setOf(88_200, 176_400))
++        assertEquals(44_100, unchanged.format?.sampleRate)
++        assertEquals(1, unchanged.readout?.factor)
++        assertNull(unchanged.attempt)
++        assertEquals(EchoUsbPcmUpsamplingFallback.OutputRejected, unchanged.readout?.fallback)
++    }
++
++    @Test fun converterAbsenceLeavesSupportedSourcePlayable() {
++        val value = select(44_100, descriptor(listOf(44_100, 176_400), 24), converterAvailable = false)
++        assertEquals(44_100, value.format?.sampleRate)
++        assertEquals(EchoUsbPcmUpsamplingFallback.ConverterUnavailable, value.readout?.fallback)
++    }
++
++    @Test fun permitsUac2ClockNegotiationWhenDescriptorsOmitTheRates() {
++        val dac = descriptor(emptyList(), 24).let { base ->
++            base.copy(streamingFormats = base.streamingFormats.map { it.copy(clockSourceIds = listOf(4)) })
++        }
++        assertEquals(176_400, select(44_100, dac, reported = listOf(44_100)).attempt?.targetRateHz)
++    }
++
++    private fun descriptor(rates: List<Int>, vararg depths: Int) = UsbAudioDescriptorInfo(
++        streamingFormats = depths.mapIndexed { index, depth ->
++            UsbAudioStreamingFormat(1, index + 1, UsbAudioClassVersion.Uac2,
++                formatType = 1, pcmIntegerSupported = true, channelCount = 2, subslotSize = depth / 8,
++                bitResolution = depth, sampleRates = rates, endpointDirection = UsbEndpointDirection.Out,
++                endpointTransferType = UsbEndpointTransferType.Isochronous)
++        },
++    )
++
++    private fun select(rate: Int, descriptor: UsbAudioDescriptorInfo, rejected: Set<Int> = emptySet(),
++        converterAvailable: Boolean = true, reported: List<Int> = descriptor.sampleRates): EchoUsbPcmSelection {
++        val input = AudioFormat(rate, 2, C.ENCODING_PCM_16BIT)
++        val options = EchoUsbOutputOptions(pcmUpsampling = EchoUsbPcmUpsamplingMode.Quadruple)
++        return selectUsbPcmUpsampling(input, options.pcmUpsampling, "/dev/dac", descriptor, reported,
++            rejected, converterAvailable) { excluded ->
++            selectUsbCompatibleFormat(input, options, descriptor, reported, excluded)
++        }
++    }
++}

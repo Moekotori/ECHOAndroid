@@ -1,0 +1,392 @@
+diff --git a/core/playback/build.gradle.kts b/core/playback/build.gradle.kts
+--- a/core/playback/build.gradle.kts
++++ b/core/playback/build.gradle.kts
+@@ -22,6 +22,7 @@
+                     "-DANDROID_STL=c++_static",
+                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                     "-DECHO_FFMPEG_ROOT=${ffmpegWorkDirectory.get().dir("native").asFile}",
++                    "-DECHO_WAVPACK_ARCHIVE=${rootProject.file("../third_party/wavpack/wavpack-5.8.1.tar.xz").absolutePath}",
+                 )
+             }
+         }
+diff --git a/core/playback/src/main/cpp/CMakeLists.txt b/core/playback/src/main/cpp/CMakeLists.txt
+--- a/core/playback/src/main/cpp/CMakeLists.txt
++++ b/core/playback/src/main/cpp/CMakeLists.txt
+@@ -23,12 +23,25 @@
+ target_link_libraries(echo_dsp android log)
+ target_link_options(echo_dsp PRIVATE "-Wl,-z,max-page-size=16384")
+ 
++# The pinned source archive keeps Android builds reproducible offline.
++set(wavpack_root "${CMAKE_CURRENT_BINARY_DIR}/wavpack-source")
++set(wavpack_source "${wavpack_root}/wavpack-5.8.1")
++if(NOT EXISTS "${wavpack_source}/CMakeLists.txt")
++    file(MAKE_DIRECTORY "${wavpack_root}")
++    file(ARCHIVE_EXTRACT INPUT "${ECHO_WAVPACK_ARCHIVE}" DESTINATION "${wavpack_root}")
++endif()
++set(WAVPACK_BUILD_PROGRAMS OFF)
++set(WAVPACK_ENABLE_ASM OFF)
++set(WAVPACK_ENABLE_THREADS OFF)
++add_subdirectory("${wavpack_source}" "${CMAKE_CURRENT_BINARY_DIR}/wavpack-build" EXCLUDE_FROM_ALL)
++set_target_properties(wavpack PROPERTIES POSITION_INDEPENDENT_CODE ON)
++
+ add_library(ffmpegJNI SHARED ../../../third_party/media3-ffmpeg/jni/ffmpeg_jni.cc)
+ target_sources(ffmpegJNI PRIVATE echo_usb_resample.cpp)
+-target_sources(ffmpegJNI PRIVATE echo_ffmpeg_demux.cpp)
++target_sources(ffmpegJNI PRIVATE echo_ffmpeg_demux.cpp echo_wavpack_correction.cpp)
+ target_compile_features(ffmpegJNI PRIVATE cxx_std_20)
+ target_include_directories(ffmpegJNI PRIVATE "${ffmpeg_prefix}/include" "${sound_effect_root}")
+-target_link_libraries(ffmpegJNI PRIVATE avformat avcodec swresample avutil android log)
++target_link_libraries(ffmpegJNI PRIVATE avformat avcodec swresample avutil wavpack android log)
+ target_link_options(ffmpegJNI PRIVATE "-Wl,-z,max-page-size=16384")
+ if(ANDROID_ABI STREQUAL "arm64-v8a")
+     target_link_options(ffmpegJNI PRIVATE "-Wl,-Bsymbolic")
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoExtractorsFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoExtractorsFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoExtractorsFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoExtractorsFactory.kt
+@@ -6,9 +6,13 @@
+ import androidx.media3.extractor.ExtractorsFactory
+ import androidx.media3.datasource.DataSource
+ import android.net.Uri
++import android.content.ContentResolver
+ 
+ @UnstableApi
+-internal class EchoExtractorsFactory(private val seekSources: DataSource.Factory? = null) : ExtractorsFactory {
++internal class EchoExtractorsFactory(
++    private val seekSources: DataSource.Factory? = null,
++    private val resolver: ContentResolver? = null,
++) : ExtractorsFactory {
+     private val defaults = DefaultExtractorsFactory()
+ 
+     override fun createExtractors(): Array<Extractor> = create(null, defaults.createExtractors())
+@@ -16,6 +20,10 @@
+     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
+         create(uri, defaults.createExtractors(uri, responseHeaders))
+ 
+-    private fun create(uri: Uri?, fallback: Array<Extractor>): Array<Extractor> =
+-        arrayOf(EchoFfmpegExtractor(uri, seekSources), EchoApeExtractor(), EchoDsfExtractor(), EchoDffExtractor(), *fallback)
++    private fun create(uri: Uri?, fallback: Array<Extractor>): Array<Extractor> {
++        val standard = arrayOf(EchoFfmpegExtractor(uri, seekSources), EchoApeExtractor(), EchoDsfExtractor(), EchoDffExtractor(), *fallback)
++        return if (uri != null && resolver != null && EchoWavPackCorrectionExtractor.canCheck(uri)) {
++            arrayOf(EchoWavPackCorrectionExtractor(resolver, uri), *standard)
++        } else standard
++    }
+ }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+@@ -24,7 +24,7 @@
+ internal class EchoRadioMediaSourceFactory(context: Context) : MediaSource.Factory {
+     private val songDataSources = echoPlaybackDataSourceFactory(context)
+     private val uncachedDataSources = echoRemoteAuthDataSourceFactory(context)
+-    private val songExtractors = EchoExtractorsFactory(uncachedDataSources)
++    private val songExtractors = EchoExtractorsFactory(uncachedDataSources, context.applicationContext.contentResolver)
+     private val songs = DefaultMediaSourceFactory(songDataSources, songExtractors)
+     // A live playlist keeps its URL while the available segments change.
+     private val hlsDataSources = HlsDataSourceFactory { type ->
+diff --git a/core/playback/src/main/cpp/echo_wavpack_correction.cpp b/core/playback/src/main/cpp/echo_wavpack_correction.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/cpp/echo_wavpack_correction.cpp
+@@ -0,0 +1,150 @@
++#define _FILE_OFFSET_BITS 64
++#include <jni.h>
++#include <wavpack.h>
++
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <memory>
++#include <new>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace {
++constexpr int kFrames = 2048;
++constexpr int kChannels = 8;
++
++struct Slice {
++    int fd = -1;
++    int64_t start = 0, length = 0, offset = 0;
++
++    ~Slice() { if (fd >= 0) close(fd); }
++
++    bool open(int source, int64_t first, int64_t declared) {
++        struct stat info {};
++        if (first < 0 || fstat(source, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= first) return false;
++        const int64_t available = info.st_size - first;
++        if (declared == 0 || declared > available) return false;
++        fd = dup(source);
++        if (fd < 0) return false;
++        start = first;
++        length = declared < 0 ? available : declared;
++        return true;
++    }
++};
++
++Slice& slice(void* id) { return *static_cast<Slice*>(id); }
++
++int32_t readBytes(void* id, void* out, int32_t count) {
++    auto& file = slice(id);
++    const auto available = file.length - file.offset;
++    if (count <= 0 || available <= 0) return 0;
++    if (count > available) count = static_cast<int32_t>(available);
++    ssize_t bytes;
++    do { bytes = pread(file.fd, out, count, file.start + file.offset); }
++    while (bytes < 0 && errno == EINTR);
++    if (bytes < 0) return 0;
++    file.offset += bytes;
++    return static_cast<int32_t>(bytes);
++}
++
++int64_t position(void* id) { return slice(id).offset; }
++int64_t length(void* id) { return slice(id).length; }
++
++int seekAbsolute(void* id, int64_t offset) {
++    auto& file = slice(id);
++    if (offset < 0 || offset > file.length) return -1;
++    file.offset = offset;
++    return 0;
++}
++
++int seekRelative(void* id, int64_t delta, int whence) {
++    const auto& file = slice(id);
++    const int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? file.offset : file.length;
++    if (delta < -base || delta > file.length - base) return -1;
++    return seekAbsolute(id, base + delta);
++}
++
++int pushBack(void* id, int byte) {
++    auto& file = slice(id);
++    if (file.offset == 0) return EOF;
++    --file.offset;
++    return byte;
++}
++
++WavpackStreamReader64 reader {
++    readBytes, nullptr, position, seekAbsolute, seekRelative, pushBack, length,
++    [](void*) { return 1; }, nullptr, nullptr,
++};
++
++struct Decoder {
++    Slice main, correction;
++    WavpackContext* context = nullptr;
++    int channels = 0, bytes = 0;
++    int32_t samples[kFrames * kChannels];
++    jbyte pcm[kFrames * kChannels * 4];
++
++    ~Decoder() { if (context) WavpackCloseFile(context); }
++};
++}
++
++extern "C" JNIEXPORT jlongArray JNICALL
++Java_app_echo_android_playback_EchoWavPackCorrectionExtractor_nativeOpen(
++        JNIEnv* env, jobject, jint source, jlong sourceOffset, jlong sourceLength,
++        jint correction, jlong correctionOffset, jlong correctionLength) {
++    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder);
++    if (!decoder || !decoder->main.open(source, sourceOffset, sourceLength) ||
++        !decoder->correction.open(correction, correctionOffset, correctionLength)) return nullptr;
++    decoder->context = WavpackOpenFileInputEx64(
++        &reader, &decoder->main, &decoder->correction, nullptr, OPEN_WVC, 0);
++    if (!decoder->context) return nullptr;
++    const int mode = WavpackGetMode(decoder->context);
++    const int required = MODE_WVC | MODE_HYBRID | MODE_LOSSLESS;
++    if ((mode & required) != required || (mode & MODE_FLOAT)) return nullptr;
++    decoder->channels = WavpackGetNumChannels(decoder->context);
++    decoder->bytes = WavpackGetBytesPerSample(decoder->context);
++    const auto rate = WavpackGetSampleRate(decoder->context);
++    const auto count = WavpackGetNumSamples64(decoder->context);
++    if (decoder->channels < 1 || decoder->channels > kChannels ||
++        decoder->bytes < 2 || decoder->bytes > 4 || rate < 1 || rate > 768000 || count <= 0) return nullptr;
++    const jlong info[] = {
++        reinterpret_cast<jlong>(decoder.get()), rate, decoder->channels, decoder->bytes, count,
++    };
++    jlongArray result = env->NewLongArray(5);
++    if (!result) return nullptr;
++    env->SetLongArrayRegion(result, 0, 5, info);
++    if (env->ExceptionCheck()) return nullptr;
++    decoder.release();
++    return result;
++}
++
++extern "C" JNIEXPORT jint JNICALL
++Java_app_echo_android_playback_EchoWavPackCorrectionExtractor_nativeRead(
++        JNIEnv* env, jobject, jlong handle, jbyteArray output) {
++    auto& decoder = *reinterpret_cast<Decoder*>(handle);
++    const int capacity = env->GetArrayLength(output) / (decoder.channels * decoder.bytes);
++    const auto frames = WavpackUnpackSamples(decoder.context, decoder.samples, capacity < kFrames ? capacity : kFrames);
++    if (WavpackGetNumErrors(decoder.context) != 0 || WavpackLossyBlocks(decoder.context)) return -1;
++    const int count = static_cast<int>(frames) * decoder.channels;
++    for (int i = 0; i < count; ++i) {
++        auto bits = static_cast<uint32_t>(decoder.samples[i]);
++        for (int byte = 0; byte < decoder.bytes; ++byte) {
++            decoder.pcm[i * decoder.bytes + byte] = static_cast<jbyte>(bits & 0xff);
++            bits >>= 8;
++        }
++    }
++    if (count > 0) env->SetByteArrayRegion(output, 0, count * decoder.bytes, decoder.pcm);
++    return static_cast<jint>(frames);
++}
++
++extern "C" JNIEXPORT jboolean JNICALL
++Java_app_echo_android_playback_EchoWavPackCorrectionExtractor_nativeSeek(
++        JNIEnv*, jobject, jlong handle, jlong sample) {
++    return WavpackSeekSample64(reinterpret_cast<Decoder*>(handle)->context, sample) != 0;
++}
++
++extern "C" JNIEXPORT void JNICALL
++Java_app_echo_android_playback_EchoWavPackCorrectionExtractor_nativeClose(
++        JNIEnv*, jobject, jlong handle) {
++    delete reinterpret_cast<Decoder*>(handle);
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoWavPackCorrectionExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoWavPackCorrectionExtractor.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoWavPackCorrectionExtractor.kt
+@@ -0,0 +1,147 @@
++package app.echo.android.playback
++
++import android.content.ContentResolver
++import android.net.Uri
++import android.provider.DocumentsContract
++import androidx.media3.common.C
++import androidx.media3.common.Format
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.util.ParsableByteArray
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.common.util.Util
++import androidx.media3.decoder.ffmpeg.FfmpegLibrary
++import androidx.media3.extractor.Extractor
++import androidx.media3.extractor.ExtractorInput
++import androidx.media3.extractor.ExtractorOutput
++import androidx.media3.extractor.PositionHolder
++import androidx.media3.extractor.SeekMap
++import androidx.media3.extractor.SeekPoint
++import androidx.media3.extractor.TrackOutput
++import java.io.EOFException
++import java.io.File
++import java.io.IOException
++import kotlinx.coroutines.CancellationException
++
++/** Corrected hybrid WavPack from a local file or a granted storage tree. */
++@UnstableApi
++internal class EchoWavPackCorrectionExtractor(
++    private val resolver: ContentResolver,
++    private val uri: Uri,
++) : Extractor {
++    private var handle = 0L
++    private var rate = 0L
++    private var channels = 0
++    private var bytes = 0
++    private var sampleCount = 0L
++    private var position = 0L
++    private var pendingSeekUs: Long? = null
++    private lateinit var pcm: ByteArray
++    private lateinit var track: TrackOutput
++    private val packet = ParsableByteArray()
++
++    override fun sniff(input: ExtractorInput): Boolean {
++        val correction = correctionUri(uri) ?: return false
++        val header = ByteArray(32)
++        try {
++            if (!input.peekFully(header, 0, header.size, true) ||
++                header.decodeToString(0, 4) != "wvpk" || (header[24].toInt() and 8) == 0) return false
++        } catch (_: EOFException) {
++            return false
++        }
++        if (!FfmpegLibrary.isAvailable()) return false
++        val info = try {
++            resolver.openAssetFileDescriptor(uri, "r")?.use { main ->
++                resolver.openAssetFileDescriptor(correction, "r")?.use { sidecar ->
++                    nativeOpen(
++                        main.parcelFileDescriptor.fd, main.startOffset, main.declaredLength,
++                        sidecar.parcelFileDescriptor.fd, sidecar.startOffset, sidecar.declaredLength,
++                    )
++                }
++            }
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            null
++        } ?: return false
++
++        handle = info[0]
++        rate = info[1]
++        channels = info[2].toInt()
++        bytes = info[3].toInt()
++        sampleCount = info[4]
++        pcm = ByteArray(2048 * bytes * channels)
++        return true
++    }
++
++    override fun init(output: ExtractorOutput) {
++        track = output.track(0, C.TRACK_TYPE_AUDIO)
++        track.format(Format.Builder().setContainerMimeType("audio/x-wavpack")
++            .setSampleMimeType(MimeTypes.AUDIO_RAW)
++            .setSampleRate(rate.toInt()).setChannelCount(channels)
++            .setPcmEncoding(Util.getPcmEncoding(bytes * 8)).build())
++        output.endTracks()
++        output.seekMap(object : SeekMap {
++            override fun isSeekable() = true
++            override fun getDurationUs(): Long = timeForSample(sampleCount)
++            override fun getSeekPoints(timeUs: Long) = SeekMap.SeekPoints(SeekPoint(timeUs, 0))
++        })
++    }
++
++    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
++        pendingSeekUs?.let { timeUs ->
++            val sample = Util.scaleLargeTimestamp(timeUs, rate, 1_000_000L)
++            if (sample >= sampleCount) return Extractor.RESULT_END_OF_INPUT
++            if (sample != position && !nativeSeek(handle, sample)) throw IOException("WavPack correction seek failed")
++            position = sample
++            pendingSeekUs = null
++        }
++        val frames = nativeRead(handle, pcm)
++        if (frames < 0) throw IOException("WavPack correction stream is incomplete or invalid")
++        if (frames == 0) return Extractor.RESULT_END_OF_INPUT
++        val size = frames * bytes * channels
++        packet.reset(pcm, size)
++        track.sampleData(packet, size)
++        track.sampleMetadata(timeForSample(position), C.BUFFER_FLAG_KEY_FRAME, size, 0, null)
++        position += frames
++        return Extractor.RESULT_CONTINUE
++    }
++
++    override fun seek(position: Long, timeUs: Long) {
++        pendingSeekUs = timeUs.coerceAtLeast(0)
++    }
++
++    override fun release() {
++        if (handle != 0L) {
++            nativeClose(handle)
++            handle = 0
++        }
++    }
++
++    private fun timeForSample(sample: Long): Long = Util.scaleLargeTimestamp(sample, 1_000_000L, rate)
++
++    private external fun nativeOpen(
++        source: Int, sourceOffset: Long, sourceLength: Long,
++        correction: Int, correctionOffset: Long, correctionLength: Long,
++    ): LongArray?
++    private external fun nativeRead(handle: Long, output: ByteArray): Int
++    private external fun nativeSeek(handle: Long, sample: Long): Boolean
++    private external fun nativeClose(handle: Long)
++
++    companion object {
++        fun canCheck(uri: Uri): Boolean = correctionUri(uri) != null
++
++        private fun correctionUri(uri: Uri): Uri? {
++            if (uri.scheme == "file") {
++                val path = uri.path?.takeIf { it.endsWith(".wv", ignoreCase = true) } ?: return null
++                return Uri.fromFile(File(path.dropLast(3) + ".wvc"))
++            }
++            if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents" ||
++                !DocumentsContract.isTreeUri(uri)) return null
++            return runCatching {
++                val id = DocumentsContract.getDocumentId(uri)
++                if (!id.endsWith(".wv", ignoreCase = true)) return null
++                DocumentsContract.buildDocumentUriUsingTree(uri, id.dropLast(3) + ".wvc")
++            }.getOrNull()
++        }
++    }
++}

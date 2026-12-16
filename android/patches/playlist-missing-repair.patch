@@ -1,0 +1,91 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/PlaylistMissingRepair.kt b/core/data/src/main/java/app/echo/android/data/PlaylistMissingRepair.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistMissingRepair.kt
+@@ -0,0 +1,86 @@
++package app.echo.android.data
++
++import androidx.room.withTransaction
++import androidx.sqlite.db.SimpleSQLiteQuery
++import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.library.EchoLibraryRepairItem
++import app.echo.android.model.library.EchoPlaylist
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
++import org.json.JSONArray
++import org.json.JSONObject
++
++/** Scope both live rows and archived memberships to the selected playlist. */
++suspend fun EchoLibraryRepository.inspectMissingPlaylistFiles(playlistId: String): List<EchoLibraryRepairItem> =
++    withContext(Dispatchers.IO) {
++        if (!editableMissingPlaylist(playlistId)) return@withContext emptyList()
++        val matches = linkedMapOf<String, LibraryTrackEntity>()
++        val scope = currentCoroutineContext()
++        val rows = database.trackDao().queryTracks(SimpleSQLiteQuery(
++            "SELECT t.* FROM library_tracks t WHERE t.id IN (SELECT trackId FROM library_playlist_tracks WHERE playlistId = ?)",
++            arrayOf(playlistId),
++        ))
++        val available = mutableSetOf<String>()
++        for (row in rows) {
++            scope.ensureActive()
++            if (!localUriExists(CueSheetPolicy.playbackUri(row.contentUri))) matches[row.id] = row
++            else available += row.id
++            if (matches.size == 500) break
++        }
++        if (matches.size < 500) {
++            for (archive in database.experienceDao().archives(MaxRepairArchives)) {
++                scope.ensureActive()
++                if (archive.id in available || archive.id in matches) continue
++                if (JSONObject(archive.payload).hasMissingPlaylist(playlistId)) {
++                    matches[archive.id] = decodeRepairTrack(archive)
++                }
++                if (matches.size == 500) break
++            }
++        }
++        matches.values.map { EchoLibraryRepairItem(it.toEchoTrack(), it.relativePath ?: it.contentUri) }
++    }
++
++suspend fun EchoLibraryRepository.removeMissingPlaylistTrack(playlistId: String, trackId: String): Boolean =
++    withContext(Dispatchers.IO) {
++        database.withTransaction {
++            if (!editableMissingPlaylist(playlistId)) return@withTransaction false
++            val dao = database.playlistDao()
++            val row = database.trackDao().getTrackById(trackId)
++            if (row != null && localUriExists(CueSheetPolicy.playbackUri(row.contentUri))) return@withTransaction false
++            val archived = database.experienceDao().archived(trackId)
++            val json = archived?.let { JSONObject(it.payload) }
++            val removedArchived = json?.hasMissingPlaylist(playlistId) == true
++            val sql = database.openHelper.writableDatabase
++            val removedLive = sql.compileStatement(
++                "DELETE FROM library_playlist_tracks WHERE playlistId = ? AND trackId = ?",
++            ).use {
++                it.bindString(1, playlistId)
++                it.bindString(2, trackId)
++                it.executeUpdateDelete() > 0
++            }
++            if (removedArchived && json != null && archived != null) {
++                val old = json.getJSONArray("playlists")
++                val kept = JSONArray()
++                for (i in 0 until old.length()) {
++                    val ref = old.getJSONObject(i)
++                    if (ref.getString("id") != playlistId) kept.put(ref)
++                }
++                json.put("playlists", kept)
++                database.experienceDao().archive(archived.copy(payload = json.toString()))
++            }
++            if (removedLive || removedArchived) dao.refreshMembershipSummary(playlistId, System.currentTimeMillis())
++            removedLive || removedArchived
++        }
++    }
++
++private suspend fun EchoLibraryRepository.editableMissingPlaylist(id: String): Boolean =
++    database.playlistDao().getPlaylist(id)?.let {
++        EchoPlaylist(it.id, it.name, source = it.source).let { playlist -> playlist.canEdit && !playlist.isFilePlaylist }
++    } == true
++
++private fun JSONObject.hasMissingPlaylist(id: String): Boolean {
++    val refs = optJSONArray("playlists") ?: return false
++    return (0 until refs.length()).any { refs.optJSONObject(it)?.optString("id") == id }
++}

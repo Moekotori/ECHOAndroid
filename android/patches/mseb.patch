@@ -1,0 +1,375 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoMsebEngine.kt b/core/playback/src/main/java/app/echo/android/playback/EchoMsebEngine.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoMsebEngine.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoMsebEngine.kt
+@@ -11,15 +11,16 @@
+  * At most eleven biquads; the neutral/disabled state contributes no processing.
+  */
+ internal object EchoMsebEngine {
+-    fun filters(state: EchoMsebState): List<OpraEqBand> {
++    fun filters(state: EchoMsebState): List<OpraEqBand> = slots(state).filter { it.enabled }
++
++    // Native live edits keep each control in the same slot, even when its gain crosses zero.
++    fun slots(state: EchoMsebState): List<OpraEqBand> {
+         if (!state.active) return emptyList()
+         return buildList {
+             fun band(parameter: EchoMsebParameter, hz: Float, maxDb: Float, q: Float,
+                      type: String = EchoEqFilterType.PeakDip) {
+                 val gain = state.value(parameter) / 100f * maxDb
+-                if (abs(gain) > 0.0001f) {
+-                    add(OpraEqBand(type, hz, gain, q, null))
+-                }
++                add(OpraEqBand(type, hz, gain, q, null, enabled = abs(gain) > 0.0001f))
+             }
+             band(EchoMsebParameter.Temperature, 350f, 3f, 0.707f, EchoEqFilterType.LowShelf)
+             band(EchoMsebParameter.Temperature, 4000f, -3f, 0.707f, EchoEqFilterType.HighShelf)
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerEngine.kt b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerEngine.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerEngine.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerEngine.kt
+@@ -16,6 +16,7 @@
+     val msebActive: Boolean = false,
+     val audition: app.echo.android.model.playback.EchoEqAudition = app.echo.android.model.playback.EchoEqAudition(),
+     val preserveParameters: Boolean = false,
++    val nativeFilterSlots: List<OpraEqBand>? = null,
+ ) {
+     val preampLinear: Float
+         get() = 10.0.pow((preampDb / 20.0)).toFloat()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPcEqRuntime.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPcEqRuntime.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPcEqRuntime.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPcEqRuntime.kt
+@@ -56,9 +56,9 @@
+     val available: Boolean get() = backend.available
+     val fading: Boolean get() = processing
+ 
+-    fun configure(rate: Int, channels: Int) {
++    fun configure(rate: Int, channels: Int, runtime: EchoEqualizerRuntime = value) {
+         close(); this.rate = rate; this.channels = channels; epoch++
+-        update(value, force = true)
++        update(runtime, force = true)
+     }
+ 
+     fun update(runtime: EchoEqualizerRuntime, force: Boolean = false) {
+@@ -66,7 +66,7 @@
+         value = runtime
+         if (!runtime.shouldProcess && desired.get() == null) return
+         if (!available || rate !in 8000..384000 || channels !in 1..8) return
+-        val filters = runtime.filters
++        val filters = runtime.nativeFilterSlots ?: runtime.filters
+         val parameters = FloatArray(6 + filters.size * 12)
+         parameters[0] = if (runtime.shouldProcess) 1f else 0f
+         parameters[1] = runtime.preampDb
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerController.kt
+@@ -28,7 +28,7 @@
+ class EchoEqualizerController {
+     val processor = EchoEqualizerAudioProcessor(onProcessingFormatChanged = { rate ->
+         val changed = _state.value.processingSampleRateHz != rate
+-        _state.update { it.copy(processingSampleRateHz = rate) }
++        reportEqFormat(rate)
+         if (changed && rate != null) updateCurveForRate(rate)
+     }, onProcessingStateChanged = { state -> _state.update { it.copy(processingState = state) } })
+     val headphoneProcessor = EchoEqualizerAudioProcessor(
+@@ -61,8 +61,9 @@
+     private var peakJob: Job? = null
+     private var peakFilters: List<OpraEqBand>? = null
+     private var peakRate = 0f
+-    private var combinedCurveFilters: List<OpraEqBand>? = null
+-    private var combinedBoostDb = 0f
++    private fun reportEqFormat(rate: Int?) {
++        _state.update { it.copy(processingSampleRateHz = rate, msebHeadroomDb = processor.msebHeadroomDb) }
++    }
+ 
+     fun setConfig(
+         enabled: Boolean,
+@@ -136,7 +137,10 @@
+         publish()
+     }
+ 
+-    fun setEnabled(enabled: Boolean) {
++    fun setEnabled(enabled: Boolean) = setEnabled(enabled, desiredMseb)
++
++    fun setEnabled(enabled: Boolean, mseb: EchoMsebState) {
++        desiredMseb = mseb.normalized
+         desiredEnabled = enabled
+         if (!enabled) desiredAudition = EchoEqAudition()
+         publish()
+@@ -250,8 +254,7 @@
+         // adjusted gains remain explicit user settings; only selecting a preset chooses a new default.
+         if (applySuggestedPreamp) desiredPreampDb = suggestedPreamp
+         val processingPreampDb = desiredPreampDb
+-        val runtime = processingRuntime()
+-        processor.setRuntime(runtime)
++        processor.setRuntime(requestedRuntime(processingFilters))
+         headphoneProcessor.setRuntime(EchoEqualizerRuntime(desiredCorrection.enabled, desiredCorrection.preampDb,
+             desiredCorrection.filters, preserveParameters = true))
+         val nextState = EchoEqualizerState(
+@@ -272,9 +275,9 @@
+             headphoneCorrection = desiredCorrection,
+             channelResponseCurves = channelCurves.mapValues { (_, points) -> points.map { it.copy(gainDb = it.gainDb + processingPreampDb) } },
+             mseb = desiredMseb,
+-            msebHeadroomDb = if (desiredMseb.active) runtime.preampDb - (if (desiredEnabled) desiredPreampDb else 0f) else 0f,
++            msebHeadroomDb = processor.msebHeadroomDb,
+         )
+-        _state.update { nextState.copy(processingSampleRateHz = it.processingSampleRateHz, processingState = it.processingState,
++        _state.update { nextState.copy(msebHeadroomDb = processor.msebHeadroomDb, processingSampleRateHz = it.processingSampleRateHz, processingState = it.processingState,
+             correctionSampleRateHz = it.correctionSampleRateHz, correctionProcessingState = it.correctionProcessingState) }
+         if (peakFilters != processingFilters || peakRate != sampleRate) {
+             peakFilters = processingFilters; peakRate = sampleRate
+@@ -292,20 +295,21 @@
+     }
+ 
+     // EQ and MSEB keep independent settings and share one PCM filter pass.
+-    internal fun processingRuntime(eqFilters: List<OpraEqBand> = EchoEqualizerEngine.processingFilters(
+-        desiredParametric, desiredFilters, desiredGainsDb,
+-    )): EchoEqualizerRuntime {
+-        val msebFilters = EchoMsebEngine.filters(desiredMseb)
++    internal fun processingRuntime() = processor.appliedRuntime
++
++    private fun requestedRuntime(effectiveEqFilters: List<OpraEqBand>): EchoEqualizerRuntime {
++        val msebSlots = EchoMsebEngine.slots(desiredMseb)
+         val eqPreamp = if (desiredEnabled) desiredPreampDb else 0f
+-        val combined = (if (desiredEnabled) eqFilters.map { it.copy(gainDb = desiredOptions.effectiveGain(it)) } else emptyList()) + msebFilters
+-        val preamp = if (msebFilters.isEmpty()) eqPreamp else {
+-            if (combinedCurveFilters != combined) {
+-                combinedCurveFilters = combined
+-                combinedBoostDb = EchoEqualizerEngine.responseCurve(combined).maxOfOrNull { it.gainDb }?.coerceAtLeast(0f) ?: 0f
+-            }
+-            minOf(eqPreamp, if (combinedBoostDb < 0.05f) 0f else -(ceil(combinedBoostDb * 10f) / 10f + 0.5f))
+-        }
+-        return EchoEqualizerRuntime(desiredEnabled || msebFilters.isNotEmpty() || desiredAudition.active, preamp, combined, msebActive = msebFilters.isNotEmpty(), audition = desiredAudition)
++        val personal = if (desiredEnabled) effectiveEqFilters else emptyList()
++        val combined = personal + msebSlots.filter { it.enabled }
++        return EchoEqualizerRuntime(
++            enabled = desiredEnabled || msebSlots.isNotEmpty() || desiredAudition.active,
++            preampDb = eqPreamp,
++            filters = combined,
++            msebActive = msebSlots.isNotEmpty(),
++            audition = desiredAudition,
++            nativeFilterSlots = if (msebSlots.isEmpty()) null else personal + msebSlots,
++        )
+     }
+ 
+     private fun currentBands() = _state.value.bands.ifEmpty { EchoEqualizerPresets.defaultBands(desiredGainsDb) }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoPcEqRuntimeTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoPcEqRuntimeTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoPcEqRuntimeTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoPcEqRuntimeTest.kt
+@@ -50,6 +50,26 @@
+         assertFalse(runtime.fading);assertEquals(EchoEqProcessingState.Idle,states.last())
+         runtime.close();drain();assertEquals(setOf(1L),backend.destroyed)
+     }
++    @Test fun editingMsebControlsReusesTheNativeGraph() {
++        val backend = Backend()
++        val runtime = EchoPcEqRuntime({ _, _ -> }, backend, Executor { it.run() })
++        val controller = EchoEqualizerController()
++        val block = ByteBuffer.allocateDirect(64 * 8)
++        runtime.configure(48000, 2)
++        val bass = EchoMsebState(true).withValue(EchoMsebParameter.BassExtension, 50f)
++        val warm = bass.withValue(EchoMsebParameter.Temperature, 40f)
++        for (state in listOf(bass, warm, warm.withValue(EchoMsebParameter.BassExtension, 0f))) {
++            controller.setMseb(state)
++            runtime.update(controller.processingRuntime())
++            runtime.process(block, 64)
++            assertEquals(11f, backend.parameters[5], 0f)
++        }
++        assertEquals(1, backend.creates)
++        assertEquals(2, backend.updates)
++        assertEquals(0f, backend.parameters[6 + 2 * 12 + 5], 0f)
++        runtime.close()
++    }
++
+     @Test fun complexScopesUseTheFullMatrixForTheDrawnPeak() {
+         val filters=listOf(OpraEqBand("peak_dip",1000f,6f,1f,null,scope=EchoEqBandScope.Left),
+             OpraEqBand("peak_dip",1000f,-6f,1f,null,scope=EchoEqBandScope.Right))
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+@@ -741,6 +741,13 @@
+         }
+     }
+ 
++    /** Read only the two legacy MSEB keys, preserving the distinction between absent and flat. */
++    suspend fun readMsebForMigration(): Pair<app.echo.android.model.playback.EchoMsebState?, List<app.echo.android.model.playback.EchoMsebUserPreset>?> {
++        val prefs = context.echoSettings.data.first()
++        return prefs[Keys.Mseb]?.let(EchoMsebCodec::decode) to
++            prefs[Keys.MsebUserPresets]?.let(EchoMsebPresetCodec::decode)
++    }
++
+     suspend fun setMseb(state: app.echo.android.model.playback.EchoMsebState) {
+         context.echoSettings.edit { it[Keys.Mseb] = EchoMsebCodec.encode(state) }
+     }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerAudioProcessor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerAudioProcessor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoEqualizerAudioProcessor.kt
+@@ -29,6 +29,14 @@
+     @Volatile
+     private var runtime: EchoEqualizerRuntime = EchoEqualizerRuntime()
+ 
++    internal val appliedRuntime get() = runtime
++    @Volatile internal var msebHeadroomDb = 0f
++        private set
++    private var requested = EchoEqualizerRuntime()
++    private var peakFilters: List<OpraEqBand>? = null
++    private var peakRate = 0
++    private var peakDb = 0f
++
+     // Preserve low-frequency accuracy at high sample rates in the compatibility path.
+     private var coeffs = DoubleArray(0)
+     private var delayLine = DoubleArray(0)
+@@ -43,22 +51,46 @@
+         val coefficients: DoubleArray,
+     )
+ 
++    @Synchronized
+     fun setRuntime(runtime: EchoEqualizerRuntime) {
++        requested = runtime
++        prepareRuntime(preparationSampleRateHz)
++        pc.update(this.runtime)
++    }
++
++    private fun prepareRuntime(rate: Int) {
++        val input = requested
++        val measuredRate = if (rate > 0) rate else 48000
++        val preamp = if (input.msebActive) {
++            if (peakFilters != input.filters || peakRate != measuredRate) {
++                peakDb = EchoEqChannelResponse.peakBoost(input.filters, measuredRate.toFloat())
++                peakFilters = input.filters
++                peakRate = measuredRate
++            }
++            // Ease in the guard margin for fine adjustments; retain the user's lower manual gain.
++            val margin = minOf(0.5f, peakDb * 0.1f)
++            minOf(input.preampDb, -(peakDb + margin)).coerceAtLeast(-60f)
++        } else input.preampDb
++        val filters = if (input.msebActive && rate > 0 && input.filters.any { it.frequencyHz > rate * .45f }) {
++            input.filters.map { it.atPcCurveRate(rate.toFloat()) }
++        } else input.filters
++        val runtime = if (preamp == input.preampDb && filters === input.filters) input
++            else input.copy(preampDb = preamp, filters = filters)
+         // Control-thread edits prepare coefficients before publishing the new runtime. The
+         // audio callback only adopts them; initial/changed stream formats have a fallback.
+-        val rate = preparationSampleRateHz
+         if (runtime.shouldProcess && rate > 0) {
+             val cached = preparedFilters
+             if (cached?.filters != runtime.filters || cached.sampleRateHz != rate) {
+                 preparedFilters = prepareFilters(runtime.filters, rate)
+             }
+         }
++        msebHeadroomDb = preamp - input.preampDb
+         this.runtime = runtime
+-        pc.update(runtime)
+     }
+ 
+     override fun isActive(): Boolean = (runtime.shouldProcess || pc.fading) && super.isActive()
+ 
++    @Synchronized
+     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+         if (!isSupportedEncoding(inputAudioFormat.encoding)) {
+             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+@@ -66,7 +98,8 @@
+         configuredSampleRateHz = 0
+         configuredFilters = null
+         preparationSampleRateHz = inputAudioFormat.sampleRate
+-        pc.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
++        prepareRuntime(preparationSampleRateHz)
++        pc.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount, runtime)
+         return inputAudioFormat
+     }
+ 
+@@ -125,6 +158,7 @@
+         delayLine.fill(0.0)
+     }
+ 
++    @Synchronized
+     override fun onReset() {
+         pc.close()
+         reportProcessing(null)
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoEqChannelResponse.kt b/core/playback/src/main/java/app/echo/android/playback/EchoEqChannelResponse.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoEqChannelResponse.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoEqChannelResponse.kt
+@@ -59,14 +59,24 @@
+     }
+ 
+     fun peakBoost(filters: List<OpraEqBand>, rate: Float): Float {
+-        if (filters.none { it.affectsFrequencyResponse() }) return 0f
++        if (filters.none { it.affectsFrequencyResponse() || (it.enabled && it.gainDb != 0f) }) return 0f
+         val frequencies = LinkedHashSet<Float>()
++        frequencies += 0f
++        frequencies += rate / 2
+         repeat(513) { frequencies += (10.0 * (rate * .0499999).pow(it / 512.0)).toFloat() }
+         filters.filter { it.enabled }.forEach { band ->
+             val center=band.frequencyHz.coerceIn(20f,rate*.45f)
+             for(i in -16..16) frequencies += (center*exp(i/(16.0*max(.1f,band.q?:1f)))).toFloat()
+         }
+-        val static=curves(filters,0f,rate,frequencies.filter { it>=0 && it<rate/2 }).getValue(EchoEqBandScope.Stereo).maxOfOrNull { it.gainDb } ?: 0f
++        val points = frequencies.filter { it in 0f..rate / 2 }
++        val static = if (filters.all { !it.enabled || it.scope == EchoEqBandScope.Stereo }) {
++            // Ordinary stereo EQ is a scalar cascade. Avoid building five channel plots on each drag.
++            val stages = filters.flatMap { EchoBiquadMath.stages(it.atPcCurveRate(rate), rate) }
++                .filter { it.b0 != it.a0 || it.b1 != it.a1 || it.b2 != it.a2 }
++            points.maxOf { hz -> stages.sumOf { it.responseDb(hz, rate).toDouble() } }.toFloat()
++        } else {
++            curves(filters, 0f, rate, points).getValue(EchoEqBandScope.Stereo).maxOf { it.gainDb }
++        }
+         return static.coerceAtLeast(0f)+6f*filters.count { it.enabled && it.dynamicMode==EchoEqDynamicMode.Up }.coerceAtMost(4)
+     }
+ }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoMsebEngineTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoMsebEngineTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoMsebEngineTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoMsebEngineTest.kt
+@@ -51,6 +51,45 @@
+         assertEquals(100f, controller.state.value.mseb.value(EchoMsebParameter.BassExtension), 0f)
+     }
+ 
++    @Test fun fineTuningHasProportionalHeadroomAndHonorsLowerManualGain() {
++        val controller = EchoEqualizerController()
++        val settings = EchoMsebState(true).withValue(EchoMsebParameter.BassExtension, 1f)
++        controller.setMseb(settings)
++        assertEquals(-0.066f, controller.processingRuntime().preampDb, 0.005f)
++        controller.setConfig(true, EchoEqualizerPreset.Flat, emptyList(), -6f, mseb = settings)
++        assertEquals(-6f, controller.processingRuntime().preampDb, 0f)
++        assertEquals(0f, controller.state.value.msebHeadroomDb, 0f)
++    }
++
++    @Test fun switchingTrackRateReservesHeadroomBeforeTheFirstPcmBlock() {
++        val controller = EchoEqualizerController()
++        val tuning = EchoMsebState(true).withValue(EchoMsebParameter.SibilanceLf, 100f)
++            .withValue(EchoMsebParameter.SibilanceHf, 100f)
++        controller.setMseb(tuning)
++        val processor = controller.processor
++        val gains = mutableListOf<Float>()
++        for (rate in listOf(48000, 12000, 48000)) {
++            processor.configure(AudioProcessor.AudioFormat(rate, 1, C.ENCODING_PCM_FLOAT))
++            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
++            val runtime = controller.processingRuntime()
++            gains += runtime.preampDb
++            val hz = minOf(5800.0, rate * 0.45)
++            val frames = 6000
++            val source = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder())
++            repeat(frames) { source.putFloat(sin(2 * PI * hz * it / rate).toFloat()) }
++            source.flip()
++            processor.queueInput(source)
++            val pcm = processor.output.order(ByteOrder.nativeOrder()).asFloatBuffer()
++            var power = 0.0
++            for (i in frames / 2 until frames) power += pcm[i].toDouble().pow(2)
++            val gainDb = 10 * log10(4 * power / frames)
++            assertTrue("Measured peak at $rate Hz: $gainDb dB", gainDb in -1.0..-0.35)
++            assertEquals(runtime.preampDb, controller.state.value.msebHeadroomDb, 0f)
++        }
++        assertTrue(gains[1] < gains[0] - 3f)
++        assertEquals(gains.first(), gains.last(), 0.001f)
++    }
++
+     @Test fun bassExtensionChangesActualPcmAndMatchesItsResponse() {
+         val controller = EchoEqualizerController()
+         controller.setMseb(EchoMsebState(true).withValue(EchoMsebParameter.BassExtension, 100f))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBiquad.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBiquad.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBiquad.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBiquad.kt
+@@ -32,7 +32,7 @@
+     }
+ 
+     fun responseDb(frequencyHz: Float, sampleRateHz: Float): Float {
+-        val omega = digitalOmega(frequencyHz, sampleRateHz)
++        val omega = 2.0 * PI * frequencyHz.coerceIn(0f, sampleRateHz / 2) / sampleRateHz
+         val cos1 = cos(omega)
+         val sin1 = sin(omega)
+         val cos2 = cos(2.0 * omega)

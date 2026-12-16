@@ -1,0 +1,114 @@
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt
+@@ -66,8 +66,11 @@
+ 
+ internal fun readPluginSourceStream(value: Scriptable): PluginSourceStream? {
+     val url = value.string("url")?.let(PluginHttp::parseAllowed)?.toASCIIString() ?: return null
+-    val mimeType = value.string("mimeType")?.lowercase()?.takeIf {
+-        it == "application/x-mpegurl" || it == "application/vnd.apple.mpegurl" || AudioMime.matches(it)
++    val mimeType = when (val mime = value.string("mimeType")?.substringBefore(';')?.trim()?.lowercase()) {
++        "application/x-mpegurl", "application/mpegurl", "application/vnd.apple.mpegurl",
++        "audio/x-mpegurl", "audio/mpegurl", "audio/vnd.apple.mpegurl",
++        -> "application/x-mpegURL" // Media3 matches its HLS MIME constant case-sensitively.
++        else -> mime?.takeIf(AudioMime::matches)
+     }
+     val artworkUrl = value.string("artworkUrl")?.let(PluginHttp::parseAllowed)?.toASCIIString()
+     val lrc = value.string("lrc")?.takeIf {
+diff --git a/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt b/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
+--- a/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
++++ b/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
+@@ -59,6 +59,35 @@
+             engine.setGrant(id, PluginCapability.SourceProvider, false)
+             assertNull(search())
+             assertNull(resolve("one"))
++        }
++    }
++
++    @Test
++    fun extensionlessSourceStreamsNormalizeHlsAndAudioMimeHints() {
++        withEngine(FakeServices()) { engine ->
++            val id = install(engine, pagePlugin("""
++                function onSourceSearch(request) { return {tracks: []}; }
++                function onSourceResolve(request) {
++                    var mimeTypes = {
++                        apple: " Application/Vnd.Apple.MpegURL; charset=UTF-8 ",
++                        audio: "audio/x-mpegurl",
++                        legacy: "application/x-mpegURL",
++                        flac: "audio/flac; profile=lossless",
++                        invalid: "video/mp4"
++                    };
++                    return {url: "https://example.test/stream", mimeType: mimeTypes[request.providerTrackId]};
++                }
++            """, listOf("source.provider", "network")))
++            engine.setGrant(id, PluginCapability.SourceProvider, true)
++            engine.setGrant(id, PluginCapability.Network, true)
++            engine.setEnabled(id, true)
++            val expected = mapOf("apple" to "application/x-mpegURL", "audio" to "application/x-mpegURL",
++                "legacy" to "application/x-mpegURL", "flac" to "audio/flac", "invalid" to null)
++            for ((trackId, mime) in expected) {
++                var stream: PluginSourceStream? = null
++                engine.resolveSource(id, trackId) { stream = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++                assertEquals(PluginSourceStream("https://example.test/stream", mime), stream)
++            }
+         }
+     }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+@@ -105,6 +105,7 @@
+     "application/x-ogg",
+     "application/flac",
+     "application/x-flac",
++    "application/x-ape",
+ )
+ 
+ internal fun String?.isVideoMime(): Boolean =
+diff --git a/core/data/src/test/java/app/echo/android/data/LocalAudioFileTypesTest.kt b/core/data/src/test/java/app/echo/android/data/LocalAudioFileTypesTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/LocalAudioFileTypesTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LocalAudioFileTypesTest.kt
+@@ -115,6 +115,7 @@
+         assertTrue(LocalAudioFileTypes.isSupported("album.ape", null))
+         assertTrue(LocalAudioFileTypes.isSupported("album.APE", "application/octet-stream"))
+         assertTrue(LocalAudioFileTypes.isSupported("album.ape", "audio/x-monkeys-audio"))
++        assertTrue(LocalAudioFileTypes.isSupported("album", "application/x-ape"))
+         assertEquals("audio/ape", LocalAudioFileTypes.mimeTypeForFileName("album.APE"))
+         assertTrue("%.ape" in LocalAudioFileTypes.mediaStoreFallbackNameClause("display_name").second)
+     }
+diff --git a/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt b/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
+@@ -17,12 +17,14 @@
+         val mime = resolver.getType(uri)
+         if (!isSupportedIncomingAudioFile(name, mime)) return null
+         val input = resolver.openInputStream(uri) ?: return null
+-        val tags = input.use { stream ->
+-            try { readLocalAudioTags(stream) }
++        val inspection = input.use { stream ->
++            try { inspectLocalAudioTags(stream) }
+             catch (cancelled: CancellationException) { throw cancelled }
+             catch (_: java.io.IOException) { null }
+             catch (_: RuntimeException) { null }
+         }
++        val tags = inspection?.tags
++        val ape = inspection?.ape
+         val reader = MediaMetadataRetriever()
+         try {
+             try { reader.setDataSource(context, uri) } catch (_: RuntimeException) { /* tags and filename remain usable */ }
+@@ -31,9 +33,12 @@
+                 (tags?.title?.takeIf(String::isNotBlank) ?: metadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: name.substringBeforeLast('.')).take(512),
+                 (tags?.artist?.takeIf(String::isNotBlank) ?: metadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "").take(512),
+                 tags?.album ?: metadata(MediaMetadataRetriever.METADATA_KEY_ALBUM), tags?.albumArtist ?: metadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST), null,
+-                metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
+-                tags?.trackNumber, tags?.discNumber, tags?.year, incomingAudioMimeType(name, mime), size,
+-                dateModifiedSeconds = 0, source = LibrarySource.FilePlaylist.id, fileName = name.take(512), rating = tags?.rating ?: 0, embeddedRating = tags?.rating)
++                ape?.durationMs?.takeIf { it > 0 }
++                    ?: metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
++                tags?.trackNumber, tags?.discNumber, tags?.year,
++                inspection?.verifiedMimeType ?: incomingAudioMimeType(name, mime), size,
++                sampleRateHz = ape?.sampleRateHz, dateModifiedSeconds = 0, source = LibrarySource.FilePlaylist.id,
++                fileName = name.take(512), rating = tags?.rating ?: 0, embeddedRating = tags?.rating)
+         } finally { reader.release() }
+     } catch (cancelled: CancellationException) { throw cancelled }
+     catch (_: java.io.IOException) { return null }

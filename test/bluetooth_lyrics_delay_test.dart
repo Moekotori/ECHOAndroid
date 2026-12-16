@@ -1,0 +1,140 @@
+import 'package:echo_mobile/app/echo_app.dart';
+import 'package:echo_mobile/app/playback_lyrics_sync.dart';
+import 'package:echo_mobile/design/echo_switch.dart';
+import 'package:echo_mobile/features/player/player_controller.dart';
+import 'package:echo_mobile/features/settings/settings_controller.dart';
+import 'package:echo_mobile/features/settings/settings_rows.dart';
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// 蓝牙延迟补偿：默认关闭，打开后只在蓝牙输出时让歌词延后。
+void main() {
+  final messenger =
+      TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+  const playback = MethodChannel('app.echo.platform/playback');
+  const state = EventChannel('app.echo.platform/playback/state');
+  const lyrics = MethodChannel('app.echo.platform/playback/lyrics');
+
+  test('默认关闭；旧存档里的 180 ms 不会自己生效', () {
+    expect(SettingsController().bluetoothLyricsDelayMs, 0);
+    final upgraded = SettingsController(initial: {'btDelay': 180.0});
+    expect(upgraded.bluetoothLyricsDelayMs, 0);
+    upgraded.set('btDelayOn', true);
+    expect(upgraded.bluetoothLyricsDelayMs, 180);
+    upgraded.set('btDelay', 260.0);
+    expect(upgraded.bluetoothLyricsDelayMs, 260);
+    upgraded.set('btDelayOn', false);
+    expect(upgraded.bluetoothLyricsDelayMs, 0);
+  });
+
+  testWidgets('只有原生层报蓝牙输出时才算蓝牙', (tester) async {
+    late MockStreamHandlerEventSink sink;
+    messenger.setMockMethodCallHandler(playback, (_) async => null);
+    messenger.setMockStreamHandler(
+      state,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+        },
+      ),
+    );
+    final player = PlayerController(playback: LocalPlayback.device!);
+    addTearDown(() {
+      player.dispose();
+      messenger.setMockMethodCallHandler(playback, null);
+      messenger.setMockStreamHandler(state, null);
+    });
+    await tester.pump();
+    var notified = 0;
+    player.addListener(() => notified++);
+    Future<void> publish(String? kind) async {
+      sink.success({
+        'trackId': 'a',
+        'playing': true,
+        'buffering': false,
+        'positionMs': 0,
+        'durationMs': 60_000,
+        'speed': 1.0,
+        'hasNext': false,
+        'hasPrevious': false,
+        'exclusive': false,
+        'output': 'system',
+        'audioRouteKind': kind,
+      });
+      await tester.pump();
+    }
+
+    await publish(null);
+    expect(player.onBluetoothOutput, isFalse);
+    final before = notified;
+    await publish('bluetooth');
+    expect(player.onBluetoothOutput, isTrue);
+    expect(notified, greaterThan(before));
+    await publish('usb');
+    expect(player.onBluetoothOutput, isFalse);
+    expect(PlayerController().onBluetoothOutput, isFalse);
+  });
+
+  testWidgets('通知和悬浮歌词拿到的补偿跟着开关走', (tester) async {
+    final delays = <Object?>[];
+    messenger.setMockMethodCallHandler(lyrics, (call) async {
+      if (call.method == 'setOptions') {
+        delays.add((call.arguments as Map)['bluetoothDelayMs']);
+      }
+      return null;
+    });
+    final player = PlayerController();
+    final settings = SettingsController();
+    final sync = PlaybackLyricsSync(player, settings, (_) async => const []);
+    addTearDown(() {
+      sync.dispose();
+      player.dispose();
+      settings.dispose();
+      messenger.setMockMethodCallHandler(lyrics, null);
+    });
+    sync.start(background: false);
+    await tester.pump();
+    expect(delays, [0]);
+    settings.set('btDelayOn', true);
+    await tester.pump();
+    expect(delays, [0, 180]);
+    settings.set('btDelay', 300.0);
+    await tester.pump();
+    expect(delays, [0, 180, 300]);
+    settings.set('btDelayOn', false);
+    await tester.pump();
+    expect(delays.last, 0);
+  });
+
+  testWidgets('歌词设置里打开开关后才出现延后时间', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+    await tester.pumpWidget(const EchoApp(preview: true));
+    Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await settle();
+    await tester.tap(find.bySemanticsLabel('设置'));
+    await settle();
+    await tester.tap(find.text('歌词'));
+    await settle();
+    final row = find.ancestor(
+      of: find.text('蓝牙延迟补偿'),
+      matching: find.byType(SettingRowBody),
+    );
+    await tester.scrollUntilVisible(row, 200);
+    await settle();
+    expect(find.text('延后时间'), findsNothing);
+    await tester.tap(
+      find.descendant(of: row, matching: find.byType(EchoSwitch)),
+    );
+    await settle();
+    expect(find.text('延后时间'), findsOneWidget);
+    expect(find.text('180 ms'), findsOneWidget);
+  });
+}

@@ -1,0 +1,406 @@
+import 'dart:async';
+
+import 'package:echo_link/echo_link.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../l10n/localization.dart';
+
+/// 发到 PC 播放队列的一首歌。样例会话没有真实曲库，靠标题和时长回显。
+class PcQueueEntry {
+  const PcQueueEntry({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.durationMs,
+  });
+  final String id, title, artist;
+  final int durationMs;
+}
+
+/// 没有 Echo Link 曲库命令的会话（样例）用它接收「在电脑上播放」。
+abstract interface class PcQueueTarget {
+  Future<RemotePlayback> playQueue(List<PcQueueEntry> queue, int startIndex);
+
+  /// 在电脑队列里前后换曲：[delta] 为 1 下一首，-1 上一首。
+  Future<RemotePlayback> skip(int delta);
+}
+
+class RemoteController extends ChangeNotifier {
+  RemoteController({this.pcOutputOnly = false});
+
+  final bool pcOutputOnly;
+  RemoteSession? _session;
+  Timer? _timer;
+  StreamSubscription<LinkPlaybackEvent>? _events;
+  LinkShuffleRule? _pendingShuffleRule;
+  int _revision = 0;
+  bool _foreground = true;
+  RemotePlayback? playback;
+  LinkException? _error;
+  bool get hasError => _error != null;
+  bool get requiresPairing =>
+      _error?.status == 401 || _error?.code == 'credential_missing';
+
+  String? errorLabel(AppLocalizations l10n) => switch (_error) {
+    LinkException(code: 'mobileRemoteDisconnected') =>
+      l10n.remoteConnectionInterrupted,
+    LinkException(code: 'mobileNoTrackToResume') => l10n.noTrackToResume,
+    LinkException(code: 'mobileTrackChanged') => l10n.remoteTrackChanged,
+    LinkException(code: 'mobileStreamExpired') => l10n.remoteStreamExpired,
+    LinkException(code: 'mobileHandoffNotReady') =>
+      l10n.linkQueueHandoffNotReady,
+    LinkException(code: 'mobileTrackFromAnotherSource') =>
+      l10n.phoneTrackFromAnotherSource,
+    LinkException(
+      code: 'invalid_or_expired_pairing' ||
+          'credential_missing' ||
+          'pairing_required',
+    ) =>
+      l10n.linkPairRequired,
+    LinkException(status: 401) => l10n.linkPairRequired,
+    LinkException(code: 'stale_playback') => l10n.remoteTrackChanged,
+    LinkException(code: 'hqplayer_unavailable') => l10n.linkHqPlayerUnavailable,
+    LinkException() =>
+      _reachable ? l10n.remotePlaybackFailed : l10n.remoteReadFailed,
+    null =>
+      connectedPlayback?.outputErrorCode == 'hqplayer_unavailable'
+          ? l10n.linkHqPlayerUnavailable
+          : null,
+  };
+  bool preview = false;
+  bool busy = false;
+
+  /// 遥控模式：开启时 PC 曲库的点播交给电脑输出，手机只当遥控器；
+  /// 关闭时从 PC 取流在手机上播放。归当前会话所有，断开或换设备即复位。
+  bool _remoteMode = false;
+  bool get remoteMode => pcOutputOnly ? canUseRemoteMode : _remoteMode;
+  bool phonePresenceEnabled = true;
+  bool get canUseRemoteMode =>
+      connectedDevice?.canControlPlayback == true ||
+      preview && connectedPlayback != null;
+
+  DateTime receivedAt = DateTime.now();
+  bool get hasSession => _session != null;
+  bool _reachable = false;
+  LinkDevice? get connectedDevice =>
+      _reachable ? companion?.currentDevice : null;
+  RemotePlayback? get connectedPlayback => _reachable ? playback : null;
+
+  CompanionSession? get companion => switch (_session) {
+    final CompanionSession session => session,
+    _ => null,
+  };
+
+  void open(RemoteSession session, {required bool sample}) {
+    _reset();
+    _session = session;
+    preview = sample;
+    unawaited(
+      _run(() => _readStatus(session), readingStatus: true, interactive: true),
+    );
+  }
+
+  void _reset() {
+    _revision++;
+    _timer?.cancel();
+    _stopWatching();
+    _session?.close();
+    _session = null;
+    _pendingShuffleRule = null;
+    playback = null;
+    _reachable = false;
+    _error = null;
+    busy = false;
+    preview = false;
+    _remoteMode = false;
+    phonePresenceEnabled = true;
+  }
+
+  void setRemoteMode(bool value) {
+    if (pcOutputOnly || value == remoteMode || (value && !canUseRemoteMode)) {
+      return;
+    }
+    _remoteMode = value;
+    notifyListeners();
+  }
+
+  void setPhonePresence(bool value) {
+    if (value == phonePresenceEnabled ||
+        value && connectedDevice?.capabilities['phonePresence'] != true) {
+      return;
+    }
+    phonePresenceEnabled = value;
+    notifyListeners();
+  }
+
+  /// 电脑上换曲。迷你栏左右滑动和设备卡片的下一首共用。
+  void skip(int delta) {
+    final session = _session;
+    if (session == null || !_reachable || busy) return;
+    final Future<RemotePlayback> Function()? action = switch (session) {
+      final CompanionSession s => delta > 0 ? s.next : s.previous,
+      final PcQueueTarget s => () => s.skip(delta),
+      _ => null,
+    };
+    if (action != null) unawaited(_run(action, interactive: true));
+  }
+
+  /// 按回报时刻推算的当前进度（0–1），用于进度环和进度线。
+  double progress() {
+    final now = connectedPlayback;
+    if (now == null || now.durationMs <= 0) return 0;
+    final elapsed = now.playing
+        ? DateTime.now().difference(receivedAt).inMilliseconds
+        : 0;
+    return ((now.positionMs + elapsed * now.playbackRate) / now.durationMs)
+        .clamp(0.0, 1.0);
+  }
+
+  /// 遥控模式下的点播：整段队列替换到 PC，从 [startIndex] 开始。
+  void playOnPc(List<PcQueueEntry> queue, int startIndex) {
+    final session = _session;
+    if (session == null || !canUseRemoteMode || queue.isEmpty) return;
+    final Future<RemotePlayback> Function() action = switch (session) {
+      final CompanionSession s => () => s.replaceQueue([
+        for (final e in queue) e.id,
+      ], startIndex: startIndex),
+      final PcQueueTarget s => () => s.playQueue(queue, startIndex),
+      _ => () => session.read(),
+    };
+    // 新点播取代在途请求，旧响应被丢弃；点播有副作用，失败不自动重试。
+    unawaited(_run(action, interactive: true));
+  }
+
+  void disconnect() {
+    _reset();
+    notifyListeners();
+  }
+
+  void setForeground(bool value) {
+    _foreground = value;
+    if (!value) {
+      _timer?.cancel();
+      _stopWatching();
+    }
+    if (value && !busy) refresh();
+  }
+
+  void refresh() {
+    final session = _session;
+    if (session != null && !busy) {
+      if (hasError) _stopWatching();
+      unawaited(
+        _run(
+          () => _readStatus(session),
+          readingStatus: true,
+          interactive: hasError,
+        ),
+      );
+    }
+  }
+
+  /// 定时重试不占用 [busy]：电脑不在线时界面保持离线，不每隔几秒闪一次「连接中」。
+  void _retry() {
+    final session = _session;
+    if (session == null || busy) return;
+    unawaited(_run(() => _readStatus(session), readingStatus: true));
+  }
+
+  Future<RemotePlayback?> _readStatus(RemoteSession session) async {
+    if (session is CompanionSession && session.currentDevice == null) {
+      final device = await session.connect();
+      return device.canControlPlayback ? session.currentPlayback : null;
+    }
+    if (session is CompanionSession &&
+        session.currentDevice?.canControlPlayback == false) {
+      await session.catalog.device();
+      return null;
+    }
+    return session.read();
+  }
+
+  void toggle() {
+    final session = _session;
+    if (session != null && _reachable && !busy) {
+      unawaited(_run(session.toggle, interactive: true));
+    }
+  }
+
+  void stop() {
+    final session = companion;
+    if (session != null && canUseRemoteMode && !busy) {
+      unawaited(_run(session.stop, interactive: true));
+    }
+  }
+
+  void seek(int position, {String? playbackId}) {
+    final session = _session;
+    if (session != null && _reachable && !busy) {
+      unawaited(
+        _run(
+          () => session is CompanionSession
+              ? session.seek(position, playbackId: playbackId)
+              : session.seek(position),
+          interactive: true,
+        ),
+      );
+    }
+  }
+
+  void setVolume(double volume) {
+    final session = companion;
+    if (session == null ||
+        !_reachable ||
+        busy ||
+        playback?.volumeControlEnabled != true) {
+      return;
+    }
+    unawaited(_run(() => session.setVolume(volume), interactive: true));
+  }
+
+  void setPlaybackOrder(LinkPlaybackOrder order) {
+    final session = companion;
+    if (session != null &&
+        !busy &&
+        connectedDevice?.supportsPlaybackAction('setPlaybackOrder') == true) {
+      unawaited(_run(() => session.setPlaybackOrder(order), interactive: true));
+    }
+  }
+
+  bool get supportsShuffleRule =>
+      connectedDevice?.supportsPlaybackAction('setShuffleRule') == true;
+
+  void setShuffleRule(LinkShuffleRule rule) {
+    if (!supportsShuffleRule) return;
+    _pendingShuffleRule = rule;
+    _sendPendingShuffleRule();
+  }
+
+  void _sendPendingShuffleRule() {
+    final rule = _pendingShuffleRule;
+    if (busy || rule == null) return;
+    _pendingShuffleRule = null;
+    final session = companion;
+    if (session == null || !supportsShuffleRule) return;
+    unawaited(_run(() => session.setShuffleRule(rule), interactive: true));
+  }
+
+  void setPlaybackRate(double value) {
+    final session = companion;
+    if (session != null &&
+        !busy &&
+        connectedDevice?.supportsPlaybackAction('setPlaybackRate') == true) {
+      unawaited(_run(() => session.setPlaybackRate(value), interactive: true));
+    }
+  }
+
+  void continuePlayback(
+    Future<RemotePlayback> Function(CompanionSession, bool Function()) action, {
+    required bool onPc,
+  }) {
+    final session = companion;
+    if (session == null || !_reachable || busy || !_foreground) return;
+    unawaited(
+      _run(() async {
+        bool isCurrent() => _foreground && identical(_session, session);
+        final state = await action(session, isCurrent);
+        if (isCurrent()) setRemoteMode(onPc);
+        return state;
+      }, interactive: true),
+    );
+  }
+
+  Future<void> _run(
+    Future<RemotePlayback?> Function() action, {
+    bool interactive = false,
+    bool readingStatus = false,
+  }) async {
+    final revision = ++_revision;
+    _timer?.cancel();
+    if (interactive) {
+      busy = true;
+      notifyListeners();
+    }
+    try {
+      final next = await action();
+      if (revision != _revision) return;
+      final session = _session;
+      playback = session is CompanionSession
+          ? session.currentPlayback ?? next
+          : next;
+      receivedAt = DateTime.now();
+      _reachable = true;
+      _error = null;
+    } catch (e) {
+      if (revision != _revision) return;
+      if (readingStatus || e is LinkException && e.authorizationRejected) {
+        _reachable = false;
+      }
+      _error = e is LinkException
+          ? e
+          : const LinkException('Echo Link playback request failed');
+    } finally {
+      if (revision == _revision) {
+        busy = false;
+        if (_foreground) {
+          final session = _session;
+          if (session is CompanionSession) {
+            if (session.currentDevice?.canControlPlayback == true) {
+              _watch(session);
+            } else if (session.currentDevice?.role == LinkRole.libraryOnly ||
+                session.canRetryConnect && _transientConnectionError) {
+              _timer = Timer(const Duration(seconds: 8), _retry);
+            }
+          } else if (!hasError) {
+            _timer = Timer(const Duration(seconds: 2), refresh);
+          }
+        }
+        notifyListeners();
+        _sendPendingShuffleRule();
+      }
+    }
+  }
+
+  bool get _transientConnectionError => switch (_error) {
+    LinkException(code: 'credential_missing') => false,
+    LinkException(:final status) =>
+      status == null || status == 408 || status == 429 || status >= 500,
+    null => false,
+  };
+
+  void _watch(CompanionSession session) {
+    _events ??= session.events.listen(
+      (event) {
+        if (!_foreground || !identical(_session, session)) return;
+        _reachable = true;
+        playback = event.playback;
+        receivedAt = DateTime.now();
+        if (!busy) _error = null;
+        notifyListeners();
+      },
+      onError: (Object problem) {
+        if (!_foreground || busy || !identical(_session, session)) return;
+        _reachable = false;
+        _error = problem is LinkException
+            ? problem
+            : const LinkException(
+                'Echo Link disconnected',
+                code: 'mobileRemoteDisconnected',
+              );
+        notifyListeners();
+      },
+    );
+  }
+
+  void _stopWatching() {
+    final subscription = _events;
+    _events = null;
+    if (subscription != null) unawaited(subscription.cancel());
+  }
+
+  @override
+  void dispose() {
+    _reset();
+    super.dispose();
+  }
+}

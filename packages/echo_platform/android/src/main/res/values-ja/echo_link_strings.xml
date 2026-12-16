@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_link_sharing_title">Echo Link</string>
+    <string name="echo_link_sharing_text">この端末の音楽ライブラリを共有中</string>
+    <string name="echo_link_sharing_stop">共有を停止</string>
+    <string name="echo_open_audio_failed">この音声ファイルを開けませんでした</string>
+    <string name="echo_share_audio">元の音声ファイルを共有</string>
+</resources>

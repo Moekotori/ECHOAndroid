@@ -1,0 +1,2225 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt b/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
+index 47221ad..e81a442 100644
+--- a/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/ApeTagReader.kt
+@@ -20,14 +20,14 @@ internal object ApeTagReader {
+             if (it.value.size > CueSheetPolicy.MaxCueBytes) throw IOException("Oversized embedded APEv2 CUE")
+             try {
+                 Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(it.value)).toString()
++                    .trimStart('\uFEFF').trimEnd('\u0000')
+             } catch (error: CharacterCodingException) {
+                 throw IOException("Invalid embedded APEv2 CUE", error)
+             }
+         }.distinct()
+         if (text.size > 1) throw IOException("Conflicting embedded APEv2 CUE")
+         val cue = text.singleOrNull()?.takeIf { it.isNotBlank() } ?: return null
+-        val sheet = CueSheetParser.parseText(cue) ?: throw IOException("Invalid embedded APEv2 CUE")
+-        return sheet.copy(fileName = null, tracks = sheet.tracks.map { it.copy(fileName = null) })
++        return CueSheetParser.parseEmbedded(cue) ?: throw IOException("Invalid embedded APEv2 CUE")
+     }
+ 
+     private fun fields(block: ApeTagBlock): AudioTagFields? {
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+index 92da660..893bf96 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -68,6 +68,7 @@ internal object AudioFileTagRewriter {
+         input: InputStream,
+         onApe: ((EchoApeScanInfo?) -> Unit)? = null,
+         onApeFailure: ((java.io.IOException) -> Unit)? = null,
++        onAlac: (() -> Unit)? = null,
+     ): AudioTagFields? {
+         val peek = ByteArray(10)
+         val peeked = readFully(input, peek)
+@@ -84,7 +85,7 @@ internal object AudioFileTagRewriter {
+         }
+         if (isFlac(peek, peeked)) return readFlacFields(peek, peeked, input)
+         if (looksLikeWaveContainer(peek, peeked)) return readWavFields(PrefixInputStream(peek.copyOf(peeked), input))
+-        if (looksLikeMp4(peek, peeked)) return Mp4TagReader.read(PrefixInputStream(peek.copyOf(peeked), input))
++        if (looksLikeMp4(peek, peeked)) return Mp4TagReader.read(PrefixInputStream(peek.copyOf(peeked), input), onAlac)
+         if (looksLikeOgg(peek, peeked)) return OggTagReader.read(PrefixInputStream(peek.copyOf(peeked), input))
+         if (peeked >= 4 && peek.decodeToString(0, 4) in setOf("DSD ", "FRM8")) {
+             return EchoDsdMetadata.read(PrefixInputStream(peek.copyOf(peeked), input))?.tags
+@@ -256,8 +257,8 @@ internal object AudioFileTagRewriter {
+     private fun readWavFields(input: InputStream): AudioTagFields? {
+         val header = input.readExact(12) ?: return null
+         if (!looksLikeWaveContainer(header, 12) || header.decodeToString(8, 12) != "WAVE") return null
+-        val rf64 = header.decodeToString(0, 4) == "RF64"
+-        var remaining = if (rf64) Long.MAX_VALUE else (u32le(header, 4) - 4L).coerceAtLeast(0L)
++        val largeWave = header.decodeToString(0, 4) != "RIFF"
++        var remaining = if (largeWave) Long.MAX_VALUE else (u32le(header, 4) - 4L).coerceAtLeast(0L)
+         var consumed = 4L
+         var info: AudioTagFields? = null
+         var embeddedId3: AudioTagFields? = null
+@@ -277,7 +278,7 @@ internal object AudioFileTagRewriter {
+                     val payload = input.readExact(chunkSize.toInt()) ?: break
+                     if (!skipExact(input, padded - chunkSize)) break
+                     if (payload.size >= 16) dataSize64 = u64le(payload, 8)
+-                    if (rf64) {
++                    if (largeWave) {
+                         if (payload.size < 28) break
+                         val riffSize64 = u64le(payload, 0)
+                         if (riffSize64 < consumed || riffSize64 - consumed < padded) break
+@@ -341,8 +342,17 @@ internal object AudioFileTagRewriter {
+             val id = payload.decodeToString(offset, offset + 4)
+             val size = u32le(payload, offset + 4).toInt()
+             offset += 8
+-            if (size < 0 || offset + size > payload.size) break
+-            val text = TagTextDecoder.decode(payload.copyOfRange(offset, offset + size))
++            if (size < 0 || size > payload.size - offset) break
++            val end = offset + size
++            var textEnd = end
++            while (textEnd > offset && payload[textEnd - 1] == 0.toByte()) textEnd--
++            // RIFF INFO uses NUL-terminated strings. Trailing padding alone is not a UTF-16 signal.
++            val decoded = if ((offset until textEnd).all { payload[it].toInt() in 0x20..0x7e }) {
++                payload.decodeToString(offset, textEnd).trim()
++            } else {
++                TagTextDecoder.decode(payload.copyOfRange(offset, end))
++            }
++            val text = decoded
+                 ?.takeIf { it.isNotBlank() }
+             if (text != null) values[id] = text
+             offset += size + (size and 1)
+@@ -996,8 +1006,13 @@ internal object AudioFileTagRewriter {
+             bytes[2] == 'g'.code.toByte() &&
+             bytes[3] == 'S'.code.toByte()
+ 
+-    private fun looksLikeWaveContainer(bytes: ByteArray, n: Int): Boolean =
+-        looksLikeRiff(bytes, n) || (n >= 4 && bytes.decodeToString(0, 4) == "RF64")
++    private fun looksLikeWaveContainer(bytes: ByteArray, n: Int): Boolean {
++        if (n < 4) return false
++        return when (bytes.decodeToString(0, 4)) {
++            "RIFF", "RF64", "BW64" -> true
++            else -> false
++        }
++    }
+ 
+     private fun looksLikeRiff(bytes: ByteArray, n: Int): Boolean =
+         n >= 4 &&
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+index 322a4e0..831a2bf 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+@@ -33,15 +33,17 @@ data class AudioTagInspection(
+     val tags: AudioTagFields?,
+     val ape: EchoApeScanInfo?,
+     val tailReadFailed: Boolean,
++    val isAlac: Boolean = false,
+ ) {
+-    val verifiedMimeType: String? get() = ape?.let { EchoApeMetadata.MimeType }
++    val verifiedMimeType: String? get() = if (isAlac) "audio/alac" else ape?.let { EchoApeMetadata.MimeType }
+ }
+ 
+ fun inspectLocalAudioTags(input: InputStream): AudioTagInspection {
+     var ape: EchoApeScanInfo? = null
+     var tailReadFailed = false
+-    val tags = AudioFileTagRewriter.readFields(input, { ape = it }, { tailReadFailed = true })
+-    return AudioTagInspection(tags?.takeUnless(AudioTagFields::isBlank), ape, tailReadFailed)
++    var isAlac = false
++    val tags = AudioFileTagRewriter.readFields(input, { ape = it }, { tailReadFailed = true }, { isAlac = true })
++    return AudioTagInspection(tags?.takeUnless(AudioTagFields::isBlank), ape, tailReadFailed, isAlac)
+ }
+ 
+ /** ID3 encoding 0, ID3v1, WAV INFO, CUE and other text with no charset flag. */
+diff --git a/core/data/src/main/java/app/echo/android/data/CueScanCache.kt b/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
+index 394cf58..d9b95f2 100644
+--- a/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
+@@ -97,7 +97,11 @@ class CueScanCache(private val file: File? = null, private val capacity: Int = 8
+         val text = listOf(source.contentUri, source.sizeBytes.toString(), source.dateModifiedSeconds.toString(),
+             source.relativePath.orEmpty(), source.fileName.orEmpty(), cue?.toString().orEmpty())
+             .joinToString("") { "${it.length}:$it" }
+-        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
++        val isLocal = LibraryScanPolicy.isMediaStoreNativeId(source.id) || LibraryScanPolicy.isSafTrackId(source.id)
++        val versioned = if (isLocal && LocalAudioTagReadPolicy.isMp4AudioFileName(source.fileName)) {
++            text + LibraryScanPolicy.Mp4CodecFingerprintSuffix
++        } else text
++        val digest = MessageDigest.getInstance("SHA-256").digest(versioned.toByteArray(Charsets.UTF_8))
+         val hex = "0123456789abcdef"
+         return CharArray(digest.size * 2).also { out ->
+             digest.forEachIndexed { index, byte ->
+diff --git a/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt b/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
+index 643641d..e81ac4b 100644
+--- a/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueSheetFiles.kt
+@@ -9,13 +9,13 @@ import java.io.InputStream
+ internal class CueAudioNameIndex(audioNames: Collection<String>) {
+     private val exact = audioNames.distinct().groupBy { it.lowercase(java.util.Locale.ROOT) }
+     private val replacements = audioNames.distinct().filter {
+-        it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in setOf("flac", "fla", "ape", "wv")
++        it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in CueSheetPolicy.LosslessReplacementExtensions
+     }.groupBy { it.substringBeforeLast('.').lowercase(java.util.Locale.ROOT) }
+ 
+     fun match(reference: String?): String? {
+         val wanted = CueSheetPolicy.localAudioName(reference) ?: return null
+         if (exact.containsKey(wanted.lowercase(java.util.Locale.ROOT))) return exactMatch(wanted)
+-        if (wanted.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) !in setOf("wav", "wave", "cue")) return null
++        if (!CueSheetPolicy.allowsLosslessReplacement(wanted)) return null
+         return replacements[wanted.substringBeforeLast('.').lowercase(java.util.Locale.ROOT)]?.singleOrNull()
+     }
+ 
+@@ -31,9 +31,9 @@ internal fun resolveCueSource(reference: String, exists: (String) -> Boolean): S
+     val (folder, name) = cueReference(reference) ?: return reference
+     val normalized = listOf(folder, name).filter(String::isNotEmpty).joinToString("/")
+     if (exists(normalized)) return normalized
+-    if (name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) !in setOf("wav", "wave", "cue")) return normalized
++    if (!CueSheetPolicy.allowsLosslessReplacement(name)) return normalized
+     val stem = normalized.substringBeforeLast('.')
+-    return listOf("flac", "fla", "ape", "wv").map { "$stem.$it" }.filter(exists).singleOrNull() ?: normalized
++    return CueSheetPolicy.LosslessReplacementExtensions.map { "$stem.$it" }.filter(exists).singleOrNull() ?: normalized
+ }
+ 
+ /** Keeps the provider's actual spelling so aliases share a timeline without folding distinct files. */
+@@ -44,9 +44,10 @@ internal class CueSourceLookup(private val exact: (String) -> String?) : (String
+         val (folder, name) = cueReference(reference) ?: return reference
+         val normalized = listOf(folder, name).filter(String::isNotEmpty).joinToString("/")
+         exact(normalized)?.let { return it }
+-        if (name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) !in setOf("wav", "wave", "cue")) return normalized
++        if (!CueSheetPolicy.allowsLosslessReplacement(name)) return normalized
+         val stem = normalized.substringBeforeLast('.')
+-        return listOf("flac", "fla", "ape", "wv").mapNotNull { exact("$stem.$it") }.distinct().singleOrNull() ?: normalized
++        return CueSheetPolicy.LosslessReplacementExtensions.mapNotNull { exact("$stem.$it") }
++            .distinct().singleOrNull() ?: normalized
+     }
+ }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+index ee05c45..504998b 100644
+--- a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+@@ -24,6 +24,11 @@ object CueSheetParser {
+ 
+     fun parseText(text: String): CueSheet? = parseText(text) { it }
+ 
++    /** All FILE lines in an embedded sheet describe the containing physical image. */
++    internal fun parseEmbedded(text: String): CueSheet? =
++        parseText(text.trimStart('\uFEFF').trimEnd('\u0000')) { "embedded" }
++            ?.let { sheet -> sheet.copy(fileName = null, tracks = sheet.tracks.map { it.copy(fileName = null) }) }
++
+     private fun parseText(text: String, resolveSource: (String) -> String): CueSheet? {
+         if (text.isEmpty() || text.length > CueSheetPolicy.MaxCueBytes || text.any {
+             it == '\u0000' || it == '\uFFFD' || (it.isISOControl() && it !in "\r\n\t")
+@@ -50,7 +55,7 @@ object CueSheetParser {
+             val previous = lastBySource[sourceKey()] ?: return
+             val track = tracks[previous]
+             if (time <= track.startMs || (track.endMs > 0L && time < track.endMs)) { failed = true; return }
+-            if (track.endMs == 0L) tracks[previous] = track.copy(endMs = time)
++            if (track.endMs == 0L) tracks[previous] = track.copy(endMs = time, endUs = CueSheetPolicy.frameTimeUs(time))
+         }
+         fun commit() {
+             val n = number
+@@ -63,7 +68,10 @@ object CueSheetParser {
+                 else {
+                     bound(offset)
+                     lastBySource[sourceKey()] = tracks.size
+-                    tracks += CueSheetTrack(n, title?.takeIf { it.isNotBlank() } ?: "Track $n", artist, offset, fileName = file)
++                    tracks += CueSheetTrack(
++                        n, title?.takeIf { it.isNotBlank() } ?: "Track $n", artist, offset,
++                        fileName = file, startUs = CueSheetPolicy.frameTimeUs(offset),
++                    )
+                 }
+             }
+             // Always clear, even for incomplete or non-audio tracks.
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+index 792dbdc..7322634 100644
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -13,6 +13,7 @@ import android.util.Log
+ import androidx.core.database.getLongOrNull
+ import androidx.core.database.getStringOrNull
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.coroutineScope
+ import java.util.ArrayDeque
+ import kotlin.coroutines.coroutineContext
+ 
+@@ -42,9 +43,11 @@ class DocumentTreeTrackScanner(
+         onFolderArtwork: suspend (List<String>, String) -> Unit = { _, _ -> },
+         onBatch: suspend (List<LibraryTrackEntity>) -> Unit,
+         onProgress: suspend (scannedCount: Int, currentTrack: LibraryTrackEntity?) -> Unit,
+-    ): MediaStoreScanOutcome {
++    ): MediaStoreScanOutcome = coroutineScope {
+         val folderArtwork = FolderArtworkResolver(contentResolver, persistArtwork)
+         val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
++        val volume = LibraryScanPolicy.splitDocumentTreeId(rootDocumentId)?.first
++        val metadataReads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(volume))
+         val safeBatchSize = batchSize.coerceAtLeast(1)
+         val batch = ArrayList<LibraryTrackEntity>(safeBatchSize)
+         val pendingDirectories = ArrayDeque<DocumentTreeDirectory>()
+@@ -70,6 +73,7 @@ class DocumentTreeTrackScanner(
+                 continue
+             }
+             val isTreeRoot = directory.relativePath.isEmpty()
++            val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
+             val children = listings
+                 ?.takeIf { reuseDirectoryListings }
+                 ?.listing(
+@@ -113,9 +117,10 @@ class DocumentTreeTrackScanner(
+                     )
+                     continue
+                 }
++                val isCue = LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)
++                if (!isCue && !isSupportedAudio(child.name, child.mimeType)) continue
+                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
+-                val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
+-                if (LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)) {
++                if (isCue) {
+                     if (options.explicitRejection(childRelative, child.name) != null) continue
+                     cueRows += DocumentAudioRow(
+                         documentId = child.documentId,
+@@ -128,7 +133,6 @@ class DocumentTreeTrackScanner(
+                     )
+                     continue
+                 }
+-                if (!isSupportedAudio(child.name, child.mimeType)) continue
+                 audioRows += DocumentAudioRow(
+                     documentId = child.documentId,
+                     documentUri = childUri,
+@@ -140,11 +144,12 @@ class DocumentTreeTrackScanner(
+                 )
+             }
+             val directoryCover = if (audioRows.isNotEmpty()) folderArtwork.documents(treeUri, directory.documentId, children) else null
+-            val songCovers = folderArtwork.documentSidecars(treeUri, children, audioRows.map { it.displayName })
++            val audioNames = audioRows.map { it.displayName }
++            val songCovers = folderArtwork.documentSidecars(treeUri, children, audioNames)
+             val inherited = descendantCues.remove(directory.relativePath).orEmpty()
+             descendantTrackCount -= inherited.sumOf { it.first.tracks.size }
+             val (cueByAudioName, unmatchedInDirectory) = cueSheetsByAudioName(
+-                cueRows, audioRows.map { it.displayName }, inherited,
++                cueRows, audioNames, inherited,
+                 onReadFailure = {
+                     failedReads++
+                     uncertainCueDirectories.add(directory.relativePath)
+@@ -203,63 +208,58 @@ class DocumentTreeTrackScanner(
+                     val knownSource = listOf(safBaseId, duplicate.id).any {
+                         it in existingTracks || cueChildrenByBase[it].orEmpty().isNotEmpty()
+                     }
+-                    val expansion = if (externalReadFailed && knownSource) CueExpansion.ReadFailed else try {
++                    metadataReads.enqueue(read = {
++                        if (externalReadFailed && knownSource) return@enqueue CueExpansion.ReadFailed
+                         val physical = row.documentUri.toTrackEntity(row.documentId, row.displayName, row.mimeType, row.sizeBytes,
+                             row.lastModifiedMs, row.relativePath, null, readSampleRate, persistArtwork)
+                             .let { if (it.artworkUri == null && directoryCover != null) it.copy(artworkUri = directoryCover) else it }
+                             .copy(id = duplicate.id, source = duplicate.source)
+                         if (physical.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && knownSource) CueExpansion.ReadFailed
+                         else physical.expandLocalCue(contentResolver, cueSheet, row.displayName)
+-                    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { CueExpansion.ReadFailed }
+-                    if (expansion is CueExpansion.ReadFailed) {
+-                        preserveFailedCue(safBaseId)
+-                        preserveFailedCue(duplicate.id)
+-                        mediaStoreDuplicateKeys.otherCopies(duplicate.id).forEach { preserveFailedCue(it.id) }
+-                        scannedCount++
+-                        onProgress(scannedCount, null)
+-                        continue
+-                    }
+-                    val expanded = (expansion as CueExpansion.Success).tracks.map { item ->
+-                        item.copy(contentUri = if (CueSheetPolicy.isCueTrackId(item.id))
+-                            CueSheetPolicy.contentUri(duplicate.contentUri, item.trackNumber ?: error("Missing CUE track number"))
+-                            else duplicate.contentUri).withFingerprint()
+-                    }
+-                    cueCache?.remember(facts, cueSheet, expanded)
+-                    LibraryScanPolicy.safDuplicateAliases(safBaseId, expanded.map { it.id }, cueChildrenByBase[safBaseId].orEmpty()).forEach { (oldId, targetId) ->
+-                        onDuplicate(oldId, targetId)
+-                    }
+-                    // 同一路径上的另一条曲库行（例如 mediastore:file）并进留下的 id，而不是当成另一首歌删掉。
+-                    mediaStoreDuplicateKeys.otherCopies(duplicate.id).forEach { copy ->
+-                        LibraryScanPolicy.safDuplicateAliases(copy.id, expanded.map { it.id }, cueChildrenByBase[copy.id].orEmpty())
+-                            .forEach { (oldId, targetId) -> onDuplicate(oldId, targetId) }
+-                    }
+-                    // Keep the stable MediaStore ID, including cue movements, and refresh changed tags.
+-                    expanded.forEach { item ->
+-                        batch += item
+-                        scannedCount += 1
+-                        onProgress(scannedCount, item)
+-                        if (batch.size >= safeBatchSize) {
+-                            onBatch(batch.toList())
+-                            batch.clear()
++                    }) duplicateResult@{ result ->
++                        val expansion = result.getOrNull() as? CueExpansion.Success
++                        if (expansion == null) {
++                            preserveFailedCue(safBaseId)
++                            preserveFailedCue(duplicate.id)
++                            mediaStoreDuplicateKeys.otherCopies(duplicate.id).forEach { preserveFailedCue(it.id) }
++                            scannedCount++
++                            onProgress(scannedCount, null)
++                            return@duplicateResult
++                        }
++                        val expanded = expansion.tracks.map { item ->
++                            item.copy(contentUri = if (CueSheetPolicy.isCueTrackId(item.id))
++                            CueSheetPolicy.playbackUri(duplicate.contentUri) + "#" + item.contentUri.substringAfter('#')
++                                else duplicate.contentUri).withFingerprint()
++                        }
++                        cueCache?.remember(facts, cueSheet, expanded)
++                        LibraryScanPolicy.safDuplicateAliases(safBaseId, expanded.map { it.id }, cueChildrenByBase[safBaseId].orEmpty()).forEach { (oldId, targetId) ->
++                            onDuplicate(oldId, targetId)
++                        }
++                        // 同一路径上的另一条曲库行（例如 mediastore:file）并进留下的 id，而不是当成另一首歌删掉。
++                        mediaStoreDuplicateKeys.otherCopies(duplicate.id).forEach { copy ->
++                            LibraryScanPolicy.safDuplicateAliases(copy.id, expanded.map { it.id }, cueChildrenByBase[copy.id].orEmpty())
++                                .forEach { (oldId, targetId) -> onDuplicate(oldId, targetId) }
++                        }
++                        // Keep the stable MediaStore ID, including cue movements, and refresh changed tags.
++                        expanded.forEach { item ->
++                            batch += item
++                            scannedCount += 1
++                            onProgress(scannedCount, item)
++                            if (batch.size >= safeBatchSize) {
++                                onBatch(batch.toList())
++                                batch.clear()
++                            }
+                         }
+                     }
+                     continue
+                 }
+                 val trackId = "saf:${Uri.encode(row.documentId)}"
+-                val facts = cueSourceFacts(trackId, row.documentUri.toString(), row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
+-                val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
+-                if (cached != null) {
+-                    unchangedIds += cached
+-                    scannedCount++
+-                    continue
+-                }
+                 val existingCueIds = cueChildrenByBase[trackId].orEmpty()
+                 val existingTrack = existingTracks[trackId] ?: existingCueIds.firstOrNull()?.let(existingTracks::get)
++                val uri = row.documentUri.toString()
+                 val fileUnchanged = !forceMetadataRead && LibraryScanPolicy.shouldReuseUnchangedDocumentTrack(
+-                    existing = existingTrack?.copy(
+-                        contentUri = CueSheetPolicy.playbackUri(existingTrack.contentUri),
+-                    ),
+-                    incomingContentUri = row.documentUri.toString(),
++                    existing = existingTrack,
++                    incomingContentUri = uri,
+                     incomingSizeBytes = row.sizeBytes,
+                     incomingDateModifiedSeconds = row.lastModifiedMs.toEpochSeconds(),
+                     incomingRelativePath = row.relativePath,
+@@ -277,6 +277,13 @@ class DocumentTreeTrackScanner(
+                     scannedCount += 1
+                     continue
+                 }
++                val facts = cueSourceFacts(trackId, uri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
++                val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
++                if (cached != null) {
++                    unchangedIds += cached
++                    scannedCount++
++                    continue
++                }
+                 if (!options.acceptsFileFormat(row.displayName, existingTrack != null)) {
+                     scannedCount++
+                     onSkipped()
+@@ -296,7 +303,7 @@ class DocumentTreeTrackScanner(
+                     onProgress(scannedCount, null)
+                     continue
+                 }
+-                runCatching {
++                metadataReads.enqueue(read = {
+                     row.documentUri.toTrackEntity(
+                         documentId = row.documentId,
+                         displayName = row.displayName,
+@@ -309,58 +316,61 @@ class DocumentTreeTrackScanner(
+                         readSampleRate = readSampleRate,
+                         persistArtwork = persistArtwork,
+                     )
+-                }.onSuccess { original ->
+-                    val cover = songCovers[row.displayName] ?: directoryCover
+-                    val track = if (original.artworkUri == null && cover != null) original.copy(artworkUri = cover) else original
+-                    // One unreadable file stays in the library and is retried. It must not block
+-                    // deletion of other songs that this listing proved are gone.
+-                    if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
+-                        failedReads++
+-                        if (existingCueIds.isNotEmpty() || CueScanState.isWholeFileCue(existingTrack?.fingerprint)) {
++                }) { result ->
++                    result.onSuccess { original ->
++                        val cover = songCovers[row.displayName] ?: directoryCover
++                        val track = if (original.artworkUri == null && cover != null) original.copy(artworkUri = cover) else original
++                        // One unreadable file stays in the library and is retried. It must not block
++                        // deletion of other songs that this listing proved are gone.
++                        if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
++                            failedReads++
++                            if (existingCueIds.isNotEmpty() || CueScanState.isWholeFileCue(existingTrack?.fingerprint)) {
++                                preserveFailedCue(trackId)
++                                scannedCount++
++                                onProgress(scannedCount, null)
++                                return@onSuccess
++                            }
++                        }
++                        if (track.id !in existingTracks &&
++                            track.fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint &&
++                            !options.accepts(track.durationMs, track.sizeBytes, null)) {
++                            rejectedFiles?.remember(track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.durationMs)
++                            scannedCount++
++                            onSkipped()
++                            onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(options.rejectionReason(track.durationMs, track.sizeBytes, null, row.displayName) ?: app.echo.android.model.library.LibraryScanSkipReason.Duration, row.displayName, row.documentUri.toString()))
++                            onProgress(scannedCount, null)
++                            return@onSuccess
++                        }
++                        val expansion = track.expandLocalCue(contentResolver, cueSheet, row.displayName, externalReadFailed && existingTrack != null)
++                        if (expansion is CueExpansion.ReadFailed) {
+                             preserveFailedCue(trackId)
+                             scannedCount++
+                             onProgress(scannedCount, null)
+                             return@onSuccess
+                         }
+-                    }
+-                    if (track.id !in existingTracks &&
+-                        track.fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint &&
+-                        !options.accepts(track.durationMs, track.sizeBytes, null)) {
+-                        rejectedFiles?.remember(track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.durationMs)
+-                        scannedCount++
+-                        onSkipped()
+-                        onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(options.rejectionReason(track.durationMs, track.sizeBytes, null, row.displayName) ?: app.echo.android.model.library.LibraryScanSkipReason.Duration, row.displayName, row.documentUri.toString()))
+-                        onProgress(scannedCount, null)
+-                        return@onSuccess
+-                    }
+-                    val expansion = track.expandLocalCue(contentResolver, cueSheet, row.displayName, externalReadFailed && existingTrack != null)
+-                    if (expansion is CueExpansion.ReadFailed) {
+-                        preserveFailedCue(trackId)
+-                        scannedCount++
+-                        onProgress(scannedCount, null)
+-                        return@onSuccess
+-                    }
+-                    cueCache?.remember(facts, cueSheet, (expansion as CueExpansion.Success).tracks)
+-                    (expansion as CueExpansion.Success).tracks.forEach { item ->
+-                        batch += item
+-                        scannedCount += 1
+-                        onProgress(scannedCount, item)
+-                        if (batch.size >= safeBatchSize) {
+-                            onBatch(batch.toList())
+-                            batch.clear()
++                        cueCache?.remember(facts, cueSheet, (expansion as CueExpansion.Success).tracks)
++                        (expansion as CueExpansion.Success).tracks.forEach { item ->
++                            batch += item
++                            scannedCount += 1
++                            onProgress(scannedCount, item)
++                            if (batch.size >= safeBatchSize) {
++                                onBatch(batch.toList())
++                                batch.clear()
++                            }
+                         }
++                    }.onFailure { error ->
++                        if (error is CancellationException) throw error
++                        failedReads++
++                        if (existingTrack != null) {
++                            unchangedIds += trackId
++                            unchangedIds += existingCueIds
++                            onRetryIds(listOf(trackId) + existingCueIds)
++                        }
++                        Log.w(TAG, "Skipping unreadable document tree audio file.", error)
+                     }
+-                }.onFailure { error ->
+-                    if (error is CancellationException) throw error
+-                    failedReads++
+-                    if (existingTrack != null) {
+-                        unchangedIds += trackId
+-                        unchangedIds += existingCueIds
+-                        onRetryIds(listOf(trackId) + existingCueIds)
+-                    }
+-                    Log.w(TAG, "Skipping unreadable document tree audio file.", error)
+                 }
+             }
++            metadataReads.drain()
+             // Assign same-name pictures per audio file, including cached CUE children and
+             // the retained MediaStore alias. Directory fallback runs afterward, only for missing art.
+             audioRows.forEach { row ->
+@@ -391,7 +401,7 @@ class DocumentTreeTrackScanner(
+             batch.clear()
+         }
+         onProgress(scannedCount, null)
+-        return MediaStoreScanOutcome(
++        MediaStoreScanOutcome(
+             scannedCount = scannedCount,
+             querySucceeded = querySucceeded,
+             failedReadCount = failedReads,
+@@ -543,12 +553,13 @@ class DocumentTreeTrackScanner(
+             dateModifiedSeconds = lastModifiedMs.toEpochSeconds(),
+             relativePath = relativePath,
+             source = LibraryScanPolicy.SafSourceId,
+-        ).withFingerprint().let { track ->
+-            if (metadata.readSucceeded) track else track.copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)
++        ).let { track ->
++            if (metadata.readSucceeded) track.withInspectedMp4Codec().withFingerprint()
++            else track.copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)
+         }
+     }
+ 
+-    private fun readMetadata(
++    internal fun readMetadata(
+         uri: Uri,
+         readSampleRate: Boolean,
+         mimeType: String?,
+@@ -564,7 +575,7 @@ class DocumentTreeTrackScanner(
+         } else null
+         val fileTags = mergeAudioTags(container?.tags, inspection?.tags)
+         val ape = inspection?.ape
+-        val verifiedMimeType = container?.mimeType ?: ape?.let { EchoApeMetadata.MimeType }
++        val verifiedMimeType = container?.mimeType ?: inspection?.verifiedMimeType
+         if (EchoDsdMetadata.isDsd(mimeType, displayName)) {
+             val dsd = reads.optional({ contentResolver.openInputStream(uri) }, EchoDsdMetadata::read)
+             if (dsd != null) {
+@@ -588,28 +599,55 @@ class DocumentTreeTrackScanner(
+                 )
+             }
+         }
+-        fun fallbackMetadata() = fileTags.toDocumentMetadata(
+-            readSucceeded = !reads.failed && inspection?.tailReadFailed != true &&
+-                ((container?.durationMs ?: ape?.durationMs ?: 0L) > 0),
+-        ).copy(
+-            verifiedMimeType = verifiedMimeType,
+-            durationMs = container?.durationMs ?: ape?.durationMs ?: 0L,
+-            sampleRateHz = if (readSampleRate) {
+-                container?.sampleRateHz ?: ape?.sampleRateHz ?: readLocalAudioSampleRate(contentResolver, uri)
+-            } else null,
+-            artworkUri = persistArtwork(fileTags?.artworkBytes),
+-        )
+-        if (ape != null || (container != null && container.durationMs > 0 &&
+-            (EchoApeMetadata.isApe(mimeType, displayName) || LocalAudioContainerMetadata.isFlac(mimeType, displayName) ||
+-                displayName.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("wv", "tta", "tak")))) {
+-            return fallbackMetadata()
++        val headerDuration = container?.durationMs?.takeIf { it > 0 } ?: ape?.durationMs?.takeIf { it > 0 }
++        val headerRate = container?.sampleRateHz ?: ape?.sampleRateHz
++        fun fallbackMetadata(probePlatform: Boolean = true): DocumentAudioMetadata {
++            val stream = if (probePlatform && (headerDuration == null || (readSampleRate && headerRate == null))) {
++                try {
++                    contentResolver.openAssetFileDescriptor(uri, "r")?.use(::readLocalAudioStreamInfo)
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (_: Exception) {
++                    null
++                }
++            } else null
++            val duration = headerDuration ?: stream?.durationMs ?: 0L
++            return fileTags.toDocumentMetadata(
++                readSucceeded = !reads.failed && inspection?.tailReadFailed != true && duration > 0,
++            ).copy(
++                verifiedMimeType = verifiedMimeType,
++                durationMs = duration,
++                sampleRateHz = if (readSampleRate) headerRate ?: stream?.sampleRateHz else null,
++                artworkUri = persistArtwork(fileTags?.artworkBytes),
++            )
++        }
++        if (headerDuration != null && (
++            ape != null || LocalAudioContainerMetadata.isFlac(mimeType, displayName) ||
++                displayName.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("wv", "tta", "tak") ||
++                verifiedMimeType in setOf(
++                    LocalAudioContainerMetadata.CafMime, LocalAudioContainerMetadata.AuMime, LocalAudioContainerMetadata.SoxMime,
++                )
++        )) {
++            return fallbackMetadata(probePlatform = false)
+         }
+         val retriever = MediaMetadataRetriever()
+         return try {
+-            contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+-                retriever.setDataSource(descriptor.fileDescriptor)
++            contentResolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
++                if (asset.declaredLength < 0) retriever.setDataSource(asset.fileDescriptor)
++                else retriever.setDataSource(asset.fileDescriptor, asset.startOffset, asset.declaredLength)
++                val reportedDuration = headerDuration ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
++                    ?.toLongOrNull()?.takeIf { it > 0 }
++                val reportedRate = if (readSampleRate) {
++                    headerRate ?: if (android.os.Build.VERSION.SDK_INT >= 31) {
++                        retriever.metadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()?.takeIf { it > 0 }
++                    } else null
++                } else null
++                val stream = if (reportedDuration == null || (readSampleRate && reportedRate == null)) {
++                    readLocalAudioStreamInfo(asset)
++                } else null
+                 DocumentAudioMetadata(
+-                    readSucceeded = !reads.failed,
++                    readSucceeded = !reads.failed && inspection?.tailReadFailed != true,
++                    verifiedMimeType = verifiedMimeType,
+                     title = fileTags?.title?.takeIf { it.isNotBlank() }
+                         ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                     artist = fileTags?.artist?.takeIf { it.isNotBlank() }
+@@ -624,10 +662,7 @@ class DocumentTreeTrackScanner(
+                         ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER),
+                     rating = fileTags?.rating,
+                     musicRelations = fileTags?.musicRelations ?: app.echo.android.model.library.EchoMusicRelationMetadata(),
+-                    durationMs = container?.durationMs?.takeIf { it > 0 } ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+-                        ?.toLongOrNull()
+-                        ?.coerceAtLeast(0L)
+-                        ?: 0L,
++                    durationMs = reportedDuration ?: stream?.durationMs ?: 0L,
+                     trackNumber = fileTags?.trackNumber
+                         ?: retriever.metadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                             .parseLeadingPositiveInt(),
+@@ -640,7 +675,7 @@ class DocumentTreeTrackScanner(
+                             ?.toIntOrNull()
+                             ?.takeIf { it > 0 },
+                     sampleRateHz = if (readSampleRate) {
+-                        container?.sampleRateHz ?: readLocalAudioSampleRate(contentResolver, uri, retriever)
++                        reportedRate ?: stream?.sampleRateHz
+                     } else null,
+                     artworkUri = persistArtwork(fileTags?.artworkBytes ?: runCatching { retriever.embeddedPicture }.getOrNull()),
+                 )
+@@ -648,7 +683,7 @@ class DocumentTreeTrackScanner(
+         } catch (error: CancellationException) {
+             throw error
+         } catch (error: Exception) {
+-            Log.d(TAG, "Unable to read document tree audio metadata for $uri.", error)
++            Log.d(TAG, "Unable to read platform audio metadata.", error)
+             fallbackMetadata()
+         } finally {
+             retriever.release()
+@@ -706,7 +741,7 @@ class DocumentTreeTrackScanner(
+         }
+     }
+ 
+-    private data class DocumentAudioMetadata(
++    internal data class DocumentAudioMetadata(
+         val readSucceeded: Boolean = true,
+         val verifiedMimeType: String? = null,
+         val rating: Int? = null,
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+index 2372ecb..79c86c7 100644
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -1151,7 +1151,7 @@ class EchoLibraryRepository(
+         val normalizedRelativePath = normalizeRelativePathPrefix(relativePathPrefix)
+         val relativePathLike = normalizedRelativePath?.let { "${escapeSqlLikeArgument(it)}%" }
+         val cueScanMarker = EmbeddedCueScanMarker(appContext.filesDir, "$source:$normalizedRelativePath:$options")
+-        val cueCache = CueScanCache.scoped(appContext.cacheDir, "$source:$normalizedRelativePath:$options:sampleRate=${!skipSampleRateRead}")
++        val cueCache = CueScanCache.scoped(appContext.cacheDir, "cue-timing-v2:$source:$normalizedRelativePath:$options:sampleRate=${!skipSampleRateRead}")
+         val retryIds = HashSet<String>()
+         val refreshCueMetadata = !cueScanMarker.isComplete()
+         val scanRunId = System.currentTimeMillis()
+@@ -1408,7 +1408,7 @@ class EchoLibraryRepository(
+             ?: error("Document tree scan requires a relative path")
+         val relativePathLike = "${escapeSqlLikeArgument(normalizedRelativePath)}%"
+         val cueScanMarker = EmbeddedCueScanMarker(appContext.filesDir, "$source:$treeUri:$normalizedRelativePath:$options")
+-        val cueCache = CueScanCache.scoped(appContext.cacheDir, "$source:$treeUri:$normalizedRelativePath:$options:sampleRate=${!skipSampleRateRead}")
++        val cueCache = CueScanCache.scoped(appContext.cacheDir, "cue-timing-v2:$source:$treeUri:$normalizedRelativePath:$options:sampleRate=${!skipSampleRateRead}")
+         val retryIds = HashSet<String>()
+         val refreshCueMetadata = !cueScanMarker.isComplete()
+         val scanRunId = System.currentTimeMillis()
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryScanDispatchers.kt b/core/data/src/main/java/app/echo/android/data/LibraryScanDispatchers.kt
+index 03805c9..b1ba4be 100644
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanDispatchers.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanDispatchers.kt
+@@ -19,4 +19,21 @@ internal object LibraryScanDispatchers {
+         }.asCoroutineDispatcher()
+ 
+     val Remote: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(16)
++
++    private val metadata: CoroutineDispatcher by lazy {
++        val parallelism = scanMetadataParallelism(Runtime.getRuntime().availableProcessors())
++        Executors.newFixedThreadPool(parallelism) { runnable ->
++            Thread({
++                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
++                runnable.run()
++            }, "echo-scan-metadata").apply { isDaemon = true }
++        }.asCoroutineDispatcher()
++    }
++
++    private val removableMetadata by lazy { metadata.limitedParallelism(1) }
++
++    fun metadataForVolume(volume: String?): CoroutineDispatcher =
++        if (LibraryScanPolicy.isPrimaryMediaStoreVolume(volume)) metadata else removableMetadata
+ }
++
++internal fun scanMetadataParallelism(cpuCount: Int): Int = (cpuCount / 2).coerceIn(1, 4)
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt b/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt
+index 7dec09f..b4649d6 100644
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt
+@@ -17,10 +17,14 @@ object LibraryScanPolicy {
+     const val MediaStoreNativeIdPrefix = "mediastore:"
+     const val MediaStoreFileIdPrefix = "mediastore:file:"
+     const val PendingDocumentMetadataFingerprint = "saf:metadata-pending"
++    internal const val Mp4CodecFingerprintSuffix = "|mp4Codec:1"
+     const val SafTrackIdPrefix = "saf:"
+     const val LocalSourceSql = "(source = 'mediastore' OR source = 'saf')"
+     const val RemoteSourceSql = "(source != 'mediastore' AND source != 'saf')"
+ 
++    private fun hasCurrentCodecFingerprint(fileName: String?, fingerprint: String): Boolean =
++        !LocalAudioTagReadPolicy.isMp4AudioFileName(fileName) || fingerprint.endsWith(Mp4CodecFingerprintSuffix)
++
+     fun shouldDeleteMissingLibraryRows(completeness: LibraryScanCompleteness): Boolean {
+         if (!completeness.querySucceeded) return false
+         if (completeness.hitVisitCap) return false
+@@ -209,6 +213,7 @@ object LibraryScanPolicy {
+         existing?.fingerprint != null &&
+             existing.embeddedRating != null &&
+             existing.fingerprint != PendingDocumentMetadataFingerprint &&
++            hasCurrentCodecFingerprint(fileName, existing.fingerprint) &&
+             (dateModifiedSeconds > 0L || sizeBytes > 0L) &&
+             existing.dateModifiedSeconds == dateModifiedSeconds &&
+             existing.sizeBytes == sizeBytes &&
+@@ -434,6 +439,7 @@ object LibraryScanPolicy {
+         val fingerprint = existing?.fingerprint
+         if (existing == null || existing.durationMs <= 0L || existing.embeddedRating == null) return false
+         if (fingerprint.isNullOrEmpty() || fingerprint == PendingDocumentMetadataFingerprint) return false
++        if (!hasCurrentCodecFingerprint(existing.fileName, fingerprint)) return false
+         return shouldReuseUnchangedDocumentFingerprint(
+             existingContentUri = existing.contentUri,
+             incomingContentUri = incomingContentUri,
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
+index 5f9781e..efc6a6d 100644
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
+@@ -91,7 +91,7 @@ internal fun LibraryTrackFilter.toSql(): LibraryTrackFilterSql {
+ internal val LibraryFileFormatSql: String = run {
+     val extensions = linkedMapOf(
+         LibraryFileFormat.Flac to listOf("flac"), LibraryFileFormat.Mp3 to listOf("mp3", "mp2"),
+-        LibraryFileFormat.M4a to listOf("m4a", "mp4", "m4b"), LibraryFileFormat.Aac to listOf("aac"),
++        LibraryFileFormat.M4a to listOf("m4a", "mp4", "m4b", "alac"), LibraryFileFormat.Aac to listOf("aac"),
+         LibraryFileFormat.Wav to listOf("wav", "wave"), LibraryFileFormat.Aiff to listOf("aif", "aiff", "aifc"),
+         LibraryFileFormat.Ogg to listOf("ogg", "oga"), LibraryFileFormat.Opus to listOf("opus"),
+         LibraryFileFormat.Dsd to listOf("dsf", "dff"), LibraryFileFormat.Ape to listOf("ape"),
+@@ -100,7 +100,7 @@ internal val LibraryFileFormatSql: String = run {
+     val mimes = mapOf(
+         LibraryFileFormat.Flac to listOf("audio/flac", "audio/x-flac"),
+         LibraryFileFormat.Mp3 to listOf("audio/mpeg", "audio/mp3"),
+-        LibraryFileFormat.M4a to listOf("audio/mp4", "audio/x-m4a", "audio/alac"),
++        LibraryFileFormat.M4a to listOf("audio/mp4", "audio/x-m4a", "audio/alac", "audio/x-alac"),
+         LibraryFileFormat.Aac to listOf("audio/aac", "audio/aac-adts", "audio/mp4a-latm"),
+         LibraryFileFormat.Wav to listOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"),
+         LibraryFileFormat.Aiff to listOf("audio/aiff", "audio/x-aiff"),
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+index ca44e57..4a595bb 100644
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+@@ -1,6 +1,8 @@
+ package app.echo.android.data
+ 
+ import app.echo.android.model.library.EchoTrack
++import app.echo.android.model.library.CueClipRangeUs
++import app.echo.android.model.library.CueSheetPolicy
+ import app.echo.android.model.library.EchoTrackMetadataUpdate
+ import app.echo.android.model.library.LibrarySource
+ 
+@@ -64,6 +66,14 @@ fun EchoTrack.toLibraryTrackEntity(): LibraryTrackEntity =
+ internal fun LibraryTrackEntity.withFingerprint(): LibraryTrackEntity =
+     copy(fingerprint = if (fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) fingerprint else buildTrackFingerprint(this))
+ 
++internal fun LibraryTrackEntity.withInspectedMp4Codec(): LibraryTrackEntity =
++    if (LocalAudioTagReadPolicy.isMp4AudioFileName(fileName)) {
++        copy(fingerprint = LibraryScanPolicy.Mp4CodecFingerprintSuffix)
++    } else this
++
++private fun LibraryTrackEntity.mp4CodecFingerprintSuffix(): String =
++    LibraryScanPolicy.Mp4CodecFingerprintSuffix.takeIf { fingerprint?.endsWith(it) == true }.orEmpty()
++
+ internal fun LibraryTrackEntity.withScanMetadata(
+     scanRunId: Long = lastSeenScanRunId,
+     preserveGroupingFrom: LibraryTrackEntity? = null,
+@@ -215,7 +225,7 @@ internal fun buildTrackFingerprint(track: LibraryTrackEntity): String =
+         fileName = track.fileName,
+     ).let { value ->
+         val identity = track.remoteAlbumId?.let { "$value|remoteAlbum:$it" } ?: value
+-        CueScanState.preserveProvenance(track.fingerprint, identity)
++        CueScanState.preserveProvenance(track.fingerprint, identity + track.mp4CodecFingerprintSuffix())
+     }
+ 
+ internal fun LibraryTrackEntity.splitByCue(
+@@ -250,10 +260,14 @@ internal fun LibraryTrackEntity.splitByCue(
+         val start = cue.startMs.coerceAtLeast(0L)
+         val end = cue.endMs.takeIf { it > start } ?: 0L
+         val length = if (end > start) end - start else (durationMs - start).coerceAtLeast(0L)
++        // With no explicit cue boundary, the final track ends at the decoder's actual EOF.
++        val timing = cue.startUs?.takeIf { LibraryScanPolicy.isLocalLibrarySource(source) }?.let { startUs ->
++            CueClipRangeUs(startUs, cue.endUs)
++        }
+         copy(
+-            fingerprint = null,
++            fingerprint = mp4CodecFingerprintSuffix().takeIf { it.isNotEmpty() },
+             id = app.echo.android.model.library.CueSheetPolicy.cueTrackId(id, cue.number),
+-            contentUri = app.echo.android.model.library.CueSheetPolicy.contentUri(contentUri, cue.number),
++            contentUri = CueSheetPolicy.contentUri(contentUri, cue.number, timing),
+             title = cue.title,
+             artist = cue.performer ?: sheet.performer ?: artist,
+             album = sheet.album ?: album,
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalArtworkStore.kt b/core/data/src/main/java/app/echo/android/data/LocalArtworkStore.kt
+index f3bcf00..df0f7f8 100644
+--- a/core/data/src/main/java/app/echo/android/data/LocalArtworkStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalArtworkStore.kt
+@@ -11,13 +11,19 @@ internal class LocalArtworkStore(
+ ) {
+     private var storedBytes: Long? = null
+ 
+-    @Synchronized
+     fun store(bytes: ByteArray?): String? {
+         if (bytes == null || bytes.isEmpty() || bytes.size > maxImageBytes) return null
++        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
++        val name = CharArray(digest.size * 2) { index ->
++            val value = digest[index / 2].toInt() and 255
++            "0123456789abcdef"[if (index % 2 == 0) value ushr 4 else value and 15]
++        }.concatToString()
++        return synchronized(this) { write(name, bytes) }
++    }
++
++    private fun write(name: String, bytes: ByteArray): String? {
+         return runCatching {
+-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+-                .joinToString("") { "%02x".format(it) }
+-            val target = File(directory, "$digest.img")
++            val target = File(directory, "$name.img")
+             if (target.isFile) return target.toURI().toASCIIString()
+             val used = storedBytes ?: directory.listFiles().orEmpty().sumOf { it.length() }
+                 .also { storedBytes = it }
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
+index adae453..6fbe039 100644
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
+@@ -19,9 +19,10 @@ internal object LocalAudioContainerMetadata {
+         val type = mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+         val extension = name.orEmpty().substringBefore('?').substringAfterLast('.').lowercase(Locale.ROOT)
+         return LibraryWavTagPolicy.isWavContainer(mime, name) || EchoApeMetadata.isApe(mime, name) ||
+-            isFlac(mime, name) || extension in setOf("wv", "aif", "aiff", "aifc", "wma", "asf", "tta", "tak", "w64") ||
++            isFlac(mime, name) || extension in HeaderExtensions ||
+             type in setOf("audio/x-wavpack", "audio/wavpack", "audio/aiff", "audio/x-aiff", "audio/x-ms-wma", "audio/x-ms-asf",
+-                "audio/x-tta", "audio/tta", "audio/x-tak", "audio/tak", "audio/x-w64", "audio/w64")
++                "audio/x-tta", "audio/tta", "audio/x-tak", "audio/tak", "audio/x-w64", "audio/w64",
++                CafMime, AuMime, SoxMime)
+     }
+ 
+     fun isFlac(mime: String?, name: String?): Boolean =
+@@ -33,8 +34,11 @@ internal object LocalAudioContainerMetadata {
+         val header = input.tagBytes(12) ?: return null
+         val id = header.decodeToString(0, 4)
+         return when {
+-            id in listOf("RIFF", "RF64") && header.decodeToString(8, 12) == "WAVE" -> wave(header, input)
++            id in WaveSignatures && header.decodeToString(8, 12) == "WAVE" -> wave(header, input, large = id != "RIFF")
+             id == "FORM" && header.decodeToString(8, 12) in listOf("AIFF", "AIFC") -> aiff(header, input)
++            id == "caff" -> caf(header, input)
++            id == ".snd" -> au(header + (input.tagBytes(12) ?: return null))
++            id == ".SoX" || id == "XoS." -> sox(header + (input.tagBytes(20) ?: return null), littleEndian = id == ".SoX")
+             id == "wvpk" -> wavPack(header + (input.tagBytes(20) ?: return null), input)
+             id == "fLaC" -> {
+                 if (header[4].toInt() and 127 != 0 || header[5].toInt() != 0 ||
+@@ -55,12 +59,90 @@ internal object LocalAudioContainerMetadata {
+         }
+     }
+ 
+-    private fun wave(header: ByteArray, input: InputStream): LocalAudioContainerInfo? {
+-        var remaining = if (header.decodeToString(0, 4) == "RF64") Long.MAX_VALUE else le32(header, 4) - 4
++    private fun caf(header: ByteArray, input: InputStream): LocalAudioContainerInfo? {
++        if (header[4].toInt() != 0 || header[5].toInt() != 1 || header.decodeToString(8, 12) != "desc") return null
++        if (input.tagBytes(8)?.let { be64(it, 0) } != 32L) return null
++        val desc = input.tagBytes(32) ?: return null
++        val rate = Double.fromBits(be64(desc, 0)).takeIf { it in 1.0..768000.0 } ?: return null
++        val bytesPerPacket = desc.tagU32(16)
++        val framesPerPacket = desc.tagU32(20)
++        if (desc.tagU32(24) !in 1..1024) return null
++        var scanned = 0L
++        repeat(128) {
++            val chunk = input.tagBytes(12) ?: return null
++            val length = be64(chunk, 4)
++            val kind = chunk.decodeToString(0, 4)
++            when (kind) {
++                "data" -> if (length >= 4 && bytesPerPacket > 0 && framesPerPacket > 0) {
++                    // PCM and other fixed-size packets can be measured without reading their payload.
++                    val duration = ((length - 4) / bytesPerPacket * framesPerPacket.toDouble() * 1000 / rate)
++                    return measured(duration, rate.toInt(), CafMime)
++                }
++                "pakt" -> {
++                    if (length < 24) return null
++                    val table = input.tagBytes(24) ?: return null
++                    if (be64(table, 0) < 0) return null
++                    return measured(be64(table, 8).toDouble() * 1000 / rate, rate.toInt(), CafMime)
++                }
++            }
++            if (length < 0) return null
++            if (kind == "data" && length > HeaderBudget - scanned) {
++                // Variable packets can put their table after a large payload. Seek past it on local files.
++                val canSeek = (input as? TagTailReader)?.canReadTail ?: (input is java.io.FileInputStream)
++                if (!canSeek || input.skip(length) != length) return null
++                scanned += 12
++            } else {
++                if (length > HeaderBudget - scanned || !input.skipTagBytes(length)) return null
++                scanned += 12 + length
++            }
++        }
++        return null
++    }
++
++    private fun au(header: ByteArray): LocalAudioContainerInfo? {
++        if (header.tagU32(4) < 24) return null
++        val payload = header.tagU32(8).takeIf { it != 0xffffffffL } ?: return null
++        val bytesPerSample = when (header.tagU32(12)) {
++            1L, 2L, 27L -> 1
++            3L -> 2
++            4L -> 3
++            5L, 6L -> 4
++            7L -> 8
++            else -> return null
++        }
++        val rate = header.tagU32(16).takeIf { it in 1..768000 } ?: return null
++        val channels = header.tagU32(20).takeIf { it in 1..1024 } ?: return null
++        return measured(payload / (channels * bytesPerSample) * 1000.0 / rate, rate.toInt(), AuMime)
++    }
++
++    private fun be64(bytes: ByteArray, offset: Int): Long =
++        (bytes.tagU32(offset) shl 32) or bytes.tagU32(offset + 4)
++
++    private fun sox(header: ByteArray, littleEndian: Boolean): LocalAudioContainerInfo? {
++        fun field(offset: Int) = if (littleEndian) le32(header, offset) else header.tagU32(offset)
++        fun wideField(offset: Int) = if (littleEndian) le64(header, offset) else be64(header, offset)
++        val headerSize = field(4)
++        val samples = wideField(8)
++        val rate = Double.fromBits(wideField(16)).takeIf { it in 1.0..768000.0 } ?: return null
++        val channels = field(24).takeIf { it in 1..1024 } ?: return null
++        val commentSize = field(28)
++        if (headerSize !in (28 + commentSize)..HeaderBudget || (headerSize + 4) % 8 != 0L) return null
++        if (samples <= 0 || samples % channels != 0L) return null
++        return measured(samples / channels * 1000.0 / rate, rate.toInt(), SoxMime)
++    }
++
++    private fun measured(milliseconds: Double, rate: Int, mime: String): LocalAudioContainerInfo? =
++        milliseconds.takeIf { it.isFinite() && it >= 0 && it < Long.MAX_VALUE.toDouble() }?.let {
++            LocalAudioContainerInfo(it.toLong(), rate, mimeType = mime)
++        }
++
++    private fun wave(header: ByteArray, input: InputStream, large: Boolean): LocalAudioContainerInfo? {
++        var remaining = if (large) Long.MAX_VALUE else le32(header, 4) - 4
+         var rate: Int? = null
+         var byteRate = 0L
+         var format = 0
+         var samples = 0L
++        var samples64 = 0L
+         var data64: Long? = null
+         var scanned = 0L
+         repeat(256) {
+@@ -73,13 +155,10 @@ internal object LocalAudioContainerMetadata {
+                 val dataSize = if (size == 0xffffffffL) data64 ?: return null else size
+                 if (dataSize < 0 || rate == null) return null
+                 val duration = if (format in listOf(1, 3, 0xfffe) && byteRate > 0) {
+-                    val seconds = dataSize / byteRate
+-                    if (seconds > Long.MAX_VALUE / 1000) return null
+-                    val whole = seconds * 1000
+-                    val fraction = dataSize % byteRate * 1000 / byteRate
+-                    if (fraction > Long.MAX_VALUE - whole) return null
+-                    whole + fraction
+-                } else if (samples > 0) samples * 1000 / rate else 0
++                    durationMs(dataSize, byteRate)
++                } else {
++                    durationMs(samples.takeIf { it > 0 } ?: samples64, rate.toLong())
++                } ?: return null
+                 return LocalAudioContainerInfo(duration, rate)
+             }
+             if (size > remaining || size > HeaderBudget - scanned) return null
+@@ -101,6 +180,7 @@ internal object LocalAudioContainerMetadata {
+                     if (size < 28) return null
+                     val ds = input.tagBytes(28) ?: return null
+                     data64 = le64(ds, 8).takeIf { it >= 0 }
++                    if (large) samples64 = le64(ds, 16).coerceAtLeast(0)
+                     if (!input.skipTagBytes(size - 28)) return null
+                 }
+                 "fact" -> {
+@@ -117,6 +197,14 @@ internal object LocalAudioContainerMetadata {
+         return null
+     }
+ 
++    private fun durationMs(units: Long, unitsPerSecond: Long): Long? {
++        val seconds = units / unitsPerSecond
++        if (seconds > Long.MAX_VALUE / 1000) return null
++        val whole = seconds * 1000
++        val fraction = units % unitsPerSecond * 1000 / unitsPerSecond
++        return if (fraction <= Long.MAX_VALUE - whole) whole + fraction else null
++    }
++
+     private fun aiff(header: ByteArray, input: InputStream): LocalAudioContainerInfo? {
+         var remaining = header.tagU32(4) - 4
+         var scanned = 0L
+@@ -197,6 +285,13 @@ internal object LocalAudioContainerMetadata {
+     internal fun le32(b: ByteArray, at: Int): Long = (0..3).fold(0L) { v, i -> v or ((b[at + i].toLong() and 255) shl (8 * i)) }
+     internal fun le64(b: ByteArray, at: Int): Long = le32(b, at) or (le32(b, at + 4) shl 32)
+     private const val HeaderBudget = 2L * 1024 * 1024
++    internal const val CafMime = "audio/x-caf"
++    internal const val AuMime = "audio/basic"
++    internal const val SoxMime = "audio/x-sox"
++    private val WaveSignatures = setOf("RIFF", "RF64", "BW64")
++    private val HeaderExtensions = setOf(
++        "wv", "aif", "aiff", "aifc", "wma", "asf", "tta", "tak", "w64", "rf64", "bw64", "caf", "au", "snd", "sox",
++    )
+     private val Rates = intArrayOf(6000, 8000, 9600, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000, 192000, 0)
+     internal val AsfHeader = byteArrayOf(0x30, 0x26, -0x4e, 0x75, -0x72, 0x66, -0x31, 0x11, -0x5a, -0x27, 0, -0x56, 0, 0x62, -0x32, 0x6c)
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+index f6642a3..6b5e67c 100644
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+@@ -3,35 +3,8 @@ package app.echo.android.data
+ import java.util.Locale
+ 
+ internal object LocalAudioFileTypes {
+-    fun mimeTypeForFileName(name: String): String? {
+-        val lower = name.lowercase(Locale.ROOT)
+-        return when {
+-            lower.endsWith(".flac") || lower.endsWith(".fla") -> "audio/flac"
+-            lower.endsWith(".ape") -> "audio/ape"
+-            lower.endsWith(".wv") -> "audio/x-wavpack"
+-            lower.endsWith(".tta") -> "audio/x-tta"
+-            lower.endsWith(".tak") -> "audio/x-tak"
+-            lower.endsWith(".w64") -> "audio/x-w64"
+-            lower.endsWith(".wma") || lower.endsWith(".asf") -> "audio/x-ms-wma"
+-            lower.endsWith(".mp3") -> "audio/mpeg"
+-            lower.endsWith(".mp2") -> "audio/mpeg"
+-            lower.endsWith(".m4a") || lower.endsWith(".m4b") || lower.endsWith(".alac") -> "audio/mp4"
+-            lower.endsWith(".aac") -> "audio/aac"
+-            lower.endsWith(".ogg") || lower.endsWith(".oga") -> "audio/ogg"
+-            lower.endsWith(".opus") -> "audio/opus"
+-            lower.endsWith(".wav") || lower.endsWith(".wave") || lower.endsWith(".bwf") -> "audio/wav"
+-            lower.endsWith(".adts") -> "audio/aac"
+-            lower.endsWith(".aiff") || lower.endsWith(".aif") || lower.endsWith(".aifc") -> "audio/aiff"
+-            lower.endsWith(".dsf") -> "audio/dsf"
+-            lower.endsWith(".dff") -> "audio/dff"
+-            lower.endsWith(".mka") -> "audio/x-matroska"
+-            lower.endsWith(".ac3") -> "audio/ac3"
+-            lower.endsWith(".eac3") || lower.endsWith(".ec3") -> "audio/eac3"
+-            lower.endsWith(".dts") -> "audio/vnd.dts"
+-            lower.endsWith(".amr") -> "audio/amr"
+-            else -> null
+-        }
+-    }
++    fun mimeTypeForFileName(name: String): String? =
++        AudioMimeByExtension[name.substringAfterLast('.', "").lowercase(Locale.ROOT)]
+ 
+     fun isCueSheet(name: String, mimeType: String?): Boolean {
+         val lower = name.lowercase(Locale.ROOT)
+@@ -80,12 +53,46 @@ internal object LocalAudioFileTypes {
+     }
+ }
+ 
+-internal val MediaStoreFallbackExtensions = listOf(
+-    "ape", "wv", "wma", "asf", "dsf", "dff", "ac3", "eac3", "ec3", "dts", "amr", "aiff", "aif", "aifc",
+-    "flac", "mp3", "mp2", "m4a", "m4b", "aac", "adts", "ogg", "oga", "opus", "wav", "wave", "mka",
+-    "fla", "alac", "bwf",
+-    "tta", "tak", "w64",
+-)
++// Audio extensions from the desktop scan policy plus Android-specific aliases.
++// Mixed containers such as .mp4 and .webm still need the provider to classify them as audio.
++private val AudioMimeByExtension = buildMap {
++    fun add(mime: String, vararg extensions: String) {
++        extensions.forEach { put(it, mime) }
++    }
++    add("audio/mpeg", "mp1", "mp2", "mp3", "mpa", "mpga")
++    add("audio/mp4", "m4a", "m4b", "m4r", "m4p", "alac")
++    add("audio/aac", "aac", "adts")
++    add("audio/mp4a-latm", "latm", "loas")
++    add("audio/ogg", "ogg", "oga", "spx")
++    add("audio/opus", "opus")
++    add("audio/flac", "flac", "fla")
++    add("audio/wav", "wav", "wave", "bwf", "rf64", "bw64")
++    add("audio/x-w64", "w64")
++    add("audio/aiff", "aiff", "aif", "aifc")
++    add("audio/basic", "au", "snd")
++    add("audio/x-caf", "caf")
++    add("audio/x-sox", "sox")
++    add("audio/x-voc", "voc")
++    add("audio/x-musepack", "mpc")
++    add("audio/ape", "ape")
++    add("audio/x-wavpack", "wv")
++    add("audio/x-tta", "tta")
++    add("audio/x-tak", "tak")
++    add("audio/x-ms-wma", "wma", "asf")
++    add("audio/dsf", "dsf")
++    add("audio/dff", "dff")
++    add("audio/x-matroska", "mka")
++    add("audio/webm", "weba")
++    add("audio/ac3", "ac3", "dd")
++    add("audio/eac3", "eac3", "ec3", "ddp")
++    add("audio/true-hd", "thd", "truehd")
++    add("audio/mlp", "mlp")
++    add("audio/vnd.dts", "dts")
++    add("audio/amr", "amr")
++    add("audio/amr-wb", "awb")
++}
++
++internal val MediaStoreFallbackExtensions = AudioMimeByExtension.keys.toList()
+ 
+ internal fun String?.isAudioMime(): Boolean {
+     val mime = normalizedMediaMime() ?: return false
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
+index 0dd1352..05733b1 100644
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
+@@ -1,6 +1,7 @@
+ package app.echo.android.data
+ 
+ import android.content.ContentResolver
++import android.content.res.AssetFileDescriptor
+ import android.media.MediaExtractor
+ import android.media.MediaFormat
+ import android.media.MediaMetadataRetriever
+@@ -24,28 +25,43 @@ fun readLocalAudioSampleRate(
+             } else null
+         },
+         format = {
+-            val extractor = MediaExtractor()
+-            try {
+-                resolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
+-                    // SAF providers may expose just a slice of a larger file.
+-                    if (asset.declaredLength < 0) extractor.setDataSource(asset.fileDescriptor)
+-                    else extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.declaredLength)
+-                    var rate: Int? = null
+-                    for (index in 0 until extractor.trackCount.coerceAtMost(16)) {
+-                        val track = extractor.getTrackFormat(index)
+-                        if (track.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true &&
+-                            track.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+-                            rate = track.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 }
+-                            if (rate != null) break
+-                        }
+-                    }
+-                    rate
+-                }
+-            } finally { extractor.release() }
++            resolver.openAssetFileDescriptor(uri, "r")?.use(::readLocalAudioStreamInfo)?.sampleRateHz
+         },
+     )
+ }
+ 
++internal data class LocalAudioStreamInfo(val sampleRateHz: Int?, val durationMs: Long?)
++
++internal fun readLocalAudioStreamInfo(asset: AssetFileDescriptor): LocalAudioStreamInfo? {
++    val extractor = MediaExtractor()
++    try {
++        // SAF providers can expose a slice of a larger file.
++        if (asset.declaredLength < 0) extractor.setDataSource(asset.fileDescriptor)
++        else extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.declaredLength)
++        var firstAudio: LocalAudioStreamInfo? = null
++        for (index in 0 until extractor.trackCount.coerceAtMost(16)) {
++            val track = extractor.getTrackFormat(index)
++            if (track.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") != true) continue
++            val rate = if (track.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
++                track.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 }
++            } else null
++            val duration = if (track.containsKey(MediaFormat.KEY_DURATION)) {
++                (track.getLong(MediaFormat.KEY_DURATION) / 1000).takeIf { it > 0 }
++            } else null
++            val info = LocalAudioStreamInfo(rate, duration)
++            if (rate != null) return info
++            if (firstAudio == null) firstAudio = info
++        }
++        return firstAudio
++    } catch (cancelled: CancellationException) {
++        throw cancelled
++    } catch (_: Exception) {
++        return null
++    } finally {
++        extractor.release()
++    }
++}
++
+ /** Failed/empty retriever metadata must not prevent the older extractor path. */
+ internal fun sampleRateWithFallback(metadata: () -> Int?, format: () -> Int?): Int? {
+     fun read(block: () -> Int?): Int? = try {
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
+index ababfee..189ff72 100644
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
+@@ -7,18 +7,22 @@ internal object LocalAudioTagReadPolicy {
+     fun prefersFileTags(mimeType: String?, fileNameOrUri: String?): Boolean {
+         if (LibraryWavTagPolicy.isWavContainer(mimeType, fileNameOrUri)) return true
+         val mime = mimeType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+-        if (mime in FileTagMimeTypes) return true
++        if (mime in FileTagMimeTypes || mime in Mp4MimeTypes) return true
+         val name = fileNameOrUri.orEmpty().lowercase(Locale.ROOT).substringBefore('?')
+         return FileTagExtensions.any { name.endsWith(".$it") || name.contains(".$it%") }
+     }
+ 
++    fun isMp4AudioFileName(fileName: String?): Boolean =
++        fileName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT) in Mp4Extensions
++
++    private val Mp4MimeTypes = setOf("audio/mp4", "audio/x-m4a", "audio/m4a", "video/mp4", "application/mp4", "audio/alac", "audio/x-alac")
++    private val Mp4Extensions = setOf("alac", "m4a", "m4b", "m4p", "m4r", "mp4")
+     private val FileTagMimeTypes = setOf(
+         "audio/flac", "audio/x-flac", "application/flac", "application/x-flac",
+         "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/mp2", "audio/aac", "audio/aac-adts",
+-        "audio/mp4", "audio/x-m4a", "audio/m4a", "video/mp4", "application/mp4",
+         "audio/ogg", "application/ogg", "audio/vorbis", "audio/opus",
+         "audio/ape", "audio/x-ape", "audio/x-monkeys-audio", "audio/x-wavpack", "audio/wavpack",
+         "audio/x-tta", "audio/tta", "audio/x-tak", "audio/tak",
+     )
+-    private val FileTagExtensions = listOf("flac", "fla", "alac", "ape", "wv", "tta", "tak", "mp3", "mp2", "aac", "adts", "wave", "m4a", "m4b", "mp4", "ogg", "oga", "opus")
++    private val FileTagExtensions = Mp4Extensions + listOf("flac", "fla", "ape", "wv", "tta", "tak", "mp3", "mp2", "aac", "adts", "wave", "ogg", "oga", "opus")
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+index a96da5d..b00d7e6 100644
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -17,6 +17,7 @@ import androidx.core.database.getIntOrNull
+ import androidx.core.database.getLongOrNull
+ import androidx.core.database.getStringOrNull
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.coroutineScope
+ import kotlin.coroutines.coroutineContext
+ 
+ class MediaStoreTrackScanner(
+@@ -24,6 +25,7 @@ class MediaStoreTrackScanner(
+ ) {
+     private val appContext = context.applicationContext
+     private val contentResolver: ContentResolver = appContext.contentResolver
++    private val fallbackMetadata by lazy { DocumentTreeTrackScanner(contentResolver) }
+     private val localArtworkStore = LocalArtworkStore(java.io.File(appContext.filesDir, "local-library-artwork"))
+ 
+     private var folderArtwork = FolderArtworkResolver(contentResolver, ::persistLocalArtwork)
+@@ -116,7 +118,58 @@ class MediaStoreTrackScanner(
+             onProgress(scannedCount, null)
+         }
+ 
+-        suspend fun consumeFullListing(listing: Cursor, collection: MediaStoreCollection): Boolean {
++        suspend fun enqueueTrack(
++            row: MediaStoreAudioRow,
++            reads: OrderedScanReads,
++            onReadError: suspend (Throwable) -> Unit,
++        ) {
++            val fileName = row.fileName
++            val folderCover = try {
++                folderArtwork.primaryDirectory(row.relativePath, fileName)
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (error: Exception) {
++                onReadError(error)
++                return
++            }
++            reads.enqueue(read = {
++                val track = row.toTrackEntity(existingTracks, readSampleRate, folderCover = folderCover)
++                val hadCue = cueChildrenByBase[track.id].orEmpty().isNotEmpty() ||
++                    CueScanState.isWholeFileCue(existingTracks[track.id]?.fingerprint)
++                val expansion = if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && hadCue) {
++                    CueExpansion.ReadFailed
++                } else {
++                    expandCueTracks(track, fileName, cueSheets, cueCatalog.isUncertain(track.relativePath) &&
++                        (track.id in existingTracks || cueChildrenByBase[track.id].orEmpty().isNotEmpty()))
++                }
++                track to expansion
++            }) consume@{ result ->
++                val (track, expansion) = result.getOrElse { error ->
++                    onReadError(error)
++                    return@consume
++                }
++                if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
++                    metadataReadFailures++
++                }
++                if (expansion !is CueExpansion.Success) {
++                    preserveFailedCue(track.id)
++                    return@consume
++                }
++                rememberAudio(track.relativePath, fileName)
++                val cue = fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty(), it)] }
++                cueCache?.remember(track.cueSourceFacts(), cue, expansion.tracks)
++                fileIdentities.add(track.relativePath, track.sizeBytes, track.dateModifiedSeconds, fileName, track.id)
++                expansion.tracks.forEach { item ->
++                    batch += item
++                    scannedCount++
++                    onProgress(scannedCount, item)
++                    if (batch.size >= safeBatchSize) flushBatch()
++                }
++            }
++        }
++
++        suspend fun consumeFullListing(listing: Cursor, collection: MediaStoreCollection): Boolean = coroutineScope {
++            val reads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(collection.volumeName))
+             var complete = true
+             val columns = MediaStoreColumns.from(listing)
+             while (listing.moveToNext()) {
+@@ -149,44 +202,27 @@ class MediaStoreTrackScanner(
+                             onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(options.rejectionReason(row.durationMs, row.sizeBytes, row.relativePath, row.fileName) ?: app.echo.android.model.library.LibraryScanSkipReason.Duration, row.fileName.orEmpty(), row.relativePath))
+                         onProgress(scannedCount, null)
+                         null
+-                    } else row.toTrackEntity(existingTracks, readSampleRate) to row.fileName
++                    } else row
+                 }.onFailure { error ->
+                     complete = false
+                     Log.w(TAG, "Skipping unreadable MediaStore audio row.", error)
+                 }.getOrNull() ?: continue
+-                val (track, fileName) = parsed
+-                if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
+-                    metadataReadFailures++
+-                    if (cueChildrenByBase[track.id].orEmpty().isNotEmpty() || CueScanState.isWholeFileCue(existingTracks[track.id]?.fingerprint)) {
+-                        preserveFailedCue(track.id)
+-                        continue
+-                    }
+-                }
+-                rememberAudio(track.relativePath, fileName)
+-                val expansion = expandCueTracks(track, fileName, cueSheets, cueCatalog.isUncertain(track.relativePath) &&
+-                    (track.id in existingTracks || cueChildrenByBase[track.id].orEmpty().isNotEmpty()))
+-                if (expansion is CueExpansion.ReadFailed) { preserveFailedCue(track.id); continue }
+-                cueCache?.remember(track.cueSourceFacts(), fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty(), it)] },
+-                    (expansion as CueExpansion.Success).tracks)
+-                fileIdentities.add(track.relativePath, track.sizeBytes, track.dateModifiedSeconds, fileName, track.id)
+-                (expansion as CueExpansion.Success).tracks.forEach { item ->
+-                    batch += item
+-                    scannedCount += 1
+-                    onProgress(scannedCount, item)
+-                    if (batch.size >= safeBatchSize) {
+-                        flushBatch()
+-                    }
++                enqueueTrack(parsed, reads) { error ->
++                    complete = false
++                    Log.w(TAG, "Skipping unreadable MediaStore audio row.", error)
+                 }
+             }
+-            return complete
++            reads.drain()
++            complete
+         }
+ 
+         suspend fun scanFallbackFiles(
+             collection: MediaStoreCollection,
+             volumeScope: MediaStoreVolumeScope,
+             relativePathPrefix: String?,
+-        ) {
+-            val filesUri = fallbackFilesUri(collection.volumeName) ?: return
++        ) = coroutineScope {
++            val reads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(collection.volumeName))
++            val filesUri = fallbackFilesUri(collection.volumeName) ?: return@coroutineScope
+             val (selection, selectionArgs) = fallbackFilesSelection(relativePathPrefix)
+             val cursor = try {
+                 contentResolver.queryForLibraryScan(filesUri, fallbackFilesProjection(), selection, selectionArgs, null)
+@@ -206,7 +242,7 @@ class MediaStoreTrackScanner(
+                     }
+                 }
+                 if (keep.isNotEmpty()) { onUnchangedIds(keep); onRetryIds(keep) }
+-                return
++                return@coroutineScope
+             }
+             cursor.use { listing ->
+                 estimatedTotal += listing.count.coerceAtLeast(0)
+@@ -256,7 +292,7 @@ class MediaStoreTrackScanner(
+                         row.fileName?.let { cueSheets[cueFolderKey(row.relativePath.orEmpty(), it)] }, existingTracks,
+                         cueCatalog.isUncertain(row.relativePath),
+                     ) else null
+-                    if (cached != null) {
++                    if (cached != null && cached.all { (existingTracks[it]?.durationMs ?: 0) > 0 }) {
+                         rememberAudio(row.relativePath, row.fileName)
+                         rememberFolderCover(cached, row.relativePath, row.fileName)
+                         fileIdentities.add(row.relativePath, row.sizeBytes, row.dateModifiedSeconds, row.fileName, trackId)
+@@ -267,7 +303,8 @@ class MediaStoreTrackScanner(
+                     }
+                     val existingFile = existingTracks[trackId]
+                     if (
+-                        existingFile != null && !CueScanState.isWholeFileCue(existingFile.fingerprint) &&
++                        existingFile != null && existingFile.durationMs > 0 &&
++                        !CueScanState.isWholeFileCue(existingFile.fingerprint) &&
+                         !cueCatalog.isUncertain(row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
+                         !(refreshCueMetadata) &&
+                         LibraryScanPolicy.isMediaStoreRowUnchanged(
+@@ -333,33 +370,18 @@ class MediaStoreTrackScanner(
+                             onProgress(scannedCount, null)
+                             null
+                         } else {
+-                            row.toTrackEntity(existingTracks, readSampleRate)
++                            row
+                         }
+                     }.onFailure { error ->
+                         Log.w(TAG, "Skipping unreadable MediaStore file audio row.", error)
+                     }.getOrNull() ?: continue
+-                    if (parsed.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
+-                        metadataReadFailures++
+-                        if (cueChildrenByBase[parsed.id].orEmpty().isNotEmpty() || CueScanState.isWholeFileCue(existingTracks[parsed.id]?.fingerprint)) {
+-                            preserveFailedCue(parsed.id)
+-                            continue
+-                        }
+-                    }
+-                    rememberAudio(parsed.relativePath, row.fileName)
+-                    val expansion = expandCueTracks(parsed, row.fileName, cueSheets, cueCatalog.isUncertain(parsed.relativePath) &&
+-                        (parsed.id in existingTracks || cueChildrenByBase[parsed.id].orEmpty().isNotEmpty()))
+-                    if (expansion is CueExpansion.ReadFailed) { preserveFailedCue(parsed.id); continue }
+-                    cueCache?.remember(parsed.cueSourceFacts(), row.fileName?.let { cueSheets[cueFolderKey(parsed.relativePath.orEmpty(), it)] },
+-                        (expansion as CueExpansion.Success).tracks)
+-                    fileIdentities.add(parsed.relativePath, parsed.sizeBytes, parsed.dateModifiedSeconds, row.fileName, parsed.id)
+-                    (expansion as CueExpansion.Success).tracks.forEach { item ->
+-                        batch += item
+-                        scannedCount += 1
+-                        onProgress(scannedCount, item)
+-                        if (batch.size >= safeBatchSize) flushBatch()
++                    enqueueTrack(parsed, reads) { error ->
++                        preserveFailedCue(parsed.libraryId())
++                        Log.w(TAG, "Skipping unreadable MediaStore file audio row.", error)
+                     }
+                 }
+             }
++            reads.drain()
+         }
+ 
+         // 只有全部查询成功的卷才算"完整扫过":null 游标(卷 provider 短暂不可用等)
+@@ -814,6 +836,7 @@ class MediaStoreTrackScanner(
+         existingTracks: Map<String, TrackFingerprint>,
+         readSampleRate: Boolean,
+         readMetadata: Boolean = true,
++        folderCover: String? = if (readMetadata) folderArtwork.primaryDirectory(relativePath, fileName) else null,
+     ): LibraryTrackEntity {
+         val trackId = libraryId()
+         val existingTrack = existingTracks[trackId]
+@@ -825,8 +848,7 @@ class MediaStoreTrackScanner(
+             artist = artist,
+             album = album,
+             albumArtist = albumArtist,
+-            artworkUri = (if (readMetadata) folderArtwork.primaryDirectory(relativePath, fileName) else null)
+-                ?: albumId?.let { "content://media/external/audio/albumart/$it" },
++            artworkUri = folderCover ?: albumId?.let { "content://media/external/audio/albumart/$it" },
+             durationMs = durationMs,
+             trackNumber = trackNumber,
+             discNumber = discNumber,
+@@ -841,6 +863,32 @@ class MediaStoreTrackScanner(
+         ).withFingerprint()
+         if (!readMetadata) return entity
+         try {
++            if (idPrefix == LibraryScanPolicy.MediaStoreFileIdPrefix && durationMs <= 0) {
++                val metadata = fallbackMetadata.readMetadata(
++                    Uri.parse(contentUri), readSampleRate, mimeType, fileName.orEmpty(), ::persistLocalArtwork,
++                )
++                val updated = entity.copy(
++                    title = metadata.title.takeUnlessUnknownMetadata() ?: title,
++                    artist = metadata.artist.takeUnlessUnknownMetadata() ?: artist,
++                    album = metadata.album.takeUnlessUnknownMetadata(),
++                    albumArtist = metadata.albumArtist.takeUnlessUnknownMetadata(),
++                    durationMs = metadata.durationMs,
++                    sampleRateHz = metadata.sampleRateHz ?: entity.sampleRateHz,
++                    trackNumber = metadata.trackNumber,
++                    discNumber = metadata.discNumber,
++                    year = metadata.year,
++                    genre = metadata.genre,
++                    composer = metadata.composer,
++                    musicRelationsJson = metadata.musicRelations.encoded(),
++                    embeddedRating = metadata.rating ?: 0.takeIf { metadata.readSucceeded },
++                    rating = metadata.rating ?: 0,
++                    artworkUri = metadata.artworkUri ?: entity.artworkUri,
++                    mimeType = metadata.verifiedMimeType ?: mimeType,
++                ).withInspectedMp4Codec().withFingerprint()
++                return if (metadata.readSucceeded) updated else updated.copy(
++                    fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,
++                )
++            }
+             if (LocalAudioContainerMetadata.supports(mimeType, fileName)) {
+                 val container = readScanMetadata(openMetadataInput(contentUri), LocalAudioContainerMetadata::read)
+                     ?: throw IOException("Cannot read audio container metadata")
+@@ -876,12 +924,12 @@ class MediaStoreTrackScanner(
+                 val tags = inspection.tags
+                 val ape = inspection.ape
+                 val updated = entity.withAudioTags(tags).copy(
+-                    mimeType = ape?.let { EchoApeMetadata.MimeType } ?: entity.mimeType,
++                    mimeType = inspection.verifiedMimeType ?: entity.mimeType,
+                     durationMs = ape?.durationMs ?: entity.durationMs,
+                     sampleRateHz = ape?.sampleRateHz?.takeIf { readSampleRate } ?: entity.sampleRateHz,
+                     embeddedRating = tags?.rating ?: 0,
+                     artworkUri = persistLocalArtwork(tags?.artworkBytes) ?: entity.artworkUri,
+-                ).withFingerprint()
++                ).withInspectedMp4Codec().withFingerprint()
+                 if (inspection.tailReadFailed) return updated.copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)
+                 updated
+             } else {
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+index 0e4d9e2..51e5d92 100644
+--- a/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp4TagReader.kt
+@@ -4,14 +4,14 @@ import java.io.InputStream
+ 
+ /** iTunes ilst metadata. Traverse atom headers and skip mdat instead of loading audio. */
+ internal object Mp4TagReader {
+-    fun read(input: InputStream): AudioTagFields? {
+-        val state = State()
++    fun read(input: InputStream, onAlac: (() -> Unit)? = null): AudioTagFields? {
++        val state = State(onAlac)
+         state.walk(input, 0)
+         return state.fields?.let { it.copy(musicRelations = musicRelationTags(state.relationFields).withFallback(it.musicRelations)) }
+             ?.takeUnless { it.isBlank() }
+     }
+ 
+-    private class State {
++    private class State(private val onAlac: (() -> Unit)?) {
+         var fields: AudioTagFields? = null
+         val relationFields = mutableListOf<Pair<String, String>>()
+         private var atoms = 0
+@@ -35,14 +35,31 @@ internal object Mp4TagReader {
+                 val body = TagSliceInput(input, bodySize)
+                 when (type) {
+                     "moov", "udta" -> walk(body, depth + 1)
++                    "trak", "mdia", "minf", "stbl" -> if (onAlac != null) walk(body, depth + 1)
+                     "meta" -> if (body.skipTagBytes(4)) walk(body, depth + 1)
+                     "ilst" -> readItems(body)
++                    "stsd" -> if (onAlac != null && depth == 5) inspectSampleDescriptions(body)
+                 }
+                 if (!body.skipTagBytes(body.remaining)) return
+                 if (size == 0L) return
+             }
+         }
+ 
++        private fun inspectSampleDescriptions(input: TagSliceInput) {
++            val entryCount = input.tagBytes(8)?.tagU32(4) ?: return
++            repeat(entryCount.coerceAtMost(4096).toInt()) {
++                if (atoms++ >= 4096) return
++                val header = input.tagBytes(8) ?: return
++                val size = header.tagU32(0) - 8
++                if (size < 0 || size > input.remaining) return
++                if (size >= 28 && header.decodeToString(4, 8) == "alac") {
++                    onAlac?.invoke()
++                    return
++                }
++                if (!input.skipTagBytes(size)) return
++            }
++        }
++
+         private fun readItems(input: TagSliceInput) {
+             while (input.remaining >= 8 && atoms++ < 4096) {
+                 val header = input.tagBytes(8) ?: return
+diff --git a/core/data/src/main/java/app/echo/android/data/OrderedScanReads.kt b/core/data/src/main/java/app/echo/android/data/OrderedScanReads.kt
+new file mode 100644
+index 0000000..390dc28
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/OrderedScanReads.kt
+@@ -0,0 +1,38 @@
++package app.echo.android.data
++
++import java.util.ArrayDeque
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Deferred
++import kotlinx.coroutines.async
++
++/** Workers only read files. The scan coroutine still owns caches, identity merges and Room writes. */
++internal class OrderedScanReads(
++    private val scope: CoroutineScope,
++    private val dispatcher: CoroutineDispatcher,
++) {
++    private val pending = ArrayDeque<suspend () -> Unit>()
++
++    suspend fun <T> enqueue(read: () -> T, consume: suspend (Result<T>) -> Unit) {
++        val result: Deferred<Result<T>> = scope.async(dispatcher) {
++            try {
++                Result.success(read())
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (error: Exception) {
++                Result.failure(error)
++            }
++        }
++        pending.addLast { consume(result.await()) }
++        if (pending.size >= Window) pending.removeFirst().invoke()
++    }
++
++    suspend fun drain() {
++        while (pending.isNotEmpty()) pending.removeFirst().invoke()
++    }
++
++    private companion object {
++        const val Window = 8
++    }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/TagInput.kt b/core/data/src/main/java/app/echo/android/data/TagInput.kt
+index 7e4e631..03d3769 100644
+--- a/core/data/src/main/java/app/echo/android/data/TagInput.kt
++++ b/core/data/src/main/java/app/echo/android/data/TagInput.kt
+@@ -36,10 +36,11 @@ internal fun InputStream.tagBytes(size: Int): ByteArray? {
+ 
+ internal fun InputStream.skipTagBytes(size: Long): Boolean {
+     var remaining = size
+-    val buffer = ByteArray(8192)
++    var scratch: ByteArray? = null
+     while (remaining > 0) {
+         val skipped = skip(remaining)
+         if (skipped > 0) remaining -= skipped else {
++            val buffer = scratch ?: ByteArray(8192).also { scratch = it }
+             val count = read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+             if (count < 0) return false
+             if (count == 0) {
+diff --git a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
+index 6662327..831fc2d 100644
+--- a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReadRegressionTest.kt
+@@ -144,6 +144,21 @@ class EmbeddedTagReadRegressionTest {
+         assertNull(read(bytes))
+     }
+ 
++    @Test fun mp4InspectionIdentifiesAlacBySampleEntryEvenWithoutTags() {
++        fun stsd(entry: ByteArray) = atom("stsd", be(0) + be(1) + entry)
++        fun inspect(description: ByteArray): AudioTagInspection {
++            val track = atom("trak", atom("mdia", atom("minf", atom("stbl", description))))
++            val bytes = atom("ftyp", ByteArray(8)) + atom("mdat", "alac".toByteArray()) + atom("moov", track)
++            return inspectLocalAudioTags(bytes.inputStream())
++        }
++
++        val alac = inspect(stsd(atom("alac", ByteArray(28))))
++        assertEquals("audio/alac", alac.verifiedMimeType)
++        assertNull(alac.tags)
++        assertNull(inspect(stsd(atom("mp4a", ByteArray(28)))).verifiedMimeType)
++        assertNull(inspect(stsd(be(100) + "alac".toByteArray())).verifiedMimeType)
++    }
++
+     @Test fun opusCommentsCanContinueAcrossPagesAndKeepAllArtists() {
+         val packet = "OpusTags".toByteArray() + comments("TITLE=Song", "ARTIST=A", "ARTIST=B", "LYRICS=" + "词".repeat(120))
+         assertTrue(packet.size > 255)
+diff --git a/core/data/src/test/java/app/echo/android/data/ExtendedScanFormatsTest.kt b/core/data/src/test/java/app/echo/android/data/ExtendedScanFormatsTest.kt
+new file mode 100644
+index 0000000..d41b060
+--- /dev/null
++++ b/core/data/src/test/java/app/echo/android/data/ExtendedScanFormatsTest.kt
+@@ -0,0 +1,99 @@
++package app.echo.android.data
++
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ExtendedScanFormatsTest {
++    @Test
++    fun audioAliasesAreSharedByFolderAndMediaStoreDiscovery() {
++        val names = mapOf(
++            "CAF" to "audio/x-caf", "SND" to "audio/basic", "RF64" to "audio/wav", "BW64" to "audio/wav",
++            "M4R" to "audio/mp4", "MPGA" to "audio/mpeg", "WEBa" to "audio/webm", "AWB" to "audio/amr-wb",
++            "LOAS" to "audio/mp4a-latm", "DDP" to "audio/eac3", "MLP" to "audio/mlp",
++            "SOX" to "audio/x-sox", "VOC" to "audio/x-voc", "MPC" to "audio/x-musepack",
++        )
++        for ((extension, mime) in names) {
++            val name = "song.$extension"
++            assertTrue(LocalAudioFileTypes.isSupported(name, "application/octet-stream"))
++            assertEquals(mime, LocalAudioFileTypes.resolvedMimeType(name, null))
++            assertTrue(extension.lowercase() in MediaStoreFallbackExtensions)
++        }
++        assertFalse(LocalAudioFileTypes.isSupported("movie.webm", "video/webm"))
++        assertFalse(LocalAudioFileTypes.isSupported("movie.mp4", "application/octet-stream"))
++        assertTrue(LocalAudioFileTypes.isSupported("audiobook.mp4", "audio/mp4"))
++        assertFalse(LocalAudioFileTypes.isSupported("album.cue", "audio/x-cue"))
++    }
++
++    @Test
++    fun cafMeasuresPcmWithoutOpeningAudioPayload() {
++        val audio = cafDescription(bytesPerPacket = 4, framesPerPacket = 1)
++        audio.put("data".toByteArray()).putLong(4 + 4 * 48_000L)
++        assertHeader(audio, 1000L, "audio/x-caf")
++    }
++
++    @Test
++    fun cafUsesValidFrameCountForVariablePackets() {
++        val audio = cafDescription(bytesPerPacket = 0, framesPerPacket = 1024)
++        audio.put("pakt".toByteArray()).putLong(24L)
++            .putLong(24L).putLong(24_000L).putInt(0).putInt(0)
++        assertHeader(audio, 500L, "audio/x-caf")
++        assertNull(LocalAudioContainerMetadata.read(audio.array().copyOf(55).inputStream()))
++    }
++
++    @Test
++    fun auMeasuresSignedPcmAndRejectsUnknownEncoding() {
++        val audio = ByteBuffer.allocate(24).put(".snd".toByteArray())
++            .putInt(24).putInt(48_000 * 4).putInt(3).putInt(48_000).putInt(2)
++        assertHeader(audio, 1000L, "audio/basic")
++        audio.putInt(12, 90)
++        assertNull(LocalAudioContainerMetadata.read(audio.array().inputStream()))
++    }
++
++    @Test
++    fun bw64AndRf64ReadWaveDurationAndInfoFromTheSameHeader() {
++        for (signature in listOf("BW64", "RF64")) {
++            val dataSize = 96_000L
++            val header = ByteBuffer.allocate(106).order(ByteOrder.LITTLE_ENDIAN)
++                .put(signature.toByteArray()).putInt(-1).put("WAVEds64".toByteArray()).putInt(28)
++                .putLong(98 + dataSize).putLong(dataSize).putLong(48_000).putInt(0)
++                .put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
++                .putInt(48_000).putInt(96_000).putShort(2).putShort(16)
++                .put("LIST".toByteArray()).putInt(18).put("INFOINAM".toByteArray()).putInt(6)
++                .put(byteArrayOf(84, 114, 97, 99, 107, 0))
++                .put("data".toByteArray()).putInt(-1).array()
++            val info = requireNotNull(LocalAudioContainerMetadata.read(header.inputStream()))
++            assertEquals(1000L, info.durationMs)
++            assertEquals(48_000, info.sampleRateHz)
++            assertEquals("Track", readLocalAudioTags(header.inputStream())?.title)
++        }
++    }
++
++    @Test
++    fun soxMeasuresInterleavedSamplesInBothByteOrders() {
++        for ((signature, order) in listOf(".SoX" to ByteOrder.LITTLE_ENDIAN, "XoS." to ByteOrder.BIG_ENDIAN)) {
++            val audio = ByteBuffer.allocate(32).order(order).put(signature.toByteArray())
++                .putInt(28).putLong(96_000).putDouble(48_000.0).putInt(2).putInt(0)
++            assertHeader(audio, 1000L, "audio/x-sox")
++            audio.putLong(8, 96_001)
++            assertNull(LocalAudioContainerMetadata.read(audio.array().inputStream()))
++        }
++    }
++
++    private fun cafDescription(bytesPerPacket: Int, framesPerPacket: Int): ByteBuffer =
++        ByteBuffer.allocate(100).put("caff".toByteArray()).putInt(0x10000)
++            .put("desc".toByteArray()).putLong(32L)
++            .putDouble(48_000.0).put("lpcm".toByteArray()).putInt(0)
++            .putInt(bytesPerPacket).putInt(framesPerPacket).putInt(2).putInt(16)
++
++    private fun assertHeader(bytes: ByteBuffer, durationMs: Long, mime: String) {
++        val info = requireNotNull(LocalAudioContainerMetadata.read(bytes.array().copyOf(bytes.position()).inputStream()))
++        assertEquals(durationMs, info.durationMs)
++        assertEquals(48_000, info.sampleRateHz)
++        assertEquals(mime, info.mimeType)
++    }
++}
+diff --git a/core/data/src/test/java/app/echo/android/data/OrderedScanReadsTest.kt b/core/data/src/test/java/app/echo/android/data/OrderedScanReadsTest.kt
+new file mode 100644
+index 0000000..a877ce0
+--- /dev/null
++++ b/core/data/src/test/java/app/echo/android/data/OrderedScanReadsTest.kt
+@@ -0,0 +1,49 @@
++package app.echo.android.data
++
++import java.io.IOException
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import kotlinx.coroutines.asCoroutineDispatcher
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class OrderedScanReadsTest {
++    @Test
++    fun leavesHalfTheProcessorsForPlaybackAndCapsTheReadPool() {
++        assertEquals(listOf(1, 1, 2, 4, 4), listOf(1, 2, 4, 8, 32).map(::scanMetadataParallelism))
++    }
++
++    @Test
++    fun readsOverlapAndResultsKeepOrderAfterAFileFails() {
++        Executors.newFixedThreadPool(2).asCoroutineDispatcher().use { dispatcher ->
++            runBlocking {
++                val reads = OrderedScanReads(this, dispatcher)
++                val secondFinished = CountDownLatch(1)
++                val results = mutableListOf<Int>()
++                reads.enqueue(
++                    read = {
++                        check(secondFinished.await(2, TimeUnit.SECONDS))
++                        1
++                    },
++                    consume = { results += it.getOrThrow() },
++                )
++                reads.enqueue(
++                    read = {
++                        secondFinished.countDown()
++                        throw IOException("unreadable")
++                    },
++                    consume = {
++                        assertTrue(it.exceptionOrNull() is IOException)
++                        results += 2
++                    },
++                )
++                reads.enqueue(read = { 3 }, consume = { results += it.getOrThrow() })
++                reads.drain()
++                assertEquals(listOf(1, 2, 3), results)
++            }
++        }
++    }
++}
+diff --git a/core/data/src/test/java/app/echo/android/data/TakCueLibraryTest.kt b/core/data/src/test/java/app/echo/android/data/TakCueLibraryTest.kt
+new file mode 100644
+index 0000000..689dec1
+--- /dev/null
++++ b/core/data/src/test/java/app/echo/android/data/TakCueLibraryTest.kt
+@@ -0,0 +1,69 @@
++package app.echo.android.data
++
++import app.echo.android.model.library.CueClipRangeUs
++import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.library.EchoTrack
++import app.echo.android.model.library.LibrarySource
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import org.junit.Assert.*
++import org.junit.Test
++
++class TakCueLibraryTest {
++    @Test fun externalWavReferenceSelectsOnlyAnUnambiguousTakImage() {
++        val sheet = requireNotNull(CueSheetParser.parseText(cue))
++        val matched = sheet.forDirectoryAudio(listOf("Disc.TAK"), "Disc.cue")
++        assertEquals(setOf("Disc.TAK"), matched.keys)
++        assertTrue(sheet.forDirectoryAudio(listOf("Disc.TAK", "Disc.flac"), "Disc.cue").isEmpty())
++        assertEquals(setOf("Disc.wav"), sheet.forDirectoryAudio(listOf("Disc.wav", "Disc.TAK"), "Disc.cue").keys)
++        val rows = image().splitByCue(matched.getValue("Disc.TAK"), "Disc.TAK")
++        assertEquals(listOf("saf:disc#cue:1", "saf:disc#cue:2"), rows.map { it.id })
++        assertEquals(listOf(44_100, 44_100), rows.map { it.sampleRateHz })
++        assertEquals(CueClipRangeUs(13_333L, 226_666L), CueSheetPolicy.clipRangeUs(rows.first().contentUri))
++        assertEquals(CueClipRangeUs(226_666L, null), CueSheetPolicy.clipRangeUs(rows.last().contentUri))
++        assertEquals("content://audio/disc", CueSheetPolicy.playbackUri(rows.last().contentUri))
++        assertEquals(9_500L, rows.last().clipEndMs)
++    }
++
++    @Test fun embeddedApeCueAcceptsBomPaddingAndId3AndUsesOnePhysicalTimeline() {
++        val embedded = "\uFEFF" + cue.replace("TRACK 02 AUDIO", "FILE \"placeholder.tak\" WAVE\nTRACK 02 AUDIO") + "\u0000"
++        val header = requireNotNull(javaClass.getResourceAsStream("/audio-scan/sample.tak.header")).use { it.readBytes() }
++        val metadata = requireNotNull(LocalAudioContainerMetadata.read(header.inputStream()))
++        val bytes = header + apeCue(embedded) + ByteArray(128).also { "TAG".toByteArray().copyInto(it) }
++        val stream = object : java.io.ByteArrayInputStream(bytes), TagTailReader {
++            override fun tail(count: Int) = if (count > bytes.size) null else bytes.copyOfRange(bytes.size - count, bytes.size)
++        }
++        val sheet = requireNotNull(ApeTagReader.readCueChecked(stream))
++        assertEquals(9_500L, metadata.durationMs)
++        assertEquals(44_100, metadata.sampleRateHz)
++        assertEquals(listOf("夜空", "Second"), sheet.tracks.map { it.title })
++        assertNull(sheet.fileName)
++        assertEquals(226_666L, sheet.tracks.first().endUs)
++        assertEquals(listOf(213L, 9274L), image().splitByCue(sheet).map { it.durationMs })
++    }
++
++    private fun image() = EchoTrack(
++        "saf:disc", "content://audio/disc", "Disc", "Artist", durationMs = 9500,
++        mimeType = "audio/x-tak", sampleRateHz = 44_100, source = LibrarySource.Saf, fileName = "Disc.TAK",
++    ).toLibraryTrackEntity()
++
++    private fun apeCue(text: String): ByteArray {
++        val value = text.toByteArray()
++        val key = "CUESHEET\u0000".toByteArray()
++        val size = 8 + key.size + value.size + 32
++        return ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
++            .putInt(value.size).putInt(0).put(key).put(value).put("APETAGEX".toByteArray())
++            .putInt(2000).putInt(size).putInt(1).putInt(0).putLong(0).array()
++    }
++
++    private val cue = """
++        TITLE "Disc"
++        FILE "Disc.wav" WAVE
++          TRACK 01 AUDIO
++            TITLE "夜空"
++            INDEX 01 00:00:01
++          TRACK 02 AUDIO
++            TITLE "Second"
++            INDEX 01 00:00:17
++    """.trimIndent()
++}
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+index e4827f7..e422727 100644
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+@@ -16,4 +16,6 @@ data class CueSheetTrack(
+     val startMs: Long,
+     val endMs: Long = 0L,
+     val fileName: String? = null,
++    val startUs: Long? = null,
++    val endUs: Long? = null,
+ )
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+index 673d2fa..fa591da 100644
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+@@ -5,6 +5,8 @@ object CueSheetPolicy {
+     const val CueUriFragment = "echo-cue"
+     const val MaxTracks = 4096
+     const val MaxCueBytes = 256 * 1024
++    val LosslessReplacementExtensions = listOf("flac", "fla", "ape", "wv", "tak")
++    private val TimedFragment = Regex("""echo-cue=\d+&us=(\d+):(\d+)""")
+ 
+     fun cueTrackId(baseId: String, number: Int): String = "$baseId$CueSuffix$number"
+ 
+@@ -15,13 +17,29 @@ object CueSheetPolicy {
+         return if (index < 0) id else id.substring(0, index)
+     }
+ 
+-    fun contentUri(baseUri: String, number: Int): String {
++    fun contentUri(baseUri: String, number: Int, clip: CueClipRangeUs? = null): String {
+         val trimmed = baseUri.substringBefore('#')
+-        return "$trimmed#$CueUriFragment=$number"
++        val timing = clip?.let { "&us=${it.startUs}:${it.endUs ?: 0}" }.orEmpty()
++        return "$trimmed#$CueUriFragment=$number$timing"
+     }
+ 
+     fun playbackUri(contentUri: String): String = contentUri.substringBefore('#')
+ 
++    fun clipRangeUs(contentUri: String): CueClipRangeUs? {
++        val match = TimedFragment.matchEntire(contentUri.substringAfter('#', "")) ?: return null
++        val start = match.groupValues[1].toLongOrNull() ?: return null
++        val end = match.groupValues[2].toLongOrNull() ?: return null
++        return CueClipRangeUs(start, end.takeIf { it > 0 }).takeIf { end == 0L || end > start }
++    }
++
++    /** The indexed millisecond timestamps truncate 75 Hz CUE frames. Recover the original frame. */
++    fun frameTimeUs(timeMs: Long): Long? {
++        if (timeMs !in 0..(Long.MAX_VALUE / 1000 - 1000)) return null
++        val frameOfSecond = (timeMs % 1000 * 75 + 999) / 1000
++        val timeUs = timeMs / 1000 * 1_000_000 + frameOfSecond * 1_000_000 / 75
++        return timeUs.takeIf { it / 1000 == timeMs }
++    }
++
+     fun withEndTimes(tracks: List<CueSheetTrack>, fileDurationMs: Long): List<CueSheetTrack> {
+         if (tracks.isEmpty()) return emptyList()
+         val duration = fileDurationMs.coerceAtLeast(0L)
+@@ -33,11 +51,17 @@ object CueSheetPolicy {
+                 (track.endMs != 0L && track.endMs <= track.startMs)) return emptyList()
+         }
+         return tracks.mapIndexed { index, track ->
+-            val nextStart = tracks.getOrNull(index + 1)?.startMs
++            val next = tracks.getOrNull(index + 1)
++            val nextStart = next?.startMs
+             val end = listOfNotNull(
+                 nextStart, track.endMs.takeIf { it > 0L }, duration.takeIf { it > 0L },
+             ).minOrNull() ?: 0L
+-            track.copy(endMs = end)
++            val exactEnd = when {
++                nextStart == end -> next.startUs
++                track.endMs == end -> track.endUs
++                else -> null
++            }
++            track.copy(endMs = end, endUs = exactEnd)
+         }
+     }
+ 
+@@ -69,14 +93,17 @@ object CueSheetPolicy {
+         val sameCaseFold = audioNames.filter { it.equals(wanted, ignoreCase = true) }
+         if (sameCaseFold.isNotEmpty()) return sameCaseFold.singleOrNull()
+         // Only the known lossless replacement is safe; unrelated files do not disable it.
+-        if (wanted.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) !in setOf("wav", "wave", "cue")) return null
++        if (!allowsLosslessReplacement(wanted)) return null
+         val stem = wanted.substringBeforeLast('.')
+         return audioNames.filter {
+             it.substringBeforeLast('.').equals(stem, true) &&
+-                it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in setOf("flac", "fla", "ape", "wv")
++                it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in LosslessReplacementExtensions
+         }.singleOrNull()
+     }
+ 
++    fun allowsLosslessReplacement(name: String): Boolean =
++        name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in listOf("wav", "wave", "cue")
++
+     /** Same-directory references only: never silently relocate absolute or parent paths. */
+     fun localAudioName(fileName: String?): String? {
+         var name = fileName?.trim()?.replace('\\', '/') ?: return null
+@@ -89,3 +116,6 @@ object CueSheetPolicy {
+         return (totalFrames * 1000L) / 75L
+     }
+ }
++
++/** A null end uses the decoder's physical end of stream. */
++data class CueClipRangeUs(val startUs: Long, val endUs: Long?)
+diff --git a/core/playback/build.gradle.kts b/core/playback/build.gradle.kts
+index 470d2c3..1aa5896 100644
+--- a/core/playback/build.gradle.kts
++++ b/core/playback/build.gradle.kts
+@@ -2,6 +2,8 @@ plugins {
+     alias(libs.plugins.android.library)
+ }
+ 
++val ffmpegWorkDirectory = rootProject.layout.buildDirectory.dir("playback/ffmpeg")
++
+ android {
+     namespace = "app.echo.android.playback"
+     compileSdk = 37
+@@ -19,7 +21,7 @@ android {
+                 arguments += listOf(
+                     "-DANDROID_STL=c++_static",
+                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+-                    "-DECHO_FFMPEG_ROOT=${layout.buildDirectory.dir("ffmpeg/native").get().asFile}",
++                    "-DECHO_FFMPEG_ROOT=${ffmpegWorkDirectory.get().dir("native").asFile}",
+                 )
+             }
+         }
+@@ -58,8 +60,8 @@ val buildFfmpeg by tasks.registering(Exec::class) {
+     inputs.file(script)
+     inputs.property("ndkVersion", android.ndkVersion!!)
+     inputs.property("host", System.getProperty("os.name") + System.getProperty("os.arch"))
+-    outputs.dir(layout.buildDirectory.dir("ffmpeg/native"))
+-    val workDirectory = layout.buildDirectory.dir("ffmpeg").get().asFile
++    outputs.dir(ffmpegWorkDirectory.map { it.dir("native") })
++    val workDirectory = ffmpegWorkDirectory.get().asFile
+     if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+         val launcher = file("scripts/build-ffmpeg-wsl.sh")
+         val distribution = providers.gradleProperty("echoFfmpegWslDistribution").orNull
+diff --git a/core/playback/src/androidTest/java/androidx/media3/decoder/ffmpeg/FfmpegIntegerPcmTest.java b/core/playback/src/androidTest/java/androidx/media3/decoder/ffmpeg/FfmpegIntegerPcmTest.java
+index c2f8504..d55a7b9 100644
+--- a/core/playback/src/androidTest/java/androidx/media3/decoder/ffmpeg/FfmpegIntegerPcmTest.java
++++ b/core/playback/src/androidTest/java/androidx/media3/decoder/ffmpeg/FfmpegIntegerPcmTest.java
+@@ -57,7 +57,7 @@ public class FfmpegIntegerPcmTest {
+             }
+             output.data.rewind();
+             byte[] usb = new byte[expected.length() * (bits / 8)];
+-            UsbBitPerfectPacker.INSTANCE.pack(output.data, 4, bits, false, bits, bits / 8, usb, 1);
++            UsbBitPerfectPacker.INSTANCE.pack(output.data, 4, bits, false, bits, bits / 8, usb, 1, 0);
+             for (int i = 0; i < expected.length(); i++) {
+               for (int b = 0; b < bits / 8; b++) {
+                 assertEquals((byte)(expected.getInt(i) >> (b * 8)), usb[i * (bits / 8) + b]);
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/EchoTakCuePlaybackTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/EchoTakCuePlaybackTest.kt
+new file mode 100644
+index 0000000..0d6cdb5
+--- /dev/null
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/EchoTakCuePlaybackTest.kt
+@@ -0,0 +1,105 @@
++package app.echo.android.playback
++
++import androidx.media3.common.C
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.ExoPlayer
++import androidx.media3.exoplayer.audio.TeeAudioProcessor
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import app.echo.android.model.library.CueClipRangeUs
++import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.playback.EchoTrackRef
++import java.io.ByteArrayOutputStream
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.security.MessageDigest
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++@UnstableApi
++@RunWith(AndroidJUnit4::class)
++class EchoTakCuePlaybackTest {
++    @Test fun adjacentTakCueTracksMatchReferencePcm() {
++        assertTakSlice(false, 77616, "1c59f75c59c59f4c294d4ceb08fbbec1084fafd621901a6f1a15374601f011fb")
++    }
++
++    @Test fun startingWithASeekUsesTheSelectedTrackRelativeClock() {
++        assertTakSlice(true, 39100, "dd20043196a6e234b4bcbc71be3e475f080d44acc155d13dd4eef8ba29d6a3b3")
++    }
++
++    private fun assertTakSlice(seek: Boolean, expectedBytes: Int, expectedHash: String) {
++        val runner = InstrumentationRegistry.getInstrumentation()
++        val done = CountDownLatch(1)
++        val pcm = ByteArrayOutputStream()
++        var error: PlaybackException? = null
++        var player: ExoPlayer? = null
++        try {
++            runner.runOnMainSync {
++                EchoPlaybackProcessRuntime.setUsbOutputMode(false, false)
++                val tee = TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
++                    private var pcmEncoding = C.ENCODING_INVALID
++                    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
++                        assertEquals(44_100, sampleRateHz)
++                        assertEquals(2, channelCount)
++                        pcmEncoding = encoding
++                    }
++                    override fun handleBuffer(buffer: ByteBuffer) {
++                        buffer.order(ByteOrder.nativeOrder())
++                        while (buffer.hasRemaining()) {
++                            val sample = when (pcmEncoding) {
++                                C.ENCODING_PCM_FLOAT -> (buffer.float * 32768f).toInt()
++                                C.ENCODING_PCM_16BIT -> buffer.short.toInt()
++                                else -> throw AssertionError("Unexpected TAK output encoding: $pcmEncoding")
++                            }
++                            pcm.write(sample and 255)
++                            pcm.write((sample ushr 8) and 255)
++                        }
++                    }
++                })
++                val playback = ExoPlayer.Builder(runner.context)
++                    .setMediaSourceFactory(EchoRadioMediaSourceFactory(runner.context))
++                    .setRenderersFactory(EchoRenderersFactory(runner.context, tee)).build()
++                player = playback
++                playback.volume = 0f
++                playback.addListener(object : Player.Listener {
++                    override fun onPlaybackStateChanged(state: Int) {
++                        if (state == Player.STATE_ENDED) done.countDown()
++                    }
++                    override fun onPlayerError(e: PlaybackException) {
++                        error = e
++                        done.countDown()
++                    }
++                })
++                val first = track(1, 13_333L, 226_666L).toMediaItem()
++                val second = track(2, 226_666L, 453_333L).toMediaItem()
++                assertEquals(226_666L, second.clippingConfiguration.startPositionUs)
++                assertEquals(second.clippingConfiguration, second.toEchoTrackRef().toMediaItem().clippingConfiguration)
++                playback.setMediaItems(listOf(first, second), if (seek) 1 else 0, if (seek) 5L else 0L)
++                playback.prepare()
++                playback.play()
++            }
++            assertTrue("TAK CUE playback timed out", done.await(8, TimeUnit.SECONDS))
++            assertNull(error)
++            val bytes = pcm.toByteArray()
++            assertEquals(expectedBytes, bytes.size)
++            // FFmpeg PCM for the same physical sample ranges in format-smoke/sample.tak.
++            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
++            assertEquals(expectedHash, hash)
++        } finally {
++            runner.runOnMainSync { player?.release() }
++        }
++    }
++
++    private fun track(number: Int, startUs: Long, endUs: Long): EchoTrackRef {
++        val uri = CueSheetPolicy.contentUri("asset:///format-smoke/sample.tak", number, CueClipRangeUs(startUs, endUs))
++        return EchoTrackRef(
++            "tak#cue:$number", uri, "Part $number", "Fixture",
++            clipStartMs = startUs / 1000, clipEndMs = endUs / 1000,
++        )
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackCatalog.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackCatalog.kt
+index 514cead..8af3af1 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackCatalog.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackCatalog.kt
+@@ -144,7 +144,7 @@ fun EchoPlaybackBrowseItem.toMediaItem(): MediaItem {
+     if (playable) {
+         playUri?.takeIf { it.isNotBlank() }?.let { uri ->
+             builder.setUri(CueSheetPolicy.playbackUri(uri))
+-            builder.applyClip(clipStartMs, clipEndMs)
++            builder.applyClip(clipStartMs, clipEndMs, persistUri ?: uri)
+         }
+     }
+     return builder.build()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+index 5a27ffb..ddd7aed 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+@@ -61,7 +61,7 @@ fun EchoTrackRef.toMediaItem(): MediaItem =
+     MediaItem.Builder()
+         .setMediaId(id)
+         .setUri(Uri.parse(CueSheetPolicy.playbackUri(accountScopedSubsonicUri(uri, id))))
+-        .apply { applyClip(clipStartMs, clipEndMs) }
++        .apply { applyClip(clipStartMs, clipEndMs, uri) }
+         .setMediaMetadata(
+             androidx.media3.common.MediaMetadata.Builder()
+                 .setTitle(title)
+@@ -114,7 +114,7 @@ fun EchoTrack.toMediaItem(): MediaItem {
+     return MediaItem.Builder()
+         .setMediaId(id)
+         .setUri(Uri.parse(CueSheetPolicy.playbackUri(accountScopedSubsonicUri(uri, id))))
+-        .apply { applyClip(clipStartMs, clipEndMs) }
++        .apply { applyClip(clipStartMs, clipEndMs, uri) }
+         .setMediaMetadata(
+             androidx.media3.common.MediaMetadata.Builder()
+                 .setTitle(title)
+@@ -485,7 +485,7 @@ internal fun playbackItemExtras(
+     clipEndMs: Long = 0L,
+ ): Bundle? {
+     val extras = Bundle()
+-    if (persistUri.isNotBlank() && persistUri != playUri) {
++    if (persistUri.isNotBlank() && (persistUri != playUri || CueSheetPolicy.clipRangeUs(persistUri) != null)) {
+         extras.putString(EchoPlaybackPersistUriExtra, persistUri)
+     }
+     if (artworkUri.isNullOrBlank() && playUri.isNotBlank()) {
+@@ -500,7 +500,13 @@ internal fun playbackItemExtras(
+     return extras.takeIf { !it.isEmpty }
+ }
+ 
+-internal fun MediaItem.Builder.applyClip(startMs: Long, endMs: Long): MediaItem.Builder {
++internal fun MediaItem.Builder.applyClip(startMs: Long, endMs: Long, cueUri: String? = null): MediaItem.Builder {
++    val exact = cueUri?.let(CueSheetPolicy::clipRangeUs)
++    if (exact != null) {
++        val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionUs(exact.startUs)
++        exact.endUs?.let(clipping::setEndPositionUs)
++        return setClippingConfiguration(clipping.build())
++    }
+     if (startMs <= 0L && endMs <= 0L) return this
+     val clipping = MediaItem.ClippingConfiguration.Builder()
+         .setStartPositionMs(startMs.coerceAtLeast(0L))
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt b/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
+new file mode 100644
+index 0000000..8e03602
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
+@@ -0,0 +1,24 @@
++package app.echo.android.data
++
++import androidx.room.withTransaction
++import app.echo.android.model.library.LibraryTrackFilter
++import app.echo.android.model.library.LibraryTrackSortMode
++
++/** Bounded Flutter pages share the native library's filters, indexes and stable ID ordering. */
++suspend fun EchoLibraryDatabase.localBrowsePage(
++    query: String,
++    offset: Int,
++    limit: Int,
++    sort: LibraryTrackSortMode,
++    filter: LibraryTrackFilter,
++): Pair<List<LibraryTrackEntity>, Int> = withTransaction {
++    val dao = trackDao()
++    val count = dao.queryTrackCount(LibraryTrackQueryBuilder.boundQuery(
++        query, null, sort, filter = filter, countOnly = true,
++    ))
++    val rows = if (offset >= count) emptyList() else dao.queryOrderedTrackWindow(
++        LibraryTrackQueryBuilder.boundQuery(query, null, sort, idsOnly = true,
++            limit = limit, offset = offset, filter = filter),
++    )
++    rows to count
++}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_tile_usb">ECHO USB 獨佔</string>
+    <string name="echo_tile_sleep">ECHO 睡眠定時</string>
+    <string name="echo_tile_on">已開啟</string>
+    <string name="echo_tile_usb_system">系統輸出</string>
+    <string name="echo_tile_off">已關閉</string>
+    <string name="echo_tile_sleep_end">播完本曲</string>
+    <string name="echo_tile_sleep_remaining">剩餘 %1$d 分鐘</string>
+</resources>

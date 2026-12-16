@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ECHO Afterglow</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<script src="../../third_party/jizura/jizura.js"></script>
+<script>
+/* 「Afterglow」宿主页：JIZURA 引擎按 ECHO 给的同步歌词与播放时钟出画面，控件由 Flutter 叠在上面。
+ *
+ * Flutter → 页面：echo.load({key, lyrics, title, artist, duration, roll, loop, options})、
+ *                 echo.clock({pos, playing, rate})、echo.active(bool)。Android 用 runJavaScript 调用；网页经 postMessage
+ *                 发 {echo: 方法名, data}。「换一版」由 Flutter 把 roll 加一后重发 load；loop 为 true 时时钟按整段循环
+ *                 （设置页预览）。options 见下方 DEFAULTS，对应「设置 → 歌词 → Afterglow」。
+ * 页面 → Flutter：{type: 'ready' | 'look' | 'scheme' | 'perf', …}，经 EchoHost 通道或 parent.postMessage。
+ *
+ * 性能：引擎的动作按「コマ」步进（每秒 8 或 12 张，其余方案 60 张），同一步内画面不变，只在步进时重画；
+ * 暂停、离屏或页面隐藏时停表。自动画质以较轻的画布起步，再按绘制耗时和后续回调间隔降分辨率、关模糊。 */
+(() => {
+'use strict';
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d', { alpha: false });
+const renderer = new J.Renderer();
+const HUD_CHARS = '0123456789:./-_()【】・No.LYRICRECUNTITLEDXYlinebpminterlude—─／ ';
+
+const send = msg => {
+  const s = JSON.stringify(msg);
+  if (window.EchoHost && window.EchoHost.postMessage) window.EchoHost.postMessage(s);
+  else if (window.parent !== window) window.parent.postMessage({ jizura: msg }, '*');
+};
+
+/* 设计空间：短边 1080，长边按画面比例 */
+const baseDesign = J.designSize;
+J.designSize = a => {
+  if (a !== 'echo') return baseDesign(a);
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight), even = v => Math.round(v / 2) * 2;
+  return h >= w ? [1080, even(1080 * h / w)] : [even(1080 * w / h), 1080];
+};
+
+/* ---------- 时钟：Flutter 给锚点，页面本地推算 ---------- */
+let clock = { pos: 0, playing: false, rate: 1, at: performance.now() };
+const rawNow = ts => clock.playing ? clock.pos + Math.max(0, ts - clock.at) / 1000 * clock.rate : clock.pos;
+const now = ts => {
+  const t = rawNow(ts);
+  return source && source.loop && plan && plan.duration > 1 ? t % plan.duration : t;
+};
+
+/* ---------- 方案 ---------- */
+/* theme：auto 或 J.THEMES 的键；tone：auto | dark | light（按配色底色挑风格）；extra / wa / horror：演出范围；
+   calm：减少闪烁与故障；hud：auto | on | off；quality：auto | saver | sharp */
+const DEFAULTS = { theme: 'auto', tone: 'auto', extra: true, wa: true, horror: false, calm: false, hud: 'auto', quality: 'auto' };
+let source = null, opts = DEFAULTS, look = null, lookKey = '', plan = null, token = 0;
+const hash = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+const seeded = seed => { let s = (seed % 2147483646) + 1; return () => (s = s * 16807 % 2147483647) / 2147483647; };
+
+function project() {
+  const p = J.defaultProject();
+  Object.assign(p, { lyrics: source.lyrics, title: source.title || '', artist: source.artist || '', aspect: 'echo', fps: 60, res: 1080,
+    extra: opts.extra, extra2: opts.extra, typo: true, kinetic: true, wa: opts.wa, horror: opts.horror });
+  if (look) Object.assign(p, look);
+  p.timing = Object.assign({}, p.timing, { offset: 0, tail: 0.6 });
+  return p;
+}
+/* 同一首歌、同一次「换一版」、同一组设置总是同一套画面 */
+function makeLook() {
+  const rnd = seeded(hash(lookKey));
+  look = null;
+  const theme = opts.theme !== 'auto' && J.THEMES[opts.theme] ? opts.theme : null;
+  const next = J.omakase(project(), rnd, theme);
+  // 深色 / 浅色：风格多半深浅配色都有，选一个至少有一套合适配色的风格，出画时再只留合适的那几套（见 toned）
+  if (opts.tone !== 'auto') {
+    const fits = k => J.STYLES[k] && J.STYLES[k].schemes.some(toneOk);
+    if (!fits(next.style)) {
+      const pool = Object.keys(J.STYLES).filter(k => fits(k) && (!J.randomOk || J.randomOk(Object.assign(project(), next), 'style', k)));
+      if (pool.length) { next.style = pool[Math.floor(rnd() * pool.length) % pool.length]; next.colors = Object.assign({}, next.colors, { accentOn: false }); }
+    }
+  }
+  if (opts.calm) {
+    next.fx = Object.assign({}, next.fx, { flash: false, glitch: Math.min(next.fx.glitch ?? 0.5, 0.12), chroma: Math.min(next.fx.chroma ?? 0.7, 0.35) });
+    const fx = Object.assign({}, next.enabled.fx);
+    for (const k of J.order('fx')) { const d = J.registry('fx')[k] || {}; if (d.glitchy || /flash|invert|strobe|shake/i.test(k)) fx[k] = false; }
+    next.enabled = Object.assign({}, next.enabled, { fx });
+  }
+  if (opts.hud !== 'auto') next.fx = Object.assign({}, next.fx, { hud: opts.hud });
+  look = next;
+}
+const toneOk = sc => opts.tone === 'auto' || (J.lum(sc.bg) < 0.45) === (opts.tone === 'dark');
+/* 规划好的方案只保留合乎深浅设置的配色；镜头按序号取模取色，删掉几套不影响排镜头 */
+function toned(next) {
+  const keep = next.style.schemes.filter(toneOk);
+  if (keep.length && keep.length < next.style.schemes.length) next.style = Object.assign({}, next.style, { schemes: keep });
+  return next;
+}
+async function rebuild() {
+  if (!source) return;
+  const my = ++token;
+  if (!look) makeLook();
+  const p = project();
+  let next = toned(J.plan(p, { duration: source.duration || 0 }));
+  const fonts = J.ensureFonts(p.lyrics + p.title + p.artist + HUD_CHARS, J.fontsOfPlan(next)).catch(() => null);
+  const ontime = await Promise.race([fonts.then(() => true), new Promise(r => setTimeout(() => r(false), 2500))]);
+  if (my !== token) return;
+  plan = next; lastScheme = null; resetTiming(); invalidate();
+  send({ type: 'look', style: plan.style.name || p.style, mood: p.mood });
+  // 字体晚到：版式按字宽排过，重新排一次
+  if (!ontime) fonts.then(() => {
+    if (my !== token) return;
+    plan = toned(J.plan(project(), { duration: source.duration || 0 }));
+    resetTiming();
+    invalidate();
+  });
+}
+
+/* ---------- 画质：短边不超过 1080 px，自动档按耗时逐级调整 ---------- */
+const DENSITY = { auto: 1.5, saver: 1, sharp: 2 };
+const LEVELS = [1, 0.82, 0.68, 0.55];
+const FRAME_MS = 1000 / 60;
+let level = 0, fast = false, lastShift = -Infinity, samples = [], cheapSince = null;
+function resize() {
+  const cssW = innerWidth, cssH = innerHeight;
+  const base = Math.min(window.devicePixelRatio || 1, DENSITY[opts.quality] ?? DENSITY.auto, 1080 / Math.max(1, Math.min(cssW, cssH)));
+  const k = base * LEVELS[level];
+  const w = Math.max(2, Math.round(cssW * k)), h = Math.max(2, Math.round(cssH * k));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  invalidate();
+}
+function setQuality() {
+  // 省电：不用模糊；清晰：固定最高档，不随帧耗时下调
+  level = 0; fast = opts.quality === 'saver'; lastShift = -Infinity;
+  resetTiming();
+  resize();
+}
+function shift(dir, t) {
+  if (t - lastShift < 1500) return;
+  if (dir > 0) {
+    if (!fast) fast = true;
+    else if (level < LEVELS.length - 1) { level++; resize(); }
+    else return;
+  } else {
+    if (level > 0) { level--; resize(); }
+    else if (fast) fast = false;
+    else return;
+  }
+  lastShift = t; samples = []; cheapSince = null;
+  invalidate();
+  send({ type: 'perf', level, fast });
+}
+function measure(draw, nextTick) {
+  // Canvas 可能把部分工作推迟到提交时；看绘制之后的下一次回调，而不是两张歌词画的间隔。
+  samples.push({ cost: draw.cost, late: nextTick - draw.ts > FRAME_MS * 1.4 });
+  if (samples.length < 12) return;
+  const slow = samples.filter(s => s.cost > FRAME_MS * 0.6 || s.late).length;
+  const cheap = samples.every(s => s.cost < FRAME_MS * 0.35 && !s.late);
+  samples = [];
+  if (slow >= 4) { cheapSince = null; shift(1, nextTick); }
+  else if (cheap) {
+    cheapSince ??= nextTick;
+    if (nextTick - cheapSince >= 8000) shift(-1, nextTick);
+  } else cheapSince = null;
+}
+
+/* ---------- 绘制循环 ---------- */
+let raf = 0, dirty = true, active = true, lastStep = NaN, nextDraw = null, lastDraw = null, lastScheme = null;
+const invalidate = () => { dirty = true; wake(); };
+const wake = () => { if (!raf && active && plan && !document.hidden) raf = requestAnimationFrame(tick); };
+function resetTiming() {
+  nextDraw = null; lastDraw = null; samples = []; cheapSince = null;
+}
+function stop() {
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+  resetTiming();
+}
+function tick(ts) {
+  raf = 0;
+  if (!plan || !active || document.hidden) return;
+  if (lastDraw) { measure(lastDraw, ts); lastDraw = null; }
+  const step = J.stepDur(plan.fx, plan.fps);
+  const tq = Math.floor(now(ts) / step + 1e-6) * step;
+  const koma = J.komaOf(plan.fx) > 0;
+  const period = opts.quality === 'saver' ? 1000 / 30 : FRAME_MS;
+  // コマ跟随歌词时间。同一コマ内复用画面；连续动效按屏幕回调排帧，歌词校时只改变取样位置。
+  const due = koma ? tq !== lastStep : nextDraw === null || ts + 1 >= nextDraw;
+  if (dirty || due) {
+    const t0 = performance.now();
+    renderer.frame(ctx, plan, tq, { scale: cv.width / plan.W, fast, cacheTransition: true });
+    if (clock.playing && opts.quality === 'auto') lastDraw = { ts, cost: performance.now() - t0 };
+    if (!koma) {
+      const scheduled = (due ? nextDraw ?? ts : ts) + period;
+      nextDraw = scheduled > ts ? scheduled : ts + period;
+    }
+    lastStep = tq; dirty = false;
+    scheme(tq);
+  }
+  if (clock.playing) wake();
+}
+function scheme(t) {
+  const cut = J.cutAt(plan, t), st = plan.style;
+  const sc = st.schemes[cut ? cut.scheme % st.schemes.length : 0] || st.schemes[0];
+  if (sc === lastScheme) return;
+  lastScheme = sc;
+  send({ type: 'scheme', fg: sc.fg, bg: sc.bg, accent: sc.accent });
+}
+
+/* ---------- 对外接口 ---------- */
+const api = {
+  load(cfg) {
+    const prev = source, prevOpts = opts;
+    opts = Object.assign({}, DEFAULTS, cfg.options || {});
+    source = cfg;
+    if (opts.quality !== prevOpts.quality) setQuality();
+    const { quality, ...lookOpts } = opts;
+    const key = [cfg.key, cfg.roll || 0, JSON.stringify(lookOpts)].join('#');
+    const sameText = prev && prev.lyrics === cfg.lyrics && prev.title === cfg.title && prev.duration === cfg.duration && !!prev.loop === !!cfg.loop;
+    if (key === lookKey && sameText) return;
+    if (key !== lookKey) { lookKey = key; look = null; }
+    rebuild();
+  },
+  clock(c) {
+    const next = { pos: +c.pos || 0, playing: !!c.playing, rate: +c.rate || 1, at: performance.now() };
+    const resync = clock.playing && next.playing && clock.rate === next.rate && Math.abs(rawNow(next.at) - next.pos) < 0.05;
+    clock = next;
+    if (resync) return;
+    resetTiming();
+    invalidate();
+  },
+  active(on) { active = !!on; if (active) invalidate(); else stop(); },
+};
+window.echo = api;
+window.addEventListener('message', e => {
+  if (e.source !== window.parent) return;
+  const m = e.data;
+  if (m && typeof m.echo === 'string' && api[m.echo]) api[m.echo](m.data);
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else invalidate(); });
+let resizeTimer = 0;
+window.addEventListener('resize', () => { resize(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => rebuild(), 250); });
+resize();
+send({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

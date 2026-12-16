@@ -1,0 +1,169 @@
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/OnlineLyricsResolver.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/OnlineLyricsResolver.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/OnlineLyricsResolver.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/OnlineLyricsResolver.kt
+@@ -4,6 +4,8 @@
+ import app.echo.android.model.lyrics.EchoLyrics
+ import java.io.ByteArrayOutputStream
+ import java.io.InputStream
++import java.io.IOException
++import java.util.concurrent.CancellationException
+ import java.net.HttpURLConnection
+ import java.net.URI
+ import java.net.URLEncoder
+@@ -63,13 +65,31 @@
+         }
+     }
+ 
+-    fun search(request: EchoLyricsSearchRequest, checkCancelled: () -> Unit = {}): List<EchoLyricsCandidate> {
+-        if (request.title.isBlank() || request.artist.isBlank()) return emptyList()
+-        val matcher = LyricsCandidateMatcher(request)
++    fun search(request: EchoLyricsSearchRequest, checkCancelled: () -> Unit = {}): List<EchoLyricsCandidate> =
++        searchCandidates(request, manual = false, checkCancelled)
++
++    fun searchManually(request: EchoLyricsSearchRequest, checkCancelled: () -> Unit = {}): List<EchoLyricsCandidate> =
++        searchCandidates(request, manual = true, checkCancelled)
++
++    private fun searchCandidates(
++        request: EchoLyricsSearchRequest,
++        manual: Boolean,
++        checkCancelled: () -> Unit,
++    ): List<EchoLyricsCandidate> {
++        if (request.title.isBlank() || (!manual && request.artist.isBlank())) return emptyList()
++        val matcher = LyricsCandidateMatcher(request, manual)
++        var networkError: IOException? = null
++        fun <T> provider(block: () -> List<T>): List<T> = try {
++            block()
++        } catch (error: IOException) {
++            if (!manual) throw error
++            networkError = error
++            emptyList()
++        }
+         val neteaseFetch = startSpeculative { neteaseRecords(request, matcher, checkCancelled, allowTitleOnly = true) }
+         val lrclibFetch = startSpeculative { lrclibRecords(request, matcher, checkCancelled, allowTitleOnly = true) }
+         val records = try {
+-            (neteaseFetch.await(checkCancelled) + lrclibFetch.await(checkCancelled))
++            (provider { neteaseFetch.await(checkCancelled) } + provider { lrclibFetch.await(checkCancelled) })
+                 .sortedByDescending { it.match.score }
+         } catch (error: Throwable) {
+             neteaseFetch.cancel()
+@@ -77,11 +97,13 @@
+             throw error
+         }
+         var downloads = 0
+-        return records.asSequence().mapNotNull { record ->
++        val results = records.asSequence().mapNotNull { record ->
+             checkCancelled()
+             if (record.songId != null && downloads++ >= MaxManualDownloads) return@mapNotNull null
+-            record.load(checkCancelled)
++            provider { listOfNotNull(record.load(checkCancelled)) }.firstOrNull()
+         }.take(10).toList()
++        if (results.isEmpty()) networkError?.let { throw it }
++        return results
+     }
+ 
+     fun loadFromNeteaseSongId(songId: Long, checkCancelled: () -> Unit = {}): EchoLyrics? {
+@@ -248,33 +270,47 @@
+         return fetch
+     }
+ 
+-    private companion object {
+-        const val MaxAutomaticDownloads = 3
+-        const val MaxManualDownloads = 5
+-
+-        val NeteaseHeaders = mapOf(
++    companion object {
++        fun forManualSearch(): OnlineLyricsResolver = OnlineLyricsResolver { url, headers ->
++            httpGet(url, headers, reportErrors = true)
++        }
++
++        private const val MaxAutomaticDownloads = 3
++        private const val MaxManualDownloads = 5
++
++        private val NeteaseHeaders = mapOf(
+             "User-Agent" to "Mozilla/5.0",
+             "Referer" to "https://music.163.com/",
+         )
+-        val LrclibHeaders = mapOf(
++        private val LrclibHeaders = mapOf(
+             "User-Agent" to "ECHOAndroid/0.1",
+         )
+     }
+ }
+ 
+-private fun defaultHttpGet(url: String, headers: Map<String, String>): String? {
++private fun defaultHttpGet(url: String, headers: Map<String, String>): String? =
++    httpGet(url, headers, reportErrors = false)
++
++private fun httpGet(url: String, headers: Map<String, String>, reportErrors: Boolean): String? {
+     val connection = (URI(url).toURL().openConnection() as? HttpURLConnection) ?: return null
+-    return runCatching {
++    return try {
+         connection.connectTimeout = 2_500
+         connection.readTimeout = 2_500
+         connection.instanceFollowRedirects = true
+         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+         if (connection.responseCode in 200..299) {
+             connection.inputStream.use { it.readUtf8Limited(maxBytes = 1_500_000) }
++        } else if (reportErrors) {
++            throw IOException("Lyrics provider returned HTTP ${connection.responseCode}")
+         } else {
+             null
+         }
+-    }.getOrNull().also {
++    } catch (cancelled: CancellationException) {
++        throw cancelled
++    } catch (error: IOException) {
++        if (reportErrors) throw error
++        null
++    } finally {
+         connection.disconnect()
+     }
+ }
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsCandidateMatcher.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsCandidateMatcher.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsCandidateMatcher.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsCandidateMatcher.kt
+@@ -3,7 +3,10 @@
+ import kotlin.math.abs
+ 
+ /** Prepare the target once per search; provider scores share the same scale. */
+-internal class LyricsCandidateMatcher(private val request: EchoLyricsSearchRequest) {
++internal class LyricsCandidateMatcher(
++    private val request: EchoLyricsSearchRequest,
++    private val manual: Boolean = false,
++) {
+     private val title = request.title.lyricsMatchKey()
+     private val artists = lyricsArtistGroups(request.artist)
+     private val album = request.album.orEmpty().lyricsMatchKey()
+@@ -16,19 +19,27 @@
+         candidateTitle: String, candidateArtist: String, candidateAlbum: String?, durationMs: Long,
+         titleAliases: List<String> = emptyList(), artistAliases: List<List<String>> = emptyList(),
+     ): Match? {
++        val otherTitle = candidateTitle.lyricsMatchKey()
++        if (title.isBlank() || otherTitle.isBlank()) return null
++        val exactTitle = titles.intersect(lyricsTitleKeys(candidateTitle, titleAliases)).isNotEmpty()
++        val otherArtists = lyricsArtistGroups(candidateArtist, artistAliases)
++        val delta = if (request.durationMs > 0 && durationMs > 0) abs(request.durationMs - durationMs) else null
++        if (manual) {
++            if (!exactTitle && !title.contains(otherTitle) && !otherTitle.contains(title)) return null
++            val sameArtist = artists.isNotEmpty() && otherArtists.isNotEmpty() && lyricsArtistsMatch(artists, otherArtists)
++            val score = (if (exactTitle) 60 else 25) + (if (sameArtist) 28 else 0) +
++                (if (delta != null) (24L - delta / 1_000L).coerceAtLeast(0).toInt() else 0)
++            return Match(score, automatic = false, fast = false, sameArtists = sameArtist)
++        }
+         val otherLanguages = lyricsLanguageVersions(candidateTitle, candidateAlbum)
+         // Explicit singing-language conflicts override matching names, albums and duration.
+         if (languages.isNotEmpty() && otherLanguages.isNotEmpty() && languages != otherLanguages) return null
+-        val otherTitle = candidateTitle.lyricsMatchKey()
+-        val otherArtists = lyricsArtistGroups(candidateArtist, artistAliases)
+-        if (title.isBlank() || otherTitle.isBlank() || artists.isEmpty() || otherArtists.isEmpty()) return null
+-        val exactTitle = titles.intersect(lyricsTitleKeys(candidateTitle, titleAliases)).isNotEmpty()
++        if (artists.isEmpty() || otherArtists.isEmpty()) return null
+         val characterCredit = hasLyricsCharacterCredit(request.artist) || hasLyricsCharacterCredit(candidateArtist)
+         val exactArtists = lyricsArtistsMatch(artists, otherArtists) &&
+             (!characterCredit || request.artist.lyricsMatchKey() == candidateArtist.lyricsMatchKey())
+         val artistOverlap = artists.any { target -> otherArtists.any { target.intersect(it).isNotEmpty() } }
+         if (arrangements != lyricsArrangementKeys(candidateTitle)) return null
+-        val delta = if (request.durationMs > 0 && durationMs > 0) abs(request.durationMs - durationMs) else null
+         if (delta != null && delta > 15_000L) return null
+         val crossArtist = !exactArtists && !artistOverlap
+         if (crossArtist) {

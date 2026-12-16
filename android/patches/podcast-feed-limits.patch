@@ -1,0 +1,35 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/PodcastHttpClient.kt b/core/data/src/main/java/app/echo/android/data/PodcastHttpClient.kt
+index f7c88a2..0acfef7 100644
+--- a/core/data/src/main/java/app/echo/android/data/PodcastHttpClient.kt
++++ b/core/data/src/main/java/app/echo/android/data/PodcastHttpClient.kt
+@@ -16,12 +16,14 @@ data class PodcastHttpResponse(
+ 
+ class PodcastHttpClient(
+     version: String,
++    // Whole fetch budget, redirects included. Large feeds on mobile networks need more than the desktop default.
++    private val timeoutMs: Long = 12_000,
+     private val client: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+         .connectTimeout(6, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
+-        .callTimeout(12, TimeUnit.SECONDS).retryOnConnectionFailure(false).build(),
++        .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(),
+ ) {
+     private val userAgent = "ECHOAndroid/$version"
+-    suspend fun fetch(url: String, etag: String?, modified: String?): PodcastHttpResponse = withTimeout(12_000) {
++    suspend fun fetch(url: String, etag: String?, modified: String?): PodcastHttpResponse = withTimeout(timeoutMs) {
+         require(EchoRadioStation.validUrl(url))
+         var current = url
+         repeat(6) {
+diff --git a/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt b/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
+index b09fb95..b8f6336 100644
+--- a/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
++++ b/core/model/src/main/java/app/echo/android/model/podcast/EchoPodcast.kt
+@@ -7,7 +7,8 @@ object PodcastLimits {
+     const val Feeds = 100
+     const val Episodes = 500
+     const val PageSize = 40
+-    const val FeedBytes = 16 * 1024 * 1024
++    // Long-running Chinese feeds (Ximalaya) reach 20-30 MB; parsing keeps only the newest episodes.
++    const val FeedBytes = 40 * 1024 * 1024
+ }
+ 
+ data class EchoPodcastFeed(

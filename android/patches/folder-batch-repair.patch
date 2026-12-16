@@ -1,0 +1,126 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt b/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt
+@@ -30,8 +30,8 @@
+     database.experienceDao().pruneArchives(MaxRepairArchives)
+ }
+ 
+-/** Keeps the newest snapshots; matches the page size the repair UI reads. */
+-internal const val MaxRepairArchives = 500
++/** Keep enough snapshots to recover a moved library without inflating the repair list page. */
++internal const val MaxRepairArchives = 10_000
+ 
+ internal suspend fun EchoLibraryRepository.restoreRepairReferences(archive: LibraryRepairArchiveEntity) {
+     val json = JSONObject(archive.payload)
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt b/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt
+@@ -46,7 +46,65 @@
+         .filter { localUriExists(CueSheetPolicy.playbackUri(it.contentUri)) }.map { it.toEchoTrack() }
+ }
+ 
+-suspend fun EchoLibraryRepository.relinkLibraryTrack(oldId: String, candidate: EchoTrack) = withContext(Dispatchers.IO) {
++data class LibraryFolderRepairEntry(
++    val old: LibraryTrackEntity,
++    val candidate: EchoTrack,
++    val newFolder: String,
++    val fileName: String,
++)
++
++/** Scoped snapshots also include tracks removed by an earlier complete scan. */
++suspend fun EchoLibraryRepository.folderRepairTracks(root: String): List<LibraryTrackEntity> =
++    withContext(Dispatchers.IO) {
++        val prefix = root.trimEnd('/') + "/"
++        require(prefix.length in 2..2048)
++        val hits = database.trackDao().queryTracks(SimpleSQLiteQuery(
++            "SELECT * FROM library_tracks WHERE source IN ('mediastore','saf') " +
++                "AND (relativePath = ? OR substr(relativePath,1,?) = ?) ORDER BY id",
++            arrayOf<Any>(root.trimEnd('/'), prefix.length, prefix),
++        ))
++        val missing = linkedMapOf<String, LibraryTrackEntity>()
++        for (track in hits) {
++            coroutineContext.ensureActive()
++            if (!localUriExists(CueSheetPolicy.playbackUri(track.contentUri))) missing[track.id] = track
++        }
++        for (archive in database.experienceDao().archives(MaxRepairArchives)) {
++            coroutineContext.ensureActive()
++            val track = decodeRepairTrack(archive)
++            val folder = track.relativePath ?: continue
++            if ((folder == root.trimEnd('/') || folder.startsWith(prefix)) &&
++                !localUriExists(CueSheetPolicy.playbackUri(track.contentUri))) {
++                missing.putIfAbsent(track.id, track)
++            }
++        }
++        missing.values.toList()
++    }
++
++suspend fun EchoLibraryRepository.relinkLibraryFolder(entries: List<LibraryFolderRepairEntry>) =
++    withContext(Dispatchers.IO) {
++        require(entries.isNotEmpty() && entries.map { it.old.id }.distinct().size == entries.size)
++        database.withTransaction {
++            val dao = database.trackDao()
++            for (entry in entries) {
++                coroutineContext.ensureActive()
++                val current = dao.getTrackById(entry.old.id)
++                    ?: database.experienceDao().archived(entry.old.id)?.let(::decodeRepairTrack)
++                check(current != null && current.contentUri == entry.old.contentUri &&
++                    current.sizeBytes == entry.old.sizeBytes && current.relativePath == entry.old.relativePath &&
++                    current.fileName == entry.old.fileName && !localUriExists(CueSheetPolicy.playbackUri(current.contentUri))) {
++                    "The track changed after the folder preview"
++                }
++                relinkLibraryTrack(entry.old.id, entry.candidate, entry.newFolder, entry.fileName)
++            }
++        }
++    }
++
++suspend fun EchoLibraryRepository.relinkLibraryTrack(
++    oldId: String,
++    candidate: EchoTrack,
++    newFolder: String? = null,
++    fileName: String? = null,
++) = withContext(Dispatchers.IO) {
+     require(localUriExists(CueSheetPolicy.playbackUri(candidate.uri)))
+     database.withTransaction {
+         val dao = database.trackDao()
+@@ -63,7 +121,7 @@
+             return@withTransaction
+         }
+         if (existing != null && existing.id != oldId) {
+-            dao.mergeScanDuplicate(oldId, existing.id)
++            mergeRepairTrack(oldId, existing.id)
+         } else {
+             // SAF identities agree with the folder scanner, so future scans retain the repaired track.
+             val uri = android.net.Uri.parse(CueSheetPolicy.playbackUri(candidate.uri))
+@@ -71,16 +129,28 @@
+             val baseId = documentId?.let { "saf:${android.net.Uri.encode(it)}" }
+                 ?: ("saf:relinked:" + java.security.MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray()).joinToString("") { "%02x".format(it) })
+             val newId = relink.trackId(baseId)
+-            val updated = old.copy(id = newId, contentUri = replacementUri, source = LibrarySource.Saf.id,
++            val indexed = dao.getTrackById(newId)
++            val updated = (indexed ?: old).copy(id = newId, contentUri = replacementUri, source = LibrarySource.Saf.id,
+                 sizeBytes = candidate.sizeBytes, dateModifiedSeconds = candidate.dateModifiedSeconds,
+-                sampleRateHz = candidate.sampleRateHz ?: old.sampleRateHz,
++                sampleRateHz = candidate.sampleRateHz ?: indexed?.sampleRateHz ?: old.sampleRateHz,
+                 durationMs = relink.durationMs,
+-                relativePath = null, fileName = null).withFingerprint()
++                relativePath = newFolder ?: indexed?.relativePath, fileName = fileName ?: indexed?.fileName).withFingerprint()
+             dao.upsertBatchWithFts(listOf(updated))
+-            dao.mergeScanDuplicate(oldId, newId)
++            if (oldId == newId) dao.refreshMergedPlaylistCounts(oldId) else mergeRepairTrack(oldId, newId)
+         }
+         database.experienceDao().deleteArchive(oldId)
+     }
++}
++
++private suspend fun EchoLibraryRepository.mergeRepairTrack(oldId: String, targetId: String) {
++    val sql = database.openHelper.writableDatabase
++    sql.execSQL(
++        "INSERT OR IGNORE INTO library_playlist_tracks (playlistId, trackId, position) " +
++            "SELECT playlistId, ?, position FROM library_playlist_tracks WHERE trackId = ?",
++        arrayOf(targetId, oldId),
++    )
++    check(database.trackDao().mergeScanDuplicate(oldId, targetId)) { "Could not preserve the track references" }
++    sql.execSQL("UPDATE library_play_events SET trackId = ? WHERE trackId = ?", arrayOf(targetId, oldId))
+ }
+ 
+ internal data class LibraryTrackRelinkPlan(

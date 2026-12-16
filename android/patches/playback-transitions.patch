@@ -1,0 +1,667 @@
+diff --git a/core/playback/third_party/automix/java/dev/t1m3/qplayer/audio/mix/AiMix.java b/core/playback/third_party/automix/java/dev/t1m3/qplayer/audio/mix/AiMix.java
+--- a/core/playback/third_party/automix/java/dev/t1m3/qplayer/audio/mix/AiMix.java
++++ b/core/playback/third_party/automix/java/dev/t1m3/qplayer/audio/mix/AiMix.java
+@@ -1856,3 +1856,4 @@
+         double entrySecs = autoCue != null ? autoCue.introEntrySecs : skipSecs;
+-        double droppedTail = outroTailSecs;
++        // Preserve the whole outgoing tail when no cue was selected.
++        double droppedTail = 0.0;
+         if (autoCue != null && outroDur > 0.0) {
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/EchoSmartTransitionPlaybackTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/EchoSmartTransitionPlaybackTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/EchoSmartTransitionPlaybackTest.kt
+@@ -0,0 +1,335 @@
++package app.echo.android.playback
++
++import android.content.Context
++import android.net.Uri
++import androidx.media3.common.MediaItem
++import androidx.media3.common.MediaMetadata
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.ExoPlayer
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import app.echo.android.model.playback.EchoAutoMixStage
++import app.echo.android.model.playback.EchoAutoMixStatus
++import app.echo.android.model.playback.EchoTrackTransitionOptions
++import java.io.File
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import kotlin.math.PI
++import kotlin.math.sin
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++
++@UnstableApi
++@RunWith(AndroidJUnit4::class)
++class EchoSmartTransitionPlaybackTest {
++    @Test fun mixesAndContinuesAcrossSuccessiveQueueItems() = verifyQueue(false)
++
++    @Test fun returningToNormalSpeedBeforeTheWindowMixesTheCurrentPair() = verifyQueue(true)
++
++    private fun verifyQueue(restoreNormalSpeed: Boolean) {
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val context = instrumentation.targetContext
++        val tracks = (0..2).map { index -> writeTrack(context, index) }
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++        val done = CountDownLatch(1)
++        val stages = mutableListOf<Pair<Int, EchoAutoMixStatus>>()
++        val timing = mutableListOf<String>()
++        val continuations = mutableMapOf<Int, Long>()
++        var failure: PlaybackException? = null
++        var player: ExoPlayer? = null
++        var transitions: EchoSmartTransitionController? = null
++        try {
++            instrumentation.runOnMainSync {
++                EchoPlaybackProcessRuntime.setUsbOutputMode(false, false)
++                EchoPlaybackRuntimeOptionsStore.setTrackTransitions(EchoTrackTransitionOptions(smartEnabled = true))
++                val mixer = EchoPlaybackProcessRuntime.smartTransitionMixer()
++                val p = ExoPlayer.Builder(context)
++                    .setRenderersFactory(EchoRenderersFactory(context, EchoEqualizerAudioProcessor(), mixer))
++                    .setLoadControl(EchoPlaybackLoadControl())
++                    .build()
++                player = p
++                val controller = EchoSmartTransitionController(
++                    p, scope, mixer, EchoAutoMixEngine(context), EchoSmartTransitionDecoder(context),
++                )
++                transitions = controller
++                scope.launch {
++                    EchoPlaybackProcessRuntime.autoMixStatus.collect { status ->
++                        stages.add(p.currentMediaItemIndex to status)
++                        timing.add("${status.stage}@${p.currentPosition}/pcm=${mixer.processedPositionUs}/stream=${mixer.streamFormats.value}")
++                        if (restoreNormalSpeed && status.reason == "PlaybackSpeed" && p.playbackParameters.speed != 1f) {
++                            p.setPlaybackSpeed(1f)
++                        }
++                    }
++                }
++                scope.launch {
++                    while (true) {
++                        delay(1_000)
++                        controller.onAudibleProgress()
++                    }
++                }
++                p.addListener(object : Player.Listener {
++                    override fun onPositionDiscontinuity(old: Player.PositionInfo, next: Player.PositionInfo, reason: Int) {
++                        val advanced = next.mediaItemIndex > old.mediaItemIndex
++                        val resumed = reason == Player.DISCONTINUITY_REASON_SEEK
++                        if (next.mediaItemIndex > 0 && next.positionMs > 0 && (advanced || resumed)) {
++                            continuations[next.mediaItemIndex] = next.positionMs
++                            if (next.mediaItemIndex == 2) done.countDown()
++                        }
++                    }
++
++                    override fun onPlayerError(error: PlaybackException) {
++                        failure = error
++                        done.countDown()
++                    }
++
++                    override fun onPlaybackStateChanged(state: Int) {
++                        if (state == Player.STATE_ENDED) done.countDown()
++                    }
++                })
++                p.volume = 0f
++                p.setMediaItems(tracks.mapIndexed { index, file ->
++                    MediaItem.Builder().setMediaId("automix-$index").setUri(Uri.fromFile(file))
++                        .setMediaMetadata(MediaMetadata.Builder().setDurationMs(DurationMs).build()).build()
++                })
++                if (restoreNormalSpeed) p.setPlaybackSpeed(1.25f)
++                p.prepare()
++                p.play()
++            }
++            val finished = done.await(32, TimeUnit.SECONDS)
++            instrumentation.runOnMainSync {
++                val trace = stages.joinToString { (index, status) -> "$index:${status.stage}/${status.reason}/${status.durationMs}" }
++                assertNull(failure)
++                if (restoreNormalSpeed) assertTrue(stages.any { it.second.reason == "PlaybackSpeed" })
++                assertTrue("Missing handoff. $trace", finished)
++                for (index in 0..1) {
++                    val armed = stages.firstOrNull {
++                        it.first == index && it.second.stage == EchoAutoMixStage.Armed
++                    }?.second
++                    assertTrue("No audible mix on item $index. $trace; $timing", stages.any {
++                        it.first == index && it.second.stage == EchoAutoMixStage.Mixing
++                    })
++                    val position = continuations[index + 1] ?: -1
++                    assertTrue("Expected continuation beyond the overlap on item ${index + 1}, got $position. $trace",
++                        armed != null && position >= armed.durationMs - 1)
++                }
++                assertEquals(2, continuations.size)
++            }
++        } finally {
++            instrumentation.runOnMainSync {
++                transitions?.close()
++                player?.release()
++                scope.cancel()
++                EchoPlaybackRuntimeOptionsStore.setTrackTransitions(EchoTrackTransitionOptions())
++            }
++            tracks.forEach(File::delete)
++        }
++    }
++
++    @Test fun pausedArmedMixFollowsExclusiveOutputWithoutAPlayerEvent() = withArmedPair { player, mixer ->
++        player.pause()
++        awaitState { !player.isPlaying }
++        // Let Media3 finish dispatching the pause before changing just the output mode.
++        InstrumentationRegistry.getInstrumentation().let { instrumentation ->
++            withContext(Dispatchers.IO) { instrumentation.waitForIdleSync() }
++        }
++        assertTrue(mixer.enabled)
++        assertEquals(EchoAutoMixStage.Armed, EchoPlaybackProcessRuntime.autoMixStatus.value.stage)
++        EchoPlaybackProcessRuntime.setUsbOutputMode(exclusive = true, strict = false)
++        awaitState { EchoPlaybackProcessRuntime.autoMixStatus.value.reason == "UsbExclusive" }
++        assertTrue(!mixer.enabled && !mixer.mixing)
++        EchoPlaybackProcessRuntime.setUsbOutputMode(exclusive = true, strict = true)
++        awaitState { EchoPlaybackProcessRuntime.autoMixStatus.value.reason == "BitPerfect" }
++        EchoPlaybackProcessRuntime.setUsbOutputMode(exclusive = false, strict = false)
++        awaitState { mixer.enabled && EchoPlaybackProcessRuntime.autoMixStatus.value.reason == "NotPlaying" }
++        player.seekTo(0)
++        player.play()
++        awaitState { EchoPlaybackProcessRuntime.autoMixStatus.value.stage == EchoAutoMixStage.Armed }
++    }
++
++    @Test fun replacingTheNextItemWithAClippedItemWithTheSameIdClearsTheMix() = withArmedPair { player, mixer ->
++        val next = player.getMediaItemAt(1)
++        // Same queue position and media ID, different URI and playback range.
++        val replacement = next.buildUpon().setUri(player.currentMediaItem!!.localConfiguration!!.uri)
++            .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(2000).build())
++            .build()
++        player.replaceMediaItem(1, replacement)
++        awaitState { EchoPlaybackProcessRuntime.autoMixStatus.value.reason == "Clipped" }
++        assertTrue(!mixer.mixing)
++        assertEquals(replacement.localConfiguration?.uri, player.getMediaItemAt(1).localConfiguration?.uri)
++        assertNextStartsAtZeroAfterSeek(player)
++    }
++
++    @Test fun seekingPastTheArmedWindowDoesNotConsumeTheNextIntro() = withArmedPair { player, _ ->
++        assertNextStartsAtZeroAfterSeek(player)
++    }
++
++    @Test fun pauseInAudibleOverlapResumesTheSameHandoff() = withOngoingMix { player, _, overlap ->
++        val positions = observeNextItem(player) {
++            player.pause()
++            awaitState { !player.isPlaying }
++            delay(120)
++            val pausedAt = player.currentPosition
++            delay(250)
++            assertEquals(0, player.currentMediaItemIndex)
++            assertEquals(pausedAt, player.currentPosition)
++            player.play()
++        }
++        assertOverlapConsumed(positions, overlap)
++    }
++
++    @Test fun editingTheQueueTailDuringOverlapKeepsTheCurrentHandoff() = withOngoingMix { player, _, overlap ->
++        val positions = observeNextItem(player) {
++            player.addMediaItem(player.getMediaItemAt(0))
++            delay(120)
++            player.removeMediaItem(2)
++        }
++        assertOverlapConsumed(positions, overlap)
++    }
++
++    @Test fun insertingBeforeThePlayingTrackKeepsTheHandoffAtItsNewIndex() = withOngoingMix { player, _, overlap ->
++        val positions = observeNextItem(player) {
++            player.addMediaItem(0, player.currentMediaItem!!.buildUpon().setMediaId("inserted").build())
++        }
++        assertEquals(2, player.currentMediaItemIndex)
++        assertOverlapConsumed(positions, overlap)
++    }
++
++    @Test fun aReinsertedCopyOfTheNextItemDoesNotInheritTheOldMix() = withOngoingMix { player, _, _ ->
++        val next = player.getMediaItemAt(1)
++        val positions = observeNextItem(player) {
++            player.removeMediaItem(1)
++            player.addMediaItem(next)
++        }
++        assertTrue("Reinserted item inherited a continuation: $positions", positions.all { it == 0L })
++    }
++
++    @Test fun disablingDuringOverlapCancelsTheMixAndAdvancesNormally() = withOngoingMix { player, mixer, _ ->
++        val positions = observeNextItem(player) {
++            EchoPlaybackRuntimeOptionsStore.setTrackTransitions(EchoTrackTransitionOptions())
++            awaitState { EchoPlaybackProcessRuntime.autoMixStatus.value.reason == "Disabled" }
++            assertTrue(!mixer.enabled && !mixer.mixing)
++        }
++        assertTrue("Unexpected continuation after disabling: $positions", positions.all { it == 0L })
++    }
++
++    private fun withOngoingMix(check: suspend (ExoPlayer, EchoSmartTransitionMixer, Long) -> Unit) =
++        withArmedPair { player, mixer ->
++            val plan = EchoPlaybackProcessRuntime.autoMixStatus.value
++            awaitState { player.currentMediaItemIndex == 0 && player.isPlaying &&
++                player.currentPosition >= plan.startPositionMs + 180 && mixer.mixedIncomingFrames > 0 }
++            assertTrue(player.currentPosition < plan.startPositionMs + plan.durationMs)
++            check(player, mixer, plan.durationMs)
++        }
++
++    private suspend fun observeNextItem(player: ExoPlayer, action: suspend () -> Unit): List<Long> {
++        val nextId = player.getMediaItemAt(player.nextMediaItemIndex).mediaId
++        val positions = mutableListOf<Long>()
++        val listener = object : Player.Listener {
++            override fun onPositionDiscontinuity(old: Player.PositionInfo, next: Player.PositionInfo, reason: Int) {
++                if (next.mediaItem?.mediaId == nextId) positions.add(next.positionMs)
++            }
++        }
++        player.addListener(listener)
++        try {
++            action()
++            awaitState { positions.isNotEmpty() && player.currentMediaItem?.mediaId == nextId && player.currentPosition >= 120 }
++            return positions.toList()
++        } finally {
++            player.removeListener(listener)
++        }
++    }
++
++    private fun assertOverlapConsumed(positions: List<Long>, overlap: Long) {
++        val resumed = positions.filter { it > 0 }.distinct()
++        assertTrue("Expected one continuation past ${overlap}ms, got $positions",
++            resumed.size == 1 && resumed.single() >= overlap - 1)
++    }
++
++    private suspend fun assertNextStartsAtZeroAfterSeek(player: ExoPlayer) {
++        val positions = observeNextItem(player) { player.seekTo(DurationMs - 350) }
++        assertTrue("Next item positions: $positions", positions.all { it == 0L })
++    }
++
++    private suspend fun awaitState(predicate: () -> Boolean) {
++        withTimeout(8000) { while (!predicate()) delay(20) }
++    }
++
++    private fun withArmedPair(check: suspend (ExoPlayer, EchoSmartTransitionMixer) -> Unit) = runBlocking {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        val tracks = (0..1).map { writeTrack(context, it) }
++        try {
++            withContext(Dispatchers.Main) {
++                val options = EchoPlaybackRuntimeOptionsStore.options.value.trackTransitions
++                val runtime = EchoPlaybackProcessRuntime
++                val exclusive = runtime.usbExclusiveEnabled
++                val strict = runtime.usbBitPerfectEnabled
++                val mixer = runtime.smartTransitionMixer()
++                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++                val player = ExoPlayer.Builder(context)
++                    .setRenderersFactory(EchoRenderersFactory(context, EchoEqualizerAudioProcessor(), mixer))
++                    .setLoadControl(EchoPlaybackLoadControl()).build()
++                val controller = EchoSmartTransitionController(
++                    player, scope, mixer, EchoAutoMixEngine(context), EchoSmartTransitionDecoder(context))
++                try {
++                    runtime.setUsbOutputMode(false, false)
++                    EchoPlaybackRuntimeOptionsStore.setTrackTransitions(EchoTrackTransitionOptions(smartEnabled = true))
++                    player.volume = 0f
++                    player.setMediaItems(tracks.mapIndexed { index, file ->
++                        MediaItem.Builder().setMediaId("edge-$index").setUri(Uri.fromFile(file))
++                            .setMediaMetadata(MediaMetadata.Builder().setDurationMs(DurationMs).build()).build()
++                    })
++                    player.prepare()
++                    player.play()
++                    awaitState { runtime.autoMixStatus.value.stage == EchoAutoMixStage.Armed }
++                    check(player, mixer)
++                } finally {
++                    controller.close()
++                    player.release()
++                    scope.cancel()
++                    runtime.setUsbOutputMode(exclusive, strict)
++                    EchoPlaybackRuntimeOptionsStore.setTrackTransitions(options)
++                }
++            }
++        } finally {
++            tracks.forEach(File::delete)
++        }
++    }
++
++    private fun writeTrack(context: Context, index: Int): File {
++        val rate = 16_000
++        val frames = (DurationMs * rate / 1000).toInt()
++        val file = File.createTempFile("automix-$index-", ".wav", context.cacheDir)
++        val wave = ByteBuffer.allocate(44 + frames * 2).order(ByteOrder.LITTLE_ENDIAN)
++        wave.put("RIFF".toByteArray()).putInt(36 + frames * 2).put("WAVEfmt ".toByteArray())
++        wave.putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
++        wave.put("data".toByteArray()).putInt(frames * 2)
++        repeat(frames) { frame ->
++            val time = frame.toDouble() / rate
++            val beatEnvelope = 0.2 + 0.8 * kotlin.math.exp(-12.0 * (time % 0.5))
++            val signal = sin(time * 2 * PI * (180 + 110 * index)) + 0.35 * sin(time * 2 * PI * 80)
++            wave.putShort((signal * beatEnvelope * 13_000).toInt().toShort())
++        }
++        file.writeBytes(wave.array())
++        return file
++    }
++
++    private companion object {
++        const val DurationMs = 10_000L
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt
+@@ -5,2 +5,3 @@
+ import androidx.media3.common.Player
++import androidx.media3.common.Timeline
+ import androidx.media3.common.util.UnstableApi
+@@ -39,2 +40,3 @@
+     private var loopJob: Job? = null
++    private var preparingPair: LoopSnapshot? = null
+     private val optionsJob: Job
+@@ -60,3 +62,3 @@
+             combine(EchoPlaybackRuntimeOptionsStore.options.map { it.trackTransitions }.distinctUntilChanged(),
+-                EchoPlaybackProcessRuntime.bitPerfectStates,
++                EchoPlaybackProcessRuntime.usbOutputModes,
+                 EchoPlaybackCachePolicy.transitionModes,
+@@ -75,6 +77,6 @@
+                 Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+-            val structuralChange = events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
++            val structuralChange = events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION,
+                 Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                 Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
+-            refresh(preserveArmed = !structuralChange &&
++            refresh(preserveTransition = !structuralChange &&
+                 player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED)
+@@ -97,3 +99,5 @@
+                 automatic = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+-                expectedIndex = it.nextIndex, actualIndex = player.currentMediaItemIndex,
++                expectedOccurrence = it.nextUid,
++                actualOccurrence = if (mediaItem == null || player.currentTimeline.isEmpty) null else
++                    player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window()).uid,
+                 expectedId = it.nextId, actualId = mediaItem?.mediaId,
+@@ -114,11 +118,7 @@
+ 
+-    private fun refresh(preserveArmed: Boolean = false) {
++    private fun refresh(preserveTransition: Boolean = false) {
+         if (committing) return
+-        if (preserveArmed) {
+-            val active = armed
+-            val current = snapshot()
+-            if (active != null && current != null && active.nextIndex == current.nextIndex &&
+-                active.nextId == current.nextId && EchoSmartTransitionHandoff.retainArmed(
+-                    EchoSmartTransitionPolicy.bypassReason(current.candidate),
+-                    active.mix.epoch == mixer.streamEpoch)) return
++        if (preserveTransition) {
++            // Buffering and edits elsewhere in the queue can leave the active pair intact.
++            if (loopJob?.isActive == true && preparingPair?.let(::stillCurrent) == true) return
+         }
+@@ -128,2 +128,3 @@
+         loopJob = null
++        preparingPair = null
+         disarm()
+@@ -145,2 +146,3 @@
+         status(EchoAutoMixStage.Analyzing)
++        preparingPair = snapshot
+         loopJob = scope.launch {
+@@ -151,2 +153,3 @@
+                 if (statusGeneration == token) {
++                    preparingPair = null
+                     EchoPlaybackProcessRuntime.autoMixStatus.value.workerStopped(player.isPlaying)
+@@ -165,3 +168,2 @@
+         val channels = stream.channels
+-        val epoch = stream.epoch
+         val plan = decodeMutex.withLock {
+@@ -187,12 +189,22 @@
+         coroutineContext.ensureActive()
+-        if (!stillCurrent(snapshot) || mixer.streamEpoch != epoch || mixer.outputSampleRateHz != rate) return
++        if (!stillCurrent(snapshot)) return
++        // The worker is cancelled on seek, queue or settings changes. Media3 may also
++        // flush the same track asynchronously while we render, e.g. after a speed change.
++        val output = mixer.streamFormats.value
++        if (output == null || output.rate != rate || output.channels != channels) {
++            status(EchoAutoMixStage.Bypassed, "OutputFormatChanged")
++            return
++        }
+         val startPosition = plan.startMs
+         // Do not start late or truncate a prepared window. PCM position includes sink prebuffering.
+-        if (mixer.processedPositionUs >= startPosition * 1000L) return
++        if (player.currentPosition >= startPosition || mixer.processedPositionUs >= startPosition * 1000L) {
++            status(EchoAutoMixStage.Bypassed, "WindowMissed")
++            return
++        }
+         val mix = mixer.arm(pcm, pcm.size / channels, channels,
+-            startPositionMs = startPosition, expectedEpoch = epoch, rendered = true) ?: return
+-        armed = Armed(snapshot.nextIndex, snapshot.nextId, plan.nextStartMs, mix)
++            startPositionMs = startPosition, expectedEpoch = output.epoch, rendered = true) ?: return
++        armed = Armed(snapshot.nextWindow.uid, snapshot.nextId, plan.nextStartMs, mix)
+         try {
+             EchoPlaybackProcessRuntime.publishSmartTransitionVisual(app.echo.android.model.playback.EchoSmartTransitionVisual(
+-                snapshot.currentId, player.getMediaItemAt(snapshot.nextIndex).toEchoTrackRef(),
++                snapshot.currentId, snapshot.nextWindow.mediaItem.toEchoTrackRef(),
+                 plan.startMs, plan.durationMs))
+@@ -225,4 +237,5 @@
+                     if (EchoPlaybackProcessRuntime.manualPlayIntent == false) player.pause()
+-                    onAutomaticAdvance(snapshot.currentIndex, snapshot.nextIndex)
+-                    player.seekTo(snapshot.nextIndex, continuation)
++                    val nextIndex = player.nextMediaItemIndex
++                    onAutomaticAdvance(player.currentMediaItemIndex, nextIndex)
++                    player.seekTo(nextIndex, continuation)
+                 }
+@@ -243,9 +256,14 @@
+         val current = snapshot() ?: return false
+-        return current.currentIndex == previous.currentIndex && current.nextIndex == previous.nextIndex &&
+-            current.currentId == previous.currentId && current.nextId == previous.nextId &&
+-            current.currentUri == previous.currentUri && current.nextUri == previous.nextUri &&
++        return current.currentWindow.sameEntry(previous.currentWindow) &&
++            current.nextWindow.sameEntry(previous.nextWindow) &&
++            current.candidate.currentDurationMs == previous.candidate.currentDurationMs &&
++            current.candidate.nextDurationMs == previous.candidate.nextDurationMs &&
+             (EchoSmartTransitionPolicy.bypassReason(current.candidate).let { reason ->
+                 val active = armed
+-                if (active == null) reason == null else
++                if (active == null) {
++                    reason == null || (reason == EchoSmartTransitionPolicy.BypassReason.NotPlaying &&
++                        player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
++                } else {
+                     EchoSmartTransitionHandoff.retainArmed(reason, active.mix.epoch == mixer.streamEpoch)
++                }
+             })
+@@ -253,10 +271,13 @@
+ 
++    private fun Timeline.Window.sameEntry(other: Timeline.Window): Boolean =
++        uid == other.uid && mediaItem == other.mediaItem
++
+     private fun snapshot(): LoopSnapshot? {
+-        val currentItem = player.currentMediaItem ?: return null
++        val timeline = player.currentTimeline
+         val nextIndex = player.nextMediaItemIndex
+-        if (nextIndex == C.INDEX_UNSET) return null
+-        val nextItem = player.getMediaItemAt(nextIndex)
+-        // CUE/source ranges need their own analysis coordinates; preserve their original playback.
+-        if (currentItem.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET ||
+-            nextItem.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET) return null
++        if (timeline.isEmpty || nextIndex == C.INDEX_UNSET) return null
++        val currentWindow = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
++        val nextWindow = timeline.getWindow(nextIndex, Timeline.Window())
++        val currentItem = currentWindow.mediaItem
++        val nextItem = nextWindow.mediaItem
+         val current = currentItem.toEchoTrackRef(player.duration.takeIf { it > 0L } ?: 0L)
+@@ -292,2 +313,4 @@
+             hasNext = nextIndex != player.currentMediaItemIndex,
++            clipped = currentItem.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET ||
++                nextItem.clippingConfiguration != MediaItem.ClippingConfiguration.UNSET,
+             isPlaying = player.isPlaying,
+@@ -295,4 +318,3 @@
+         return LoopSnapshot(
+-            currentIndex = player.currentMediaItemIndex,
+-            nextIndex = nextIndex,
++            currentWindow = currentWindow, nextWindow = nextWindow,
+             currentId = current.id,
+@@ -323,3 +345,3 @@
+ 
+-    private data class Armed(val nextIndex: Int, val nextId: String, val startMs: Long,
++    private data class Armed(val nextUid: Any, val nextId: String, val startMs: Long,
+         val mix: EchoSmartTransitionMixer.MixSession)
+@@ -327,4 +349,4 @@
+     private data class LoopSnapshot(
+-        val currentIndex: Int,
+-        val nextIndex: Int,
++        val currentWindow: Timeline.Window,
++        val nextWindow: Timeline.Window,
+         val currentId: String,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -104,2 +104,3 @@
+     internal val sleepTransitionModes = MutableStateFlow(EchoSleepTimerMode.Off)
++    val sleepTimerModes = sleepTransitionModes.asStateFlow()
+ 
+@@ -135,5 +136,7 @@
+     }
+-    @Volatile
+-    var usbBitPerfectEnabled: Boolean = false
+-        private set
++    internal data class UsbOutputMode(val exclusive: Boolean = false, val strict: Boolean = false)
++
++    private val usbOutputMode = MutableStateFlow(UsbOutputMode())
++    internal val usbOutputModes = usbOutputMode.asStateFlow()
++    val usbBitPerfectEnabled: Boolean get() = usbOutputMode.value.strict
+ 
+@@ -167,6 +170,6 @@
+     fun setUsbOutputMode(exclusive: Boolean, strict: Boolean) {
+-        val changed = usbBitPerfectEnabled != strict || usbExclusiveEnabled != exclusive
+-        if (!changed) return
+-        setUsbExclusiveEnabled(exclusive)
+-        usbBitPerfectEnabled = strict
++        val mode = UsbOutputMode(exclusive, strict)
++        if (usbOutputMode.value == mode) return
++        usbOutputMode.value = mode
++        if (!exclusive) clearExclusiveOutput()
+         bitPerfectStatus = EchoBitPerfectSnapshot(if (strict) app.echo.android.model.playback.EchoBitPerfectState.Waiting
+@@ -224,5 +227,3 @@
+ 
+-    @Volatile
+-    var usbExclusiveEnabled: Boolean = false
+-        private set
++    val usbExclusiveEnabled: Boolean get() = usbOutputMode.value.exclusive
+ 
+@@ -353,8 +354,10 @@
+     fun setUsbExclusiveEnabled(enabled: Boolean) {
+-        usbExclusiveEnabled = enabled
+-        if (!enabled) {
+-            usbExclusiveSinkStatus = null
+-            _usbExclusiveSinkActive.value = false
+-            exclusiveMakeupGain = 1f
+-        }
++        usbOutputMode.update { it.copy(exclusive = enabled) }
++        if (!enabled) clearExclusiveOutput()
++    }
++
++    private fun clearExclusiveOutput() {
++        usbExclusiveSinkStatus = null
++        _usbExclusiveSinkActive.value = false
++        exclusiveMakeupGain = 1f
+     }
+@@ -572,3 +575,2 @@
+         sleepTimerFinishingCurrentTrack = false
+-        sleepTimerMode = EchoSleepTimerMode.Timed
+         sleepTimerRequestedMinutes = minutes.coerceAtMost(maxMinutes)
+@@ -576,2 +578,3 @@
+             System.currentTimeMillis() + minutes.coerceAtMost(maxMinutes) * 60_000L
++        sleepTimerMode = EchoSleepTimerMode.Timed
+         (mediaController as? ExoPlayer)?.pauseAtEndOfMediaItems = false
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -54,7 +54,11 @@
+     private val playerListener = object : Player.Listener {
+         override fun onPlaybackStateChanged(state: Int) {
++            if (state == Player.STATE_ENDED) EchoPlaybackProcessRuntime.onSleepTimerEndOfMediaItem()
+             app.echo.android.model.error.EchoDiagnosticEvents.record(app.echo.android.model.error.EchoDiagnosticEvents.Event.PlaybackState, state.toLong())
+         }
+         override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
++            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
++                EchoPlaybackProcessRuntime.onSleepTimerEndOfMediaItem()
++            }
+             app.echo.android.model.error.EchoDiagnosticEvents.record(app.echo.android.model.error.EchoDiagnosticEvents.Event.MediaTransition, reason.toLong())
+         }
+@@ -324,4 +328,5 @@
+ 
+     override fun onDestroy() {
++        EchoPlaybackProcessRuntime.cancelSleepTimer()
+         EchoPlaybackProcessRuntime.setAudioInteractionGate(null)
+         audioPipelineBinding?.close()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
+@@ -170,7 +170,7 @@
+         if (format == AudioProcessor.AudioFormat.NOT_SET || format.channelCount !in 1..2) return
+         for (stage in stages) {
+             if (stage !is EchoSmartTransitionMixer) continue
+-            if (stage.enabled == stage.isActive) continue
++            if (!stage.enabled || stage.streamFormats.value != null) continue
+             runCatching {
+                 val internalFormat = AudioProcessor.AudioFormat(format.sampleRate, format.channelCount, C.ENCODING_PCM_FLOAT)
+                 stage.configure(internalFormat)
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoDspAudioProcessorTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoDspAudioProcessorTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoDspAudioProcessorTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoDspAudioProcessorTest.kt
+@@ -13,6 +13,32 @@
+ 
+ @UnstableApi
+ class EchoDspAudioProcessorTest {
++    @Test fun reEnablingSmartMixOnTheSameTrackPublishesItsCurrentPcmClock() {
++        val mixer = EchoSmartTransitionMixer()
++        mixer.setEnabled(true)
++        val processor = EchoDspAudioProcessor(arrayOf(mixer))
++        try {
++            processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_FLOAT))
++            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
++            fun feedMillisecond() {
++                processor.queueInput(ByteBuffer.allocateDirect(48 * 4).order(ByteOrder.nativeOrder()))
++                processor.output
++            }
++            feedMillisecond()
++            val firstEpoch = mixer.streamEpoch
++            mixer.setEnabled(false)
++            feedMillisecond()
++            assertNull(mixer.streamFormats.value)
++            mixer.setEnabled(true)
++            feedMillisecond()
++            assertTrue(mixer.streamEpoch > firstEpoch)
++            assertEquals(48_000, mixer.streamFormats.value?.rate)
++            assertEquals(3_000L, mixer.processedPositionUs)
++        } finally {
++            processor.reset()
++        }
++    }
++
+     @Test fun unsupportedHrtfRateBypassesWithoutQuantizingThirtyTwoBitPcm() {
+         clear()
+         EchoPlaybackProcessRuntime.setDspSettings(EchoDspSettings(hrtfEnabled = true))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPolicy.kt
+@@ -45,2 +45,3 @@
+         NextMissing,
++        Clipped,
+         NotPlaying,
+@@ -74,2 +75,3 @@
+         val isPlaying: Boolean,
++        val clipped: Boolean = false,
+     )
+@@ -83,2 +85,3 @@
+         if (!candidate.hasNext) return BypassReason.NextMissing
++        if (candidate.clipped) return BypassReason.Clipped
+         if (candidate.live) return BypassReason.Live
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionHandoff.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionHandoff.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionHandoff.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionHandoff.kt
+@@ -9,5 +9,5 @@
+ 
+-    fun continuationMs(automatic: Boolean, expectedIndex: Int, actualIndex: Int,
++    fun continuationMs(automatic: Boolean, expectedOccurrence: Any, actualOccurrence: Any?,
+         expectedId: String, actualId: String?, startMs: Long, mixedFrames: Int, sampleRateHz: Int): Long? {
+-        if (!automatic || expectedIndex != actualIndex || expectedId != actualId ||
++        if (!automatic || expectedOccurrence != actualOccurrence || expectedId != actualId ||
+             mixedFrames <= 0 || sampleRateHz <= 0) return null

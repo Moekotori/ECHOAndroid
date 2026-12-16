@@ -1,0 +1,137 @@
+diff --git a/scripts/build-ffmpeg.py b/scripts/build-ffmpeg.py
+--- a/scripts/build-ffmpeg.py
++++ b/scripts/build-ffmpeg.py
+@@ -14,6 +14,6 @@
+ SHA256 = "d4fcb164028dd3beee5d92c0ac72e46aac6973c75ea12dc14de07bf8f407370a"
+ DECODERS = "aac,mp3,ac3,eac3,truehd,dca,vorbis,opus,amrnb,amrwb,flac,alac,ape,pcm_mulaw,pcm_alaw,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,wavpack,wmav1,wmav2,wmapro,wmalossless,pcm_s8,pcm_u8,pcm_s16be,pcm_s16le,pcm_s24be,pcm_s24le,pcm_s32be,pcm_s32le,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,adpcm_ima_qt"
+-DECODERS += ",tta,tak,dst"
+-DEMUXERS = "aiff,dts,wv,asf,tta,tak,w64"
++DECODERS += ",tta,tak,dst,mpc7,mpc8,adpcm_ct,adpcm_sbpro_2,adpcm_sbpro_3,adpcm_sbpro_4,adpcm_ima_wav,adpcm_ms,aac_latm,mlp"
++DEMUXERS = "aiff,dts,wv,asf,tta,tak,w64,wav,caf,au,sox,voc,mpc,mpc8,loas,truehd,mlp"
+ TARGETS = {
+     "armeabi-v7a": ("arm", "armv7a-linux-androideabi", ["--cpu=armv7-a", "--extra-cflags=-march=armv7-a -mfloat-abi=softfp"]),
+@@ -95,5 +95,5 @@
+             "--disable-gpl", "--disable-nonfree", "--disable-version3",
+             "--enable-swresample", f"--enable-decoder={DECODERS}",
+-            f"--enable-demuxer={DEMUXERS}", "--enable-parser=dca,tak", *extra]
++            f"--enable-demuxer={DEMUXERS}", "--enable-parser=dca,tak,aac_latm,mlp", *extra]
+         run(configure, build, log)
+         run(["make", f"-j{jobs}"], build, log)
+diff --git a/core/playback/build.gradle.kts b/core/playback/build.gradle.kts
+--- a/core/playback/build.gradle.kts
++++ b/core/playback/build.gradle.kts
+@@ -54,5 +54,5 @@
+     group = "build"
+     description = "Build the pinned audio-only FFmpeg libraries for Android"
+-    val script = rootProject.file("scripts/build-ffmpeg.py")
++    val script = file("../../scripts/build-ffmpeg.py")
+     val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+     inputs.file(script)
+diff --git a/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp b/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
+--- a/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
++++ b/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
+@@ -98,5 +98,9 @@
+     const bool allowed = !strcmp(name, "aiff") || !strcmp(name, "dts") ||
+                          !strcmp(name, "wv") || !strcmp(name, "asf") ||
+-                         !strcmp(name, "tta") || !strcmp(name, "tak") || !strcmp(name, "w64");
++                         !strcmp(name, "tta") || !strcmp(name, "tak") || !strcmp(name, "w64") ||
++                         !strcmp(name, "wav") || !strcmp(name, "caf") || !strcmp(name, "au") ||
++                         !strcmp(name, "sox") || !strcmp(name, "voc") || !strcmp(name, "mpc") ||
++                         !strcmp(name, "mpc8") || !strcmp(name, "loas") ||
++                         !strcmp(name, "truehd") || !strcmp(name, "mlp");
+     const AVInputFormat* input_format = allowed ? av_find_input_format(name) : nullptr;
+     env->ReleaseStringUTFChars(container, name);
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+@@ -37,4 +37,5 @@
+         val header = ByteArray(16)
+         if (!input.peekFully(header, 0, header.size, true)) false else {
++            var headerOffset = 0
+             if (fourcc(header, 0).startsWith("ID3")) {
+                 if ((6..9).any { header[it].toInt() and 128 != 0 }) return false
+@@ -42,8 +43,23 @@
+                 if (size > 2 * 1024 * 1024) return false
+                 input.resetPeekPosition()
+-                input.advancePeekPosition(10 + size + if (header[3].toInt() == 4 && header[5].toInt() and 16 != 0) 10 else 0)
++                headerOffset = 10 + size + if (header[3].toInt() == 4 && header[5].toInt() and 16 != 0) 10 else 0
++                input.advancePeekPosition(headerOffset)
+                 input.peekFully(header, 0, header.size)
+             }
+-            echoFfmpegContainer(header).also { container = it } != null
++            container = echoFfmpegContainer(header)
++            val frameBytes = if (container == null) echoLoasFrameBytes(header) else null
++            if (frameBytes != null) {
++                if (frameBytes >= header.size) {
++                    input.advancePeekPosition(frameBytes - header.size)
++                } else {
++                    input.resetPeekPosition()
++                    input.advancePeekPosition(headerOffset + frameBytes)
++                }
++                val next = ByteArray(3)
++                if (input.peekFully(next, 0, next.size, true) && echoLoasFrameBytes(next) != null) {
++                    container = "loas"
++                }
++            }
++            container != null
+         }
+     } catch (_: EOFException) { false }
+@@ -134,4 +150,13 @@
+     return when {
+         fourcc(bytes, 0) == "FORM" && fourcc(bytes, 8) in listOf("AIFF", "AIFC") -> "aiff"
++        fourcc(bytes, 0) == "BW64" && fourcc(bytes, 8) == "WAVE" && fourcc(bytes, 12) == "ds64" -> "wav"
++        fourcc(bytes, 0) == "caff" && bytes[4] == 0.toByte() && bytes[5] == 1.toByte() -> "caf"
++        fourcc(bytes, 0) == ".snd" -> "au"
++        fourcc(bytes, 0) in listOf(".SoX", "XoS.") -> "sox"
++        bytes.copyOfRange(0, 16).contentEquals(VocSignature) -> "voc"
++        fourcc(bytes, 0) == "MPCK" -> "mpc8"
++        fourcc(bytes, 0).startsWith("MP+") && (bytes[3].toInt() and 0x0f) == 7 -> "mpc"
++        u32be(bytes, 4) == 0xf8726fbaL -> "truehd"
++        u32be(bytes, 4) == 0xf8726fbbL -> "mlp"
+         fourcc(bytes, 0) == "wvpk" -> "wv"
+         fourcc(bytes, 0) == "TTA1" -> "tta"
+@@ -144,4 +169,12 @@
+ }
+ 
++private fun echoLoasFrameBytes(header: ByteArray): Int? {
++    val sync = header[1].toInt() and 0xff
++    if (header[0] != 0x56.toByte() || sync and 0xe0 != 0xe0) return null
++    val payload = ((sync and 0x1f) shl 8) or (header[2].toInt() and 0xff)
++    return if (payload > 0) payload + 3 else null
++}
++
++private val VocSignature = "Creative Voice F".encodeToByteArray()
+ private val DtsSignatures = setOf(0x7ffe8001L, 0xfe7f0180L, 0x1fffe800L, 0xff1f00e8L)
+ private val Wave64Signature = byteArrayOf(0x72, 0x69, 0x66, 0x66, 0x2e, -0x6f, -0x31, 0x11,
+diff --git a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
+--- a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
++++ b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
+@@ -126,4 +126,18 @@
+           return "dca";
+         case "wavpack":
++        case "aac":
++        case "aac_latm":
++        case "alac":
++        case "flac":
++        case "mpc7":
++        case "mpc8":
++        case "truehd":
++        case "mlp":
++        case "adpcm_ct":
++        case "adpcm_sbpro_2":
++        case "adpcm_sbpro_3":
++        case "adpcm_sbpro_4":
++        case "adpcm_ima_wav":
++        case "adpcm_ms":
+         case "dst":
+         case "tta":
+diff --git a/core/playback/scripts/build-ffmpeg-wsl.sh b/core/playback/scripts/build-ffmpeg-wsl.sh
+--- a/core/playback/scripts/build-ffmpeg-wsl.sh
++++ b/core/playback/scripts/build-ffmpeg-wsl.sh
+@@ -22,5 +22,5 @@
+ # Compile on the Linux filesystem: configure/make on /mnt/c or /mnt/d is very slow.
+ # Keep caches separate for different checkouts, and serialize access to each cache.
+-cache_key="$(printf '%s' "$script" | sha256sum | cut -c1-16)"
++cache_key="$(printf '%s' "$work" | sha256sum | cut -c1-16)"  # Stable across patched source snapshots.
+ cache="${XDG_CACHE_HOME:-$HOME/.cache}/echo-android/ffmpeg/$cache_key"
+ mkdir -p "$cache/downloads"

@@ -1,0 +1,142 @@
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+index 11bb6a9d..5fc62e4a 100644
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLibraryRoutes.kt
+@@ -54,17 +54,25 @@ class EchoPhoneLibraryRoutes(
+             if (route.endsWith("/catalog")) {
+                 val read = catalog ?: return EchoLinkHttpReply(404, "{\"error\":\"catalog_unavailable\"}")
+                 val result = read(EchoPhoneCatalogQuery(params["kind"].orEmpty(), params["page"]?.toIntOrNull() ?: 1,
+-                    params["q"].orEmpty(), params["parentKind"], params["parentId"]))
++                    params["q"].orEmpty(), params["parentKind"], params["parentId"], params["sort"]))
+                 val entries = JSONArray()
+                 require(result.entries.size <= 50)
+                 result.entries.forEach { row -> entries.put(JSONObject().put("kind", row.kind).put("id", row.id)
+                     .put("title", row.title).put("subtitle", row.subtitle).put("count", row.count)
+                     .put("coverId", row.coverId ?: JSONObject.NULL).putOpt("artist", row.artist).putOpt("album", row.album)
+-                    .putOpt("durationMs", row.durationMs).putOpt("canPlay", row.canPlay).putOpt("sampleRate", row.sampleRate)) }
++                    .putOpt("durationMs", row.durationMs).putOpt("canPlay", row.canPlay).putOpt("sampleRate", row.sampleRate)
++                    .putOpt("genre", row.genre).putOpt("year", row.year).putOpt("fileSize", row.fileSize)
++                    .putOpt("playCount", row.playCount)) }
+                 return EchoLinkHttpReply(body = JSONObject().put("catalog", JSONObject().put("entries", entries)
+                     .put("total", result.total).put("page", result.page).put("pageSize", 50).put("supportsScopedSearch", true)
+-                    .apply { if (result.parentKind != null && result.parentId != null) put("parent", JSONObject()
+-                        .put("kind", result.parentKind).put("id", result.parentId)) }).toString())
++                    .apply {
++                        if (result.supportedSorts.isNotEmpty()) {
++                            put("supportsSorting", true)
++                            put("supportedSorts", JSONArray(result.supportedSorts))
++                        }
++                        if (result.parentKind != null && result.parentId != null) put("parent", JSONObject()
++                            .put("kind", result.parentKind).put("id", result.parentId))
++                    }).toString())
+             }
+             if (route.endsWith("/track")) {
+                 val item = track(params["id"].orEmpty()) ?: return EchoLinkHttpReply(404, "{\"error\":\"track_not_found\"}")
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+index d09ea251..70fc1e36 100644
+--- a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+@@ -19,6 +19,7 @@ class EchoSharedLocalCatalog(private val database: EchoLibraryDatabase) {
+ 
+     suspend fun page(query: EchoPhoneCatalogQuery): EchoPhoneCatalogPage = withContext(Dispatchers.IO) {
+         database.withTransaction {
++            val supportedSorts = trackOrders.keys.takeIf { query.kind == "songs" && query.parentKind == null }.orEmpty()
+             val args = mutableListOf<Any>()
+             val body = if (query.kind == "songs" || query.kind == "liked") tracks(query, args) else groups(query, args)
+             val pattern = "%" + query.search.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+@@ -27,16 +28,21 @@ class EchoSharedLocalCatalog(private val database: EchoLibraryDatabase) {
+             val total = database.query(SimpleSQLiteQuery("SELECT COUNT(*) FROM ($filtered)", args.toTypedArray())).use {
+                 if (it.moveToFirst()) it.getInt(0) else 0
+             }
+-            val order = if (query.parentKind == "playlist" || query.kind == "liked") "sortOrder, title COLLATE NOCASE, id"
+-                else if (query.parentKind == "album") "discNumber, trackNumber, title COLLATE NOCASE, id"
+-                else "title COLLATE NOCASE, id"
++            val requestedOrder = query.sort?.takeIf { it in supportedSorts }?.let(trackOrders::get)
++            val primaryOrder = requestedOrder ?: when {
++                query.parentKind == "playlist" || query.kind == "liked" -> "sortOrder"
++                query.parentKind == "album" -> "discNumber, trackNumber"
++                else -> null
++            }
++            val order = listOfNotNull(primaryOrder, "title COLLATE NOCASE", "id").joinToString()
+             val rows = database.query(SimpleSQLiteQuery("$filtered ORDER BY $order LIMIT 50 OFFSET ?",
+                 (args + (query.page - 1) * 50).toTypedArray())).use { cursor ->
+                 buildList { while (cursor.moveToNext()) add(entry(cursor)) }
+             }
+             EchoPhoneCatalogPage(rows, total, query.page,
+                 parentKind = query.parentKind.takeIf { query.kind == "albums" && it == "artist" },
+-                parentId = query.parentId.takeIf { query.kind == "albums" && query.parentKind == "artist" })
++                parentId = query.parentId.takeIf { query.kind == "albums" && query.parentKind == "artist" },
++                supportedSorts = supportedSorts)
+         }
+     }
+ 
+@@ -73,9 +79,11 @@ class EchoSharedLocalCatalog(private val database: EchoLibraryDatabase) {
+         return """SELECT 'track' AS kind, t.id, t.title, COALESCE(t.artist,'') || ' · ' || COALESCE(t.album,'') AS subtitle,
+             0 AS count, CASE WHEN t.artworkUri LIKE 'content:%' OR t.artworkUri LIKE 'file:%' THEN t.id END AS coverId,
+             t.artist, t.album, t.durationMs, t.sampleRateHz AS sampleRate, t.discNumber, t.trackNumber,
++            t.genre, t.year, t.sizeBytes AS fileSize, t.dateModifiedSeconds AS modified,
++            COALESCE(stats.playCount, 0) AS playCount, stats.lastPlayedAtEpochMs AS lastPlayed,
+             CASE WHEN COALESCE(t.mimeType,'') NOT LIKE '%dsd%' AND COALESCE(t.mimeType,'') NOT LIKE '%dsf%'
+                 AND COALESCE(t.mimeType,'') NOT LIKE '%dff%' THEN 1 ELSE 0 END AS canPlay,
+-            $order AS sortOrder FROM $from WHERE $where"""
++            $order AS sortOrder FROM $from LEFT JOIN library_playback_stats stats ON stats.trackId = t.id WHERE $where"""
+     }
+ 
+     private fun groups(query: EchoPhoneCatalogQuery, args: MutableList<Any>): String = when (query.kind) {
+@@ -105,7 +113,30 @@ class EchoSharedLocalCatalog(private val database: EchoLibraryDatabase) {
+         val title = if (kind == "folder") rawId.trimEnd('/').substringAfterLast('/').ifBlank { "本地音乐" } else value("title").orEmpty()
+         return EchoPhoneCatalogEntry(kind, id, title, value("subtitle").orEmpty(), value("count")?.toInt() ?: 0,
+             value("coverId"), value("artist"), value("album"), value("durationMs")?.toLong(),
+-            value("canPlay")?.let { it == "1" }, value("sampleRate")?.toInt())
++            value("canPlay")?.let { it == "1" }, value("sampleRate")?.toInt(),
++            value("genre"), value("year")?.toInt(), value("fileSize")?.toLong(), value("playCount")?.toLong())
++    }
++
++    private companion object {
++        val trackOrders = mapOf(
++            "titleAsc" to "title COLLATE NOCASE",
++            "titleDesc" to "title COLLATE NOCASE DESC",
++            "artist" to "artist COLLATE NOCASE",
++            "artistDesc" to "artist COLLATE NOCASE DESC",
++            "artistAlbum" to "artist COLLATE NOCASE, album COLLATE NOCASE, discNumber, trackNumber",
++            "album" to "album COLLATE NOCASE",
++            "albumDesc" to "album COLLATE NOCASE DESC",
++            "trackNumber" to "trackNumber IS NULL, trackNumber",
++            "yearAsc" to "year IS NULL, year",
++            "yearDesc" to "year DESC",
++            "lastPlayed" to "lastPlayed DESC",
++            "playCountAsc" to "playCount",
++            "playCountDesc" to "playCount DESC",
++            "durationAsc" to "durationMs",
++            "durationDesc" to "durationMs DESC",
++            "fileModifiedAsc" to "modified",
++            "fileModifiedDesc" to "modified DESC",
++        )
+     }
+ 
+     private fun rememberFolder(path: String): String = synchronized(folders) {
+diff --git a/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt b/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
+index 17f9d31c..7a54625b 100644
+--- a/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
++++ b/core/model/src/main/java/app/echo/android/model/connect/EchoPhoneCatalog.kt
+@@ -3,7 +3,7 @@ package app.echo.android.model.connect
+ /** Public library metadata only: no URI, endpoint or session credential. */
+ data class EchoPhoneCatalogQuery(
+     val kind: String, val page: Int = 1, val search: String = "",
+-    val parentKind: String? = null, val parentId: String? = null,
++    val parentKind: String? = null, val parentId: String? = null, val sort: String? = null,
+ ) {
+     init {
+         require(kind in setOf("songs", "albums", "artists", "folders", "playlists", "liked", "genres"))
+@@ -18,7 +18,9 @@ data class EchoPhoneCatalogEntry(
+     val kind: String, val id: String, val title: String, val subtitle: String = "",
+     val count: Int = 0, val coverId: String? = null, val artist: String? = null,
+     val album: String? = null, val durationMs: Long? = null, val canPlay: Boolean? = null,
+-    val sampleRate: Int? = null,
++    val sampleRate: Int? = null, val genre: String? = null, val year: Int? = null,
++    val fileSize: Long? = null, val playCount: Long? = null,
+ )
+ data class EchoPhoneCatalogPage(val entries: List<EchoPhoneCatalogEntry>, val total: Int, val page: Int,
+-    val parentKind: String? = null, val parentId: String? = null)
++    val parentKind: String? = null, val parentId: String? = null,
++    val supportedSorts: Set<String> = emptySet())

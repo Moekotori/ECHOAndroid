@@ -1,0 +1,176 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoFfmpegExtractor.kt
+@@ -27,6 +27,7 @@
+     private val demuxer = EchoFfmpegDemuxer()
+     private var container: String? = null
+     private var integerWavPack = false
++    private var dsdWavPack = false
+     private var output: ExtractorOutput? = null
+     private var track: TrackOutput? = null
+     private var opened = false
+@@ -52,8 +53,10 @@
+             if (container == "wv") {
+                 input.advancePeekPosition(8)
+                 val flags = ByteArray(4)
+-                integerWavPack = input.peekFully(flags, 0, flags.size, true) &&
+-                    (ByteBuffer.wrap(flags).order(ByteOrder.LITTLE_ENDIAN).int and 0x80000088.toInt()) == 0
++                if (!input.peekFully(flags, 0, flags.size, true)) return false
++                val bits = ByteBuffer.wrap(flags).order(ByteOrder.LITTLE_ENDIAN).int
++                dsdWavPack = bits < 0  // Bit 31 marks a DSD block.
++                integerWavPack = !dsdWavPack && bits and 0x88 == 0  // Hybrid and float.
+             }
+             val frameBytes = if (container == null) echoLoasFrameBytes(header) else null
+             if (frameBytes != null) {
+@@ -86,7 +89,8 @@
+                 demuxer.open(source, requireNotNull(container))
+                 val info = demuxer.info()
+                 val codec = demuxer.codec()
+-                val mime = "audio/x-echo-ffmpeg-$codec"
++                val mime = if (codec == "wavpack" && dsdWavPack) "audio/x-echo-ffmpeg-wavpack-dsd"
++                    else "audio/x-echo-ffmpeg-$codec"
+                 if (!FfmpegLibrary.supportsFormat(mime)) {
+                     throw ParserException.createForUnsupportedContainerFeature("Unsupported audio codec: ${demuxer.codec()}")
+                 }
+diff --git a/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp b/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
+--- a/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
++++ b/core/playback/src/main/cpp/echo_ffmpeg_demux.cpp
+@@ -139,7 +139,10 @@
+         fail(env, "Read audio header", result); destroy(env, d); return 0;
+     }
+     AVCodecParameters* p = d->format->streams[d->stream]->codecpar;
+-    if (p->sample_rate <= 0 || p->sample_rate > 768000 || p->ch_layout.nb_channels < 1 ||
++    // The WavPack decoder emits one PCM frame per byte of DSD before resampling.
++    const bool wavpack_dsd = p->codec_id == AV_CODEC_ID_WAVPACK && p->bits_per_coded_sample == 0;
++    const int max_sample_rate = wavpack_dsd ? 3072000 : 768000;
++    if (p->sample_rate <= 0 || p->sample_rate > max_sample_rate || p->ch_layout.nb_channels < 1 ||
+         p->ch_layout.nb_channels > 8 || p->extradata_size > 1024 * 1024) {
+         fail(env, "Invalid audio format", AVERROR_INVALIDDATA); destroy(env, d); return 0;
+     }
+diff --git a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
+--- a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
++++ b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegLibrary.java
+@@ -124,6 +124,8 @@
+         case "dca":
+         case "dts": // avcodec_get_name(AV_CODEC_ID_DTS)
+           return "dca";
++        case "wavpack-dsd":
++          return "wavpack";
+         case "wavpack":
+         case "aac":
+         case "aac_latm":
+diff --git a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegAudioRenderer.java b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegAudioRenderer.java
+--- a/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegAudioRenderer.java
++++ b/core/playback/third_party/media3-ffmpeg/java/androidx/media3/decoder/ffmpeg/FfmpegAudioRenderer.java
+@@ -144,7 +144,8 @@
+   private boolean sinkSupportsFormat(Format inputFormat, @C.PcmEncoding int pcmEncoding) {
+     int sampleRate = inputFormat.sampleRate;
+     if (EchoDsdMime.isDecoderMime(inputFormat.sampleMimeType)
+-        || "audio/x-echo-ffmpeg-dst".equals(inputFormat.sampleMimeType)) {
++        || "audio/x-echo-ffmpeg-dst".equals(inputFormat.sampleMimeType)
++        || "audio/x-echo-ffmpeg-wavpack-dsd".equals(inputFormat.sampleMimeType)) {
+       sampleRate = EchoDsdPcm.outputSampleRateHz(sampleRate);
+     }
+     return sinkSupportsFormat(
+diff --git a/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc b/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
+--- a/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
++++ b/core/playback/third_party/media3-ffmpeg/jni/ffmpeg_jni.cc
+@@ -388,7 +388,10 @@
+     releaseContext(context);
+     return NULL;
+   }
+-  if (is_dsd_codec(codec)) {
++  // The WavPack demuxer reports zero coded PCM bits for WavPack DSD.
++  const bool wavpack_dsd = codecParameters && context->codec_id == AV_CODEC_ID_WAVPACK &&
++                           context->bits_per_coded_sample == 0;
++  if (is_dsd_codec(codec) || wavpack_dsd) {
+     state->out_sample_rate = echo_dsd_output_sample_rate(context->sample_rate);
+   }
+   context->opaque = state;
+diff --git a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/PlaybackMappers.kt
+@@ -411,6 +411,7 @@
+     return when {
+         mime.startsWith("audio/x-echo-ffmpeg-") -> when (val codec = mime.removePrefix("audio/x-echo-ffmpeg-")) {
+             "wavpack" -> "WavPack"
++            "wavpack-dsd" -> "WavPack DSD"
+             "wmav1", "wmav2", "wmapro", "wmalossless" -> "WMA"
+             "dts", "dca" -> "DTS"
+             "dst" -> "DSD"
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+--- a/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/EchoExtendedFormatsSmokeTest.kt
+@@ -35,6 +35,51 @@
+ @UnstableApi
+ @RunWith(AndroidJUnit4::class)
+ class EchoExtendedFormatsSmokeTest {
++    @Test fun wavPackDsdDecodesToTheSamePcmRatesAsDsf() {
++        // Mono synthetic PDM, one 4096-byte DSF channel block, compressed with WavPack.
++        val fixtures = listOf(
++            88200 to """
++                d3Zwa6gCAAAQBAAAABAAAAAAAAAAEAAABBgclv9/TXNoAmRzZgAjLkRTRCAcAAAAAAAAAFwQAAAAAAAAAAAAAAAAAABmbXQg
++                NAAAAAAAAAABAAAAAAAAAAEAAAABAAAAABErAAEAAAAAgAAAAAAAAAAQAAAAAAAAZGF0YQwQAAAAAAAAZQIIAAAAKgEEUI4M
++                AQACAQKg//+ioNug//////////+rAP//9tpaWRpYe5pa+Rr2nDlYvuAAAAAAAAAAAAAAAAAA/6s5uRuXPDfaW5ka9pw6V3ua
++                wAAAAAAAAAAAAAAAAAD/UTh5GvfcOlh6+lr5GvabO1QgAAAAAAAAAAAAAAAAAP76+bpaWRpYe5pa+Rr2nDlZwuAAAAAAAAAA
++                AAAAAAAA/qI5uRuWnDpYevpa+Rr2mzv+IAAAAAAAAAAAAAAAAAD9FffcOlh6+lr5GvacOlh5/YdAAAAAAAAAAAAAAAAAAPxz
++                eRpYe5pa+Rr2nDpYevlex+AAAAAAAAAAAAAAAAAA/B03OvpbmRr3PDfaW5ka9aBw4AAAAAAAAAAAAAAAAAD7tDm5G5acOlh6
++                +lr5GvabPuwgAAAAAAAAAAAAAAAAAPtT+Rr3PDfaW5ka9pw6WHn/U0AAAAAAAAAAAAAAAAAA+LX5uvka9pw6WHr6W5fa+WJw
++                IAAAAAAAAAAAAAAAAAD4fbm6Wlm6WvkblVw5Gbm7QhYgAAAAAAAAAAAAAAAAAPg4+Hw5GHm7mvpa99r6Wvbi7mAAAAAAAAAA
++                AAAAAAAA9+35uvka9pw6WHr6W5fa+WM4IAAAAAAAAAAAAAAAAAD3tbm6Wlm6WvkblVw5Gbm7Qt4gAAAAAAAAAAAAAAAAAPdr
++                +RuV/Dr3O5fbmlpZGlgkbsAAAAAAAAAAAAAAAAAAAAAAAC8CRvJpWQ==
++            """.trimIndent(),
++            176400 to """
++                d3Zwa6gCAAAQBAAAABAAAAAAAAAAEAAABBgclv9/TXNoAmRzZgAjLkRTRCAcAAAAAAAAAFwQAAAAAAAAAAAAAAAAAABmbXQg
++                NAAAAAAAAAABAAAAAAAAAAEAAAABAAAAAIhYAQEAAAAAgAAAAAAAAAAQAAAAAAAAZGF0YQwQAAAAAAAAZQIIAAAAKgEEUI4M
++                AQAFAQKg//+ioNug//////////+rAP//9tpaWRpYe5pa+Rr2nDlYvuAAAAAAAAAAAAAAAAAA/6s5uRuXPDfaW5ka9pw6V3ua
++                wAAAAAAAAAAAAAAAAAD/UTh5GvfcOlh6+lr5GvabO1QgAAAAAAAAAAAAAAAAAP76+bpaWRpYe5pa+Rr2nDlZwuAAAAAAAAAA
++                AAAAAAAA/qI5uRuWnDpYevpa+Rr2mzv+IAAAAAAAAAAAAAAAAAD9FffcOlh6+lr5GvacOlh5/YdAAAAAAAAAAAAAAAAAAPxz
++                eRpYe5pa+Rr2nDpYevlex+AAAAAAAAAAAAAAAAAA/B03OvpbmRr3PDfaW5ka9aBw4AAAAAAAAAAAAAAAAAD7tDm5G5acOlh6
++                +lr5GvabPuwgAAAAAAAAAAAAAAAAAPtT+Rr3PDfaW5ka9pw6WHn/U0AAAAAAAAAAAAAAAAAA+LX5uvka9pw6WHr6W5fa+WJw
++                IAAAAAAAAAAAAAAAAAD4fbm6Wlm6WvkblVw5Gbm7QhYgAAAAAAAAAAAAAAAAAPg4+Hw5GHm7mvpa99r6Wvbi7mAAAAAAAAAA
++                AAAAAAAA9+35uvka9pw6WHr6W5fa+WM4IAAAAAAAAAAAAAAAAAD3tbm6Wlm6WvkblVw5Gbm7Qt4gAAAAAAAAAAAAAAAAAPdr
++                +RuV/Dr3O5fbmlpZGlgkbsAAAAAAAAAAAAAAAAAAAAAAAC8Cdjb9FQ==
++            """.trimIndent(),
++        )
++        for ((pcmRate, encoded) in fixtures) {
++            val wavPack = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
++            val uri = Uri.parse("memory:///dsd.wv")
++            val extractor = EchoFfmpegExtractor(uri, DataSource.Factory { ByteArrayDataSource(wavPack) })
++            val capture = Packets()
++            extractor.init(capture)
++            try {
++                extract(extractor, wavPack, uri, sniff = true)
++                val format = capture.format!!
++                assertEquals("audio/x-echo-ffmpeg-wavpack-dsd", format.sampleMimeType)
++                assertFalse(format.canUseStrictUsb())
++                val pcm = decode(format, capture.values, 0, expectedRate = pcmRate)
++                assertTrue("Empty or silent DSD output for $pcmRate Hz", pcm.any { it != 0.toByte() })
++            } finally { extractor.release() }
++        }
++    }
++
+     @Test fun newContainersDecodeAndSeekThroughTheExistingBackend() {
+         checkContainers(listOf("tone.aiff", "tone.aifc", "tone.dts", "tone.wv", "tone.wma"))
+     }
+@@ -184,7 +229,7 @@
+     }
+ 
+     private fun decode(format: Format, packets: List<Pair<Long, ByteArray>>, startUs: Long,
+-        outputEncoding: Int = C.ENCODING_PCM_16BIT): ByteArray {
++        outputEncoding: Int = C.ENCODING_PCM_16BIT, expectedRate: Int? = null): ByteArray {
+         val decoder = FfmpegAudioDecoder(format, 2, 2, 64 * 1024, outputEncoding)
+         decoder.setOutputStartTimeUs(startUs)
+         val pcm = ByteArrayOutputStream()
+@@ -211,7 +256,10 @@
+                 val output = decoder.dequeueOutputBuffer()
+                 if (output != null) {
+                     try {
+-                        if (output.isEndOfStream) return pcm.toByteArray()
++                        if (output.isEndOfStream) {
++                            expectedRate?.let { assertEquals(it, decoder.sampleRate) }
++                            return pcm.toByteArray()
++                        }
+                         assertTrue("Output precedes seek target", output.timeUs >= startUs)
+                         val bytes = ByteArray(output.data!!.remaining())
+                         output.data!!.get(bytes)

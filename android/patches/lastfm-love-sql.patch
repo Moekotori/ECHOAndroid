@@ -1,0 +1,269 @@
+--- a/core/data/src/main/java/app/echo/android/data/LastFmLoveSync.kt
++++ b/core/data/src/main/java/app/echo/android/data/LastFmLoveSync.kt
+@@ -46,57 +46,73 @@
+                 state.value = LastFmLoveSyncStatus()
+                 if (profile == null || profile.username.isBlank()) return@collectLatest
+                 coroutineScope {
+-                    val store = LastFmLoveStore(file)
+                     val scan = AtomicBoolean(true)
+-                    val watcher = launch { database.lastFmDao().favoriteChanges().collect { scan.set(true); wake.trySend(Unit) } }
+-                    var loaded = false
+-                    var failures = 0
+-                    while (true) {
+-                        try {
+-                            if (!loaded) { store.load(profile.username); loaded = true }
+-                            if (scan.getAndSet(false)) {
+-                                state.value = state.value.copy(scanning = true)
+-                                var after = ""
+-                                do {
+-                                    val rows = database.lastFmDao().favoritePage(after)
+-                                    currentCoroutineContext().ensureActive()
+-                                    store.enqueue(rows)
+-                                    after = rows.lastOrNull()?.id ?: after
+-                                } while (rows.size == 200)
+-                            }
+-                            state.value = LastFmLoveSyncStatus(synced = store.synced, pending = store.pendingCount,
+-                                capacityReached = store.capacityReached, failed = store.rejectedCount > 0)
+-                            val next = store.nextPending
+-                            if (next == null) { wake.receive(); continue }
+-                            val result = client.love(profile.credentials, next.title, next.artist)
+-                            currentCoroutineContext().ensureActive()
+-                            val error = result.exceptionOrNull()
+-                            if (error is LastFmApiException && !error.retryable && !error.requiresAuthorization) store.reject(next)
+-                            else { result.getOrThrow(); store.sent(next) }
+-                            failures = 0
+-                            state.value = state.value.copy(synced = store.synced, pending = store.pendingCount, failed = store.rejectedCount > 0)
+-                            delay(350)
+-                        } catch (error: CancellationException) {
+-                            throw error
+-                        } catch (error: Exception) {
+-                            state.value = state.value.copy(scanning = false, failed = true)
+-                            if (error is LastFmApiException && error.requiresAuthorization) {
+-                                invalidSession(profile.credentials)
+-                                watcher.cancel()
+-                                return@coroutineScope
+-                            }
+-                            loaded = false
++                    val watcher = launch {
++                        database.lastFmDao().favoriteChanges().collect {
+                             scan.set(true)
+-                            val backoff = minOf(300_000L, 1000L shl failures.coerceAtMost(8))
+-                            failures++
+-                            // New local likes must not defeat backoff during a failing import/sync.
+-                            withTimeoutOrNull(backoff) { retryRequests.receive() }
++                            wake.trySend(Unit)
+                         }
+                     }
++                    try { sync(profile, scan) } finally { watcher.cancel() }
+                 }
+             }
+         }
+     }
++
++    private suspend fun sync(profile: LoveSyncProfile, scan: AtomicBoolean) {
++        var queue: LastFmLoveQueue? = null
++        try {
++            while (true) {
++                try {
++                    val store = queue ?: LastFmLoveQueue(file, profile.username).also { queue = it }
++                    if (retryRequests.tryReceive().isSuccess) store.clearBackoff()
++                    if (scan.getAndSet(false)) {
++                        state.value = state.value.copy(scanning = true)
++                        var after = ""
++                        do {
++                            val rows = database.lastFmDao().favoritePage(after)
++                            currentCoroutineContext().ensureActive()
++                            store.enqueue(rows)
++                            after = rows.lastOrNull()?.id ?: after
++                        } while (rows.size == 200)
++                    }
++                    val next = store.nextPending()
++                    state.value = store.status(state.value.failed && next != null)
++                    if (next == null) {
++                        wake.receive()
++                        continue
++                    }
++                    val now = System.currentTimeMillis()
++                    if (next.retryAt > now) {
++                        withTimeoutOrNull((next.retryAt - now).coerceAtMost(30_000L)) { wake.receive() }
++                        continue
++                    }
++                    val result = client.love(profile.credentials, next.title, next.artist)
++                    currentCoroutineContext().ensureActive()
++                    val error = result.exceptionOrNull()
++                    if (error is LastFmApiException && error.requiresAuthorization) {
++                        invalidSession(profile.credentials)
++                        return
++                    }
++                    if (error == null) store.markSent(next, System.currentTimeMillis())
++                    else store.retry(next, System.currentTimeMillis() + (1_000L shl next.attempts.coerceAtMost(8)))
++                    state.value = store.status(error != null)
++                    delay(350)
++                } catch (error: CancellationException) {
++                    throw error
++                } catch (_: Exception) {
++                    state.value = state.value.copy(scanning = false, failed = true)
++                    queue?.close()
++                    queue = null
++                    scan.set(true)
++                    withTimeoutOrNull(30_000L) { wake.receive() }
++                }
++            }
++        } finally {
++            queue?.close()
++        }
++    }
++
+ }
+ 
+ fun EchoAppSettings.lastFmCredentialsOrNull(): LastFmCredentials? {
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/LastFmLoveQueue.kt
+@@ -0,0 +1,147 @@
++package app.echo.android.data
++
++import android.content.ContentValues
++import android.database.DatabaseUtils
++import android.database.sqlite.SQLiteDatabase
++import app.echo.android.model.settings.LastFmLoveSyncStatus
++import java.io.Closeable
++import java.io.File
++import java.security.MessageDigest
++import org.json.JSONObject
++
++/** Indexed, account-scoped storage for the same 100,000-record cap as desktop. */
++internal class LastFmLoveQueue(legacy: File, private val account: String) : Closeable {
++    data class Pending(val key: String, val artist: String, val title: String, val attempts: Int, val retryAt: Long)
++    private val db = SQLiteDatabase.openOrCreateDatabase(File(legacy.parentFile, "lastfm-loves.db"), null)
++    private var sent = 0
++    private var pending = 0
++    private var lastSentAt: Long? = null
++    private var capacityReached = false
++
++    init {
++        try {
++            db.execSQL("""
++                CREATE TABLE IF NOT EXISTS loves (
++                    account TEXT NOT NULL, track_key TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL,
++                    sent_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
++                    PRIMARY KEY (account, track_key)
++                )
++            """.trimIndent())
++            db.execSQL("CREATE INDEX IF NOT EXISTS lastfm_love_pending ON loves(account, retry_at, track_key) WHERE sent_at IS NULL")
++            db.execSQL("CREATE TABLE IF NOT EXISTS lastfm_love_migration(account TEXT PRIMARY KEY)")
++            migrate(legacy)
++            db.rawQuery("SELECT COUNT(*), COUNT(sent_at), MAX(sent_at) FROM loves WHERE account = ?", arrayOf(account)).use {
++                check(it.moveToFirst())
++                sent = it.getInt(1)
++                pending = it.getInt(0) - sent
++                lastSentAt = it.getLong(2).takeIf { epoch -> epoch > 0 }
++            }
++        } catch (error: Exception) {
++            db.close()
++            throw error
++        }
++    }
++
++    private fun migrate(legacy: File) {
++        if (DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM lastfm_love_migration WHERE account = ?", arrayOf(account)) != 0L) return
++        val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray(Charsets.UTF_8))
++            .take(16).joinToString("") { "%02x".format(it) }
++        val previous = File(legacy.parentFile, legacy.nameWithoutExtension + "-" + hash + ".json")
++        db.beginTransaction()
++        try {
++            for (file in listOf(previous, legacy).filter { it.isFile }) {
++                check(file.length() <= LastFmLoveStore.MAX_BYTES)
++                val data = JSONObject(file.readText())
++                if (data.optString("owner") != account) continue
++                val rows = data.getJSONArray("tracks")
++                check(rows.length() <= LastFmLoveStore.MAX_RECORDS)
++                val sentAt = data.optLong("lastSyncedAt", 0L)
++                for (i in 0 until rows.length()) {
++                    val row = rows.getJSONObject(i)
++                    val title = row.getString("title")
++                    val artist = row.getString("artist")
++                    val delivered = row.optBoolean("sent")
++                    insert(artist, title, sentAt.takeIf { delivered })
++                    if (delivered) db.execSQL(
++                        """UPDATE loves SET sent_at = MAX(COALESCE(sent_at, 0), ?)
++                           WHERE account = ? AND track_key = ?""",
++                        arrayOf<Any>(sentAt, account, key(title, artist)),
++                    )
++                }
++            }
++            db.execSQL("INSERT INTO lastfm_love_migration(account) VALUES (?)", arrayOf(account))
++            db.setTransactionSuccessful()
++        } finally { db.endTransaction() }
++    }
++
++    fun enqueue(rows: List<LastFmLocalTrack>) {
++        var added = 0
++        var overflow = false
++        db.beginTransaction()
++        try {
++            for (row in rows) {
++                if (!valid(row.title) || !valid(row.artist)) continue
++                if (sent + pending + added >= CAPACITY) {
++                    val known = DatabaseUtils.longForQuery(db,
++                        "SELECT EXISTS(SELECT 1 FROM loves WHERE account = ? AND track_key = ?)",
++                        arrayOf(account, key(row.title, row.artist)))
++                    if (known == 0L) overflow = true
++                } else if (insert(row.artist, row.title)) added++
++            }
++            db.setTransactionSuccessful()
++        } finally { db.endTransaction() }
++        pending += added
++        capacityReached = capacityReached || overflow
++    }
++
++    private fun insert(artist: String, title: String, sentAt: Long? = null): Boolean {
++        if (!valid(artist) || !valid(title)) return false
++        return db.insertWithOnConflict("loves", null, ContentValues().apply {
++            put("account", account)
++            put("track_key", key(title, artist))
++            put("artist", artist)
++            put("title", title)
++            if (sentAt != null) put("sent_at", sentAt)
++        }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
++    }
++
++    fun nextPending(): Pending? = db.rawQuery(
++        """SELECT track_key, artist, title, attempts, retry_at FROM loves
++           WHERE account = ? AND sent_at IS NULL ORDER BY retry_at, track_key LIMIT 1""",
++        arrayOf(account),
++    ).use {
++        if (it.moveToFirst()) Pending(it.getString(0), it.getString(1), it.getString(2), it.getInt(3), it.getLong(4)) else null
++    }
++
++    fun markSent(next: Pending, now: Long) {
++        val affected = db.update("loves", ContentValues().apply { put("sent_at", now) },
++            "account = ? AND track_key = ? AND sent_at IS NULL", arrayOf(account, next.key))
++        if (affected > 0) {
++            sent++
++            pending--
++            lastSentAt = now
++        }
++    }
++
++    fun retry(next: Pending, at: Long) {
++        db.execSQL("UPDATE loves SET attempts = attempts + 1, retry_at = ? WHERE account = ? AND track_key = ? AND sent_at IS NULL",
++            arrayOf<Any>(at, account, next.key))
++    }
++
++    fun clearBackoff() {
++        db.execSQL("UPDATE loves SET retry_at = 0 WHERE account = ? AND sent_at IS NULL AND retry_at > 0", arrayOf(account))
++    }
++
++    fun status(failed: Boolean) = LastFmLoveSyncStatus(
++        synced = sent, pending = pending, failed = failed, capacityReached = capacityReached, lastSyncedAt = lastSentAt,
++    )
++
++    override fun close() = db.close()
++    private fun key(title: String, artist: String): String =
++        MessageDigest.getInstance("SHA-256").digest(lastFmMatchKey(title, artist).toByteArray(Charsets.UTF_8))
++            .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
++
++    private fun valid(text: String): Boolean = text.isNotBlank() && text.length <= 2048 && '\u0000' !in text
++
++    private companion object { const val CAPACITY = 100_000 }
++}

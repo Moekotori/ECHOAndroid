@@ -1,41 +1,53 @@
-# Gradle / CMake
-.cxx/
-.gradle/
-build/
-
-# Python build and test caches
-__pycache__/
+# Miscellaneous
+*.class
+*.log
 *.pyc
-
-# Local machine / secrets
-local.properties
-local.properties.winbak
-keystore.properties
-*.jks
-*.keystore
-Android-key-signed/
-
-# Android / IDE
-.android-sdk/
-.idea/
-.kotlin/
-*.iml
-captures/
-*.apk
-*.aab
-*.hprof
-
-# OS
+*.swp
 .DS_Store
-Thumbs.db
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
 
-# Local agent scratch (AGENTS.md is versioned — do not ignore it)
-.codex-temp/
-.mimocode/
-.reasonix/
-/.hot-reload-launch.*.log
-CLAUDE.md
-报错.txt
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
 
-# Test fixtures
-test/*.flac
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+/lib/l10n/generated/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Widget Preview related
+.widget_preview/
+android/.kotlin/
+
+# Real songs exported from the local ECHO PC library for web previews
+/web/preview-songs/

@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="connect_direct_unavailable">ПК отклонил подключение без сопряжения. На ПК откройте Echo Link → Телефон, создайте ссылку для сопряжения и вставьте её на экране подключения телефона.</string>
-</resources>

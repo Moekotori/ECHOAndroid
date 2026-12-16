@@ -1,0 +1,189 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+@@ -9,8 +9,9 @@
+ /** The session exposes the user's repeat choice. The engine traverses the scheduler's actual plan. */
+ @UnstableApi
+ internal class EchoQueueSessionPlayer(
+-    player: Player,
++    private val player: Player,
+     private val queue: NextUpQueueController,
++    private val enginePolicy: EchoPlaybackEnginePolicy? = null,
+     private val onRepeatChanged: () -> Unit,
+ ) : ForwardingSimpleBasePlayer(player) {
+     override fun getState(): State = super.getState().buildUpon().setRepeatMode(queue.requestedRepeatMode).build()
+@@ -27,11 +28,17 @@
+         when (seekCommand) {
+             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> queue.beforeManualNext()
+             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
+-                if (queue.seekToHistoryPrevious(restartCurrent = seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS)) {
+-                    return Futures.immediateVoidFuture()
+-                }
++                val fromEntry = player.currentMediaItem?.queueContext()?.entryId
++                seekPrevious(restartCurrent = seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS)
++                enginePolicy?.rememberPreviousTrackSeek(fromEntry) { seekPrevious(restartCurrent = false) }
++                return Futures.immediateVoidFuture()
+             }
+         }
+         return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+     }
++
++    private fun seekPrevious(restartCurrent: Boolean) {
++        if (queue.seekToHistoryPrevious(restartCurrent)) return
++        if (restartCurrent) player.seekToPrevious() else player.seekToPreviousMediaItem()
++    }
+ }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -218,7 +218,7 @@
+         EchoPlaybackProcessRuntime.setRemoteAuthReadyListener(restorer::playIfRemoteAuthReady)
+         val manualPlayer = EchoManualFadePlayer(exoPlayer, serviceScope, replaceQueue = queue::replaceQueue)
+             .also { manualFade = it }
+-        val sessionPlayer = EchoQueueSessionPlayer(manualPlayer, queue) {
++        val sessionPlayer = EchoQueueSessionPlayer(manualPlayer, queue, EchoPlaybackProcessRuntime.enginePolicy(this)) {
+             restorer.persistFromPlayer()
+             sessionCallback?.refreshRepeatButton()
+         }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -42,6 +42,9 @@
+     // clear the next transition's mute window or restore volume inside it.
+     private var usbTransitionGeneration: Int = 0
+     private var consecutiveErrorSkips: Int = 0
++    private var previousTrackRecovery: PreviousTrackRecovery? = null
++
++    private data class PreviousTrackRecovery(val entryId: String, val seekEarlier: () -> Unit)
+     private var activeReplayGainTrackId: String? = null
+     var activeReplayGainTrackGainDb: Float? = null
+         private set
+@@ -87,6 +90,16 @@
+ 
+     fun boundPlayer(): Player? = attachedPlayer
+ 
++    // Scope the direction to the queue occurrence being opened by the manual seek.
++    internal fun rememberPreviousTrackSeek(fromEntry: String?, seekEarlier: () -> Unit) {
++        val player = attachedPlayer ?: return
++        val entry = player.currentMediaItem?.queueContext()?.entryId ?: return
++        if (fromEntry != entry && player.playbackState != Player.STATE_READY) {
++            consecutiveErrorSkips = 0
++            previousTrackRecovery = PreviousTrackRecovery(entry, seekEarlier)
++        }
++    }
++
+     fun setPauseAtEndOfMediaItems(enabled: Boolean) {
+         (attachedPlayer as? ExoPlayer)?.pauseAtEndOfMediaItems = enabled
+     }
+@@ -95,6 +108,7 @@
+         libraryQueue.clear()
+         attachedPlayer?.removeListener(this)
+         attachedPlayer = null
++        previousTrackRecovery = null
+         usbTransitionGeneration += 1
+         usbTransitionJob?.cancel()
+         usbMuteInProgress = false
+@@ -244,6 +258,9 @@
+     }
+ 
+     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
++        if (previousTrackRecovery?.entryId != mediaItem?.queueContext()?.entryId) {
++            previousTrackRecovery = null
++        }
+         if (
+             reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+             EchoSleepTimerPolicy.shouldCancelEndOfTrackOnSeek(EchoPlaybackProcessRuntime.sleepTimerMode)
+@@ -282,6 +299,7 @@
+             player.playerError == null
+         ) {
+             consecutiveErrorSkips = 0
++            previousTrackRecovery = null
+             player.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let(::resetEchoLinkStreamRefresh)
+             refreshUsbNetworkEndpoint(player)
+             prefetchNextEchoLinkStream(player)
+@@ -336,7 +354,10 @@
+             return
+         }
+         if (mapped.shouldAutoSkipTrack()) {
+-            skipToNextAfterError(player)
++            val rewind = previousTrackRecovery
++                ?.takeIf { it.entryId == player.currentMediaItem?.queueContext()?.entryId }
++            if (rewind != null) skipToPreviousAfterError(player, rewind)
++            else skipToNextAfterError(player)
+         }
+     }
+ 
+@@ -644,6 +665,16 @@
+         return true
+     }
+ 
++    private fun skipToPreviousAfterError(player: Player, recovery: PreviousTrackRecovery) {
++        if (consecutiveErrorSkips >= player.mediaItemCount - 1) return
++        recovery.seekEarlier()
++        val entry = player.currentMediaItem?.queueContext()?.entryId ?: return
++        if (entry == recovery.entryId) return
++        consecutiveErrorSkips += 1
++        previousTrackRecovery = recovery.copy(entryId = entry)
++        player.prepare()
++    }
++
+     private fun skipToNextAfterError(player: Player) {
+         val shuffledNextIndex = if (player.shuffleModeEnabled) {
+             shuffledNextIndex(player)
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/NextUpQueueControllerTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/NextUpQueueControllerTest.kt
+--- a/core/playback/src/androidTest/java/app/echo/android/playback/NextUpQueueControllerTest.kt
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/NextUpQueueControllerTest.kt
+@@ -164,5 +164,53 @@
+         } finally { instrumentation.runOnMainSync { player?.release() } }
+     }
+ 
++    @Test fun previousSkipsUnreadableMediaWithoutReturningToTheStartingTrack() {
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val done = CountDownLatch(1)
++        var player: ExoPlayer? = null
++        var engine: EchoPlaybackEnginePolicy? = null
++        val visited = mutableListOf<String>()
++        try {
++            instrumentation.runOnMainSync {
++                val context = instrumentation.context
++                val live = ExoPlayer.Builder(context).build()
++                player = live
++                live.volume = 0f
++                val queue = NextUpQueueController(live)
++                val policy = EchoPlaybackEnginePolicy(context, EchoUsbAudioMonitor(context))
++                engine = policy
++                policy.attachTo(live)
++                val session = EchoQueueSessionPlayer(live, queue, policy) {}
++                fun missing(id: String) = item(id).buildUpon()
++                    .setUri("asset:///missing-previous-track.wav").build()
++                queue.replaceQueue(listOf(item("first"), missing("missing-1"), missing("missing-2"), item("last")), 3, 0L)
++                live.addListener(object : Player.Listener {
++                    private var triedPrevious = false
++                    override fun onPlaybackStateChanged(state: Int) {
++                        if (state != Player.STATE_READY) return
++                        if (triedPrevious) {
++                            done.countDown()
++                        } else {
++                            triedPrevious = true
++                            session.seekToPrevious()
++                        }
++                    }
++                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
++                        mediaItem?.mediaId?.let(visited::add)
++                    }
++                })
++                session.prepare()
++            }
++            assertTrue("Previous-track recovery did not reach a playable item", done.await(6, TimeUnit.SECONDS))
++            instrumentation.runOnMainSync {
++                assertEquals(listOf("missing-2", "missing-1", "first"), visited)
++                assertEquals("first", player!!.currentMediaItem?.mediaId)
++                assertFalse(player!!.playWhenReady)
++            }
++        } finally {
++            instrumentation.runOnMainSync { engine?.detach(); player?.release() }
++        }
++    }
++
+     private fun Player.ids() = (0 until mediaItemCount).map { getMediaItemAt(it).mediaId }
+ }

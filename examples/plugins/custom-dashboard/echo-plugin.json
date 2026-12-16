@@ -1,0 +1,128 @@
+{
+  "format": 1,
+  "api": 1,
+  "id": "echo.sample.custom-dashboard",
+  "name": "随心听 · Custom dashboard",
+  "version": "1.1.0",
+  "entry": "main.js",
+  "summary": "可调整的首页卡片、播放器操作与独立页面 / Custom home, player and page",
+  "permissions": ["ui.home", "ui.player", "ui.page", "playback.read", "playback.control", "storage", "ui.theme", "ui.lyrics"],
+  "mobile": {
+    "api": 1,
+    "settings": [
+      {"key": "heading", "label": "卡片标题 / Heading", "type": "text", "default": "此刻，听见自己 / Your listening space"},
+      {"key": "accent", "label": "强调色 / Accent", "type": "color", "default": "#8888E8"},
+      {"key": "size", "label": "标题字号 / Title size", "type": "slider", "min": 14, "max": 32, "default": 22},
+      {"key": "radius", "label": "卡片圆角 / Corner radius", "type": "slider", "min": 0, "max": 40, "default": 24},
+      {"key": "showAlbum", "label": "显示专辑 / Show album", "type": "toggle", "default": true},
+      {"key": "layout", "label": "布局偏好 / Layout", "type": "choice", "options": ["舒展 / Roomy", "紧凑 / Compact"], "default": "舒展 / Roomy"}
+    ],
+    "themes": [
+      {
+        "id": "dusk",
+        "title": "薄暮 / Dusk",
+        "light": {
+          "background": "#F6F2FB",
+          "surface": "#EEE7F7",
+          "surfaceHigh": "#E2D8EE",
+          "foreground": "#272038",
+          "secondary": "#544765",
+          "muted": "#6D607E",
+          "accent": "#6345A6"
+        },
+        "dark": {
+          "background": "#140F20",
+          "surface": "#22192F",
+          "surfaceHigh": "#312443",
+          "foreground": "#F8F0FE",
+          "secondary": "#C9B8D9",
+          "muted": "#A194B2",
+          "accent": {
+            "setting": "accent"
+          }
+        }
+      }
+    ],
+    "lyricsStyles": [
+      {
+        "id": "stage",
+        "title": "舞台居中 / Center stage",
+        "align": "center",
+        "anchor": 0.46,
+        "rowSpacing": 2.1,
+        "lineOnCover": true,
+        "sizeScale": 1.15,
+        "currentWeight": 800,
+        "restWeight": 500,
+        "dimOpacity": 0.48,
+        "accentCurrent": true,
+        "start": "#140F20",
+        "end": "#39204B",
+        "ink": "#FAF4FF",
+        "accent": {
+          "setting": "accent"
+        }
+      }
+    ],
+    "actions": {
+      "toggle": {"type": "toggle"},
+      "previous": {"type": "previous"},
+      "next": {"type": "next"},
+      "back": {"type": "seekRelative", "amount": -15000},
+      "forward": {"type": "seekRelative", "amount": 15000},
+      "details": {"type": "page", "target": "studio"},
+      "refresh": {"type": "script", "target": "refresh"},
+      "start": {"type": "seek", "amount": 0},
+      "play": {"type": "play"},
+      "restart": {"type": "sequence", "steps": ["start", "play"]}
+    },
+    "surfaces": [
+      {"id": "now", "title": "正在聆听 / Now listening", "slot": "home", "root": {
+        "type": "card", "radius": "{{settings.radius}}", "gap": 10, "children": [
+          {"type": "text", "text": "{{settings.heading}}", "size": "{{settings.size}}", "bold": true, "color": "{{settings.accent}}"},
+          {"type": "text", "text": "{{playback.title}} · {{playback.artist}}", "size": 16},
+          {"type": "text", "text": "{{playback.album}}", "color": "muted", "size": 13, "when": {"key": "showAlbum", "equals": true}},
+          {"type": "spacer", "height": 8, "when": {"key": "layout", "equals": "舒展 / Roomy"}},
+          {"type": "progress", "color": "{{settings.accent}}"},
+          {"type": "row", "children": [
+            {"type": "button", "label": "播放 / 暂停 · Play", "action": "toggle"},
+            {"type": "button", "label": "打开面板 / Open", "action": "details"}
+          ]}
+        ]
+      }},
+      {"id": "controls", "title": "快捷控制 / Quick controls", "slot": "player", "root": {
+        "type": "card", "radius": "{{settings.radius}}", "children": [
+          {"type": "text", "text": "{{playback.title}}", "size": 20, "bold": true},
+          {"type": "row", "children": [
+            {"type": "button", "label": "−15 s", "action": "back"},
+            {"type": "button", "label": "+15 s", "action": "forward"}
+          ]},
+          {"type": "row", "children": [
+            {"type": "button", "label": "上一首 / Previous", "action": "previous"},
+            {"type": "button", "label": "下一首 / Next", "action": "next"}
+          ]},
+          {"type": "button", "label": "从头播放 / Restart", "action": "restart"}
+        ]
+      }},
+      {"id": "studio", "title": "我的聆听空间 / Listening studio", "slot": "page", "root": {
+        "type": "column", "gap": 16, "children": [
+          {"type": "cover", "size": 180, "radius": "{{settings.radius}}"},
+          {"type": "text", "text": "{{playback.title}}", "size": "{{settings.size}}", "bold": true, "align": "center"},
+          {"type": "text", "text": "{{playback.artist}}", "align": "center", "color": "muted"},
+          {"type": "progress", "color": "{{settings.accent}}"},
+          {"type": "row", "children": [
+            {"type": "button", "label": "播放 / 暂停 · Play", "action": "toggle"},
+            {"type": "button", "label": "脚本刷新 / Refresh", "action": "refresh"}
+          ]},
+          {"type": "divider"},
+          {"type": "setting", "key": "heading"},
+          {"type": "setting", "key": "accent"},
+          {"type": "setting", "key": "size"},
+          {"type": "setting", "key": "radius"},
+          {"type": "setting", "key": "showAlbum"},
+          {"type": "setting", "key": "layout"}
+        ]
+      }}
+    ]
+  }
+}

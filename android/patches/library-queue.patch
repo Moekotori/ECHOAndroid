@@ -1,0 +1,253 @@
+--- a/core/model/src/main/java/app/echo/android/model/playback/PlaybackQueueContext.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/PlaybackQueueContext.kt
+@@ -8,3 +8,10 @@
+     val automaticShuffle: Boolean = false,
+     val shuffleGroup: String? = null,
+ )
++
++/** A page cursor is valid only for the queue occurrences that produced it. */
++data class LibraryQueueBookmark(
++    val cursor: String,
++    val tailEntry: String,
++    val entries: Set<String>,
++)
+--- a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+@@ -226,6 +226,7 @@
+     val playbackPitch: Float = 1f,
+     val shuffleOrder: List<Int> = emptyList(),
+     val shuffleResume: app.echo.android.model.playback.PlaybackShuffleResume? = null,
++    val libraryQueue: app.echo.android.model.playback.LibraryQueueBookmark? = null,
+ )
+ 
+ class EchoSettingsStore(
+@@ -2386,6 +2387,10 @@
+         put("repeatMode", repeatMode.toPreferenceValue())
+         put("playbackSpeed", playbackSpeed.toDouble())
+         put("playbackPitch", playbackPitch.toDouble())
++        libraryQueue?.let {
++            put("libraryQueue", JSONObject().put("cursor", it.cursor).put("tail", it.tailEntry)
++                .put("entries", JSONArray(it.entries.toList())))
++        }
+         put("shuffleOrder", JSONArray(shuffleOrder))
+         put(
+             "queue",
+@@ -2435,6 +2440,10 @@
+ 
+ internal fun EchoSavedPlaybackSession.playbackQueueIdentity(): String {
+     val digest = MessageDigest.getInstance("SHA-256")
++    libraryQueue?.let {
++        digest.update(it.tailEntry.toByteArray(StandardCharsets.UTF_8))
++        digest.update(it.cursor.toByteArray(StandardCharsets.UTF_8))
++    }
+     digest.update(shuffleOrder.joinToString(",").toByteArray(StandardCharsets.UTF_8))
+     queue.forEach { track ->
+         listOf(
+@@ -2576,6 +2585,13 @@
+         if (queue.isEmpty() || currentIndex !in queue.indices) return@runCatching null
+         EchoSavedPlaybackSession(
+             queue = queue,
++            libraryQueue = json.optJSONObject("libraryQueue")?.let { page ->
++                val tail = page.optString("tail")
++                val cursor = page.optString("cursor")
++                val entries = page.optJSONArray("entries") ?: return@let null
++                val ids = (0 until entries.length()).mapTo(mutableSetOf()) { entries.optString(it) }
++                if (tail in ids && cursor.isNotEmpty()) app.echo.android.model.playback.LibraryQueueBookmark(cursor, tail, ids) else null
++            },
+             shuffleOrder = json.optJSONArray("shuffleOrder")?.let { order ->
+                 (0 until order.length()).map { order.optInt(it, -1) }.takeIf { values ->
+                     values.size == queue.size && values.toSet().size == queue.size && values.all { it in queue.indices }
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionStore.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionStore.kt
+@@ -20,9 +20,12 @@
+     val playbackPitch: Float = 1f,
+     val shuffleOrder: List<Int> = emptyList(),
+     val shuffleResume: PlaybackShuffleResume? = null,
++    val libraryQueue: app.echo.android.model.playback.LibraryQueueBookmark? = null,
+ )
+ 
+ interface EchoPlaybackSessionStore {
++    fun libraryPageLoader(cursor: String): (suspend () -> EchoLibraryQueuePage)? = null
++
+     suspend fun load(): EchoPlaybackSessionSnapshot?
+ 
+     suspend fun save(snapshot: EchoPlaybackSessionSnapshot?)
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
+@@ -17,6 +17,7 @@
+ data class EchoLibraryQueuePage(
+     val tracks: List<EchoTrack>,
+     val loadNext: (suspend () -> EchoLibraryQueuePage)?,
++    val nextCursor: String? = null,
+ )
+ 
+ /** Keeps a bounded window of a sequential library queue in the current playback service. */
+@@ -31,6 +32,7 @@
+         val entries: MutableSet<String>,
+         val source: String?,
+         var loadNext: (suspend () -> EchoLibraryQueuePage)?,
++        var cursor: String?,
+         var attached: Boolean = false,
+         var failedEntry: String? = null,
+         var revision: Int = 0,
+@@ -39,13 +41,29 @@
+     private var window: Window? = null
+     private var loading: Job? = null
+ 
+-    fun replace(player: Player?, initial: List<MediaItem>, loadNext: (suspend () -> EchoLibraryQueuePage)?) {
++    fun replace(player: Player?, initial: List<MediaItem>, cursor: String?, loadNext: (suspend () -> EchoLibraryQueuePage)?) {
+         clear()
+         if (loadNext == null) return
+         val tail = initial.lastOrNull()?.queueContext() ?: return
+         val entries = initial.mapNotNull { it.queueContext()?.entryId }.toMutableSet()
+-        window = Window(tail.entryId, entries, tail.source, loadNext)
++        window = Window(tail.entryId, entries, tail.source, loadNext, cursor)
+         player?.let { onPlayerChanged(it, timelineChanged = true) }
++    }
++
++    fun hasPendingPage(): Boolean = window?.loadNext != null
++
++    fun bookmark(): app.echo.android.model.playback.LibraryQueueBookmark? {
++        val active = window ?: return null
++        val cursor = active.cursor ?: return null
++        return app.echo.android.model.playback.LibraryQueueBookmark(cursor, active.tailEntry, active.entries.toSet())
++    }
++
++    fun restore(player: Player, bookmark: app.echo.android.model.playback.LibraryQueueBookmark, load: suspend () -> EchoLibraryQueuePage) {
++        clear()
++        val tail = (0 until player.mediaItemCount).asSequence()
++            .mapNotNull { player.getMediaItemAt(it).queueContext() }.firstOrNull { it.entryId == bookmark.tailEntry } ?: return
++        window = Window(tail.entryId, bookmark.entries.toMutableSet(), tail.source, load, bookmark.cursor, attached = true)
++        onPlayerChanged(player, timelineChanged = true)
+     }
+ 
+     fun clear() {
+@@ -80,6 +98,7 @@
+                 }
+                 if (window !== active || active.revision != revision || !player.needsLibraryQueuePage() ||
+                     !player.containsEntry(active.tailEntry)) return@launch
++                active.cursor = page.nextCursor
+                 active.loadNext = page.loadNext
+                 if (items.isEmpty()) return@launch
+ 
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -112,8 +112,21 @@
+         tracks.forEach(::mergeQueueLookups)
+     }
+ 
+-    fun continueLibraryQueue(items: List<MediaItem>, loadNext: suspend () -> EchoLibraryQueuePage) {
+-        libraryQueue.replace(attachedPlayer, items, loadNext)
++    internal fun libraryQueueBookmark() = libraryQueue.bookmark()
++
++    fun hasPendingLibraryQueuePage() = libraryQueue.hasPendingPage()
++
++    fun cancelLibraryQueueContinuation() = libraryQueue.clear()
++
++    internal fun restoreLibraryQueue(player: Player, bookmark: app.echo.android.model.playback.LibraryQueueBookmark, load: suspend () -> EchoLibraryQueuePage) {
++        libraryQueue.restore(player, bookmark, load)
++    }
++
++    fun continueLibraryQueue(items: List<MediaItem>, loadNext: suspend () -> EchoLibraryQueuePage) =
++        continueLibraryQueue(items, null, loadNext)
++
++    fun continueLibraryQueue(items: List<MediaItem>, cursor: String?, loadNext: suspend () -> EchoLibraryQueuePage) {
++        libraryQueue.replace(attachedPlayer, items, cursor, loadNext)
+     }
+ 
+     fun resetEchoLinkStreamRefresh(mediaId: String? = null) {
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionRestorer.kt
+@@ -22,6 +22,17 @@
+     private val readRepeatMode: () -> Int,
+ ) {
+     private val mutex = Mutex()
++    private var lastSave: kotlinx.coroutines.Job? = null
++
++    // Enqueue on the player thread. An older I/O job must never overwrite a newer cursor.
++    private fun saveInOrder(snapshot: EchoPlaybackSessionSnapshot?) {
++        val previous = lastSave
++        val target = store()
++        lastSave = EchoPlaybackProcessRuntime.launchIo {
++            previous?.join()
++            runCatching { target.save(snapshot) }
++        }
++    }
+     @Volatile private var stopping = false
+ 
+     fun stopAndPersist() {
+@@ -141,6 +152,11 @@
+                 enginePolicy()?.mergeSampleRates(resolved.queue.associate { it.id to it.sampleRateHz })
+                 enginePolicy()?.mergeReplayGainUris(resolved.queue.associate { it.id to it.uri })
+                 restoreSession(resolved, play, shouldPrepareRestoredQueue(unresolvedEchoLink))
++                resolved.libraryQueue?.let { bookmark ->
++                    store().libraryPageLoader(bookmark.cursor)?.let { load ->
++                        enginePolicy()?.restoreLibraryQueue(live, bookmark, load)
++                    }
++                }
+             }
+             restoreCompleted = shouldMarkSavedSessionRestoreComplete(sessionLoadFailed = false)
+             resolved
+@@ -186,9 +202,7 @@
+             if (!PlaybackSessionPolicy.shouldPersistNullSavedSession(0)) return
+             lastPersistSignature = null
+             lastPersistPositionBucket = -1L
+-            EchoPlaybackProcessRuntime.launchIo {
+-                runCatching { store().save(null) }
+-            }
++            saveInOrder(null)
+             return
+         }
+         val snapshot = live.toPlaybackSessionSnapshot()?.copy(repeatMode = readRepeatMode().toEchoRepeatMode()) ?: return
+@@ -197,8 +211,11 @@
+             heldSavedPlayWhenReady = heldSavedPlayWhenReady,
+         )
+         heldSavedPlayWhenReady = nextHeld
+-        val persistSnapshot = snapshot.copy(playWhenReady = playWhenReady)
+-        val mediaIds = persistSnapshot.queue.map { it.queueContext?.entryId ?: it.id } + persistSnapshot.shuffleOrder.map(Int::toString)
++        val bookmark = enginePolicy()?.libraryQueueBookmark()?.takeIf { page ->
++            snapshot.queue.any { it.queueContext?.entryId == page.tailEntry }
++        }
++        val persistSnapshot = snapshot.copy(playWhenReady = playWhenReady, libraryQueue = bookmark)
++        val mediaIds = persistSnapshot.queue.map { it.queueContext?.entryId ?: it.id } + persistSnapshot.shuffleOrder.map(Int::toString) + listOfNotNull(bookmark?.cursor)
+         val signature = playbackSessionPersistSignature(
+             currentIndex = persistSnapshot.currentIndex,
+             playWhenReady = persistSnapshot.playWhenReady,
+@@ -223,9 +240,7 @@
+         }
+         lastPersistSignature = signature
+         lastPersistPositionBucket = positionBucket
+-        EchoPlaybackProcessRuntime.launchIo {
+-            runCatching { store().save(persistSnapshot) }
+-        }
++        saveInOrder(persistSnapshot)
+     }
+ }
+ 
+--- a/core/data/src/test/java/app/echo/android/data/EchoSavedPlaybackSessionTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EchoSavedPlaybackSessionTest.kt
+@@ -10,6 +10,24 @@
+ import org.junit.Test
+ 
+ class EchoSavedPlaybackSessionTest {
++    @Test
++    fun nextLibraryPageSurvivesSessionAndPositionRestore() {
++        val session = savedSession(currentIndex = 0, positionMs = 1200L)
++        val bookmark = app.echo.android.model.playback.LibraryQueueBookmark(
++            """{"source":{"kind":"songs","cursor":201},"lastId":"tail"}""", "tail", setOf("head", "tail"),
++        )
++        val paged = session.copy(libraryQueue = bookmark)
++        val saved = requireNotNull(parsePlaybackSession(paged.toPreferenceValue()))
++        assertEquals(bookmark, saved.libraryQueue)
++        assertEquals(paged.playbackQueueIdentity(), saved.playbackQueueIdentity())
++        assertNotEquals(session.playbackQueueIdentity(), paged.playbackQueueIdentity())
++        val resume = paged.copy(positionMs = 4200).toResumePreferenceValue(paged.playbackQueueIdentity())
++        val restored = saved.withPlaybackResume(parsePlaybackResume(resume))
++        assertEquals(bookmark, restored.libraryQueue)
++        assertEquals(4200L, restored.positionMs)
++        assertEquals(null, parsePlaybackSession(session.toPreferenceValue())?.libraryQueue)
++    }
++
+     @Test
+     fun cueRangesAndRelativePositionRoundTripIncludingOpenEndedTail() {
+         val track = EchoTrackRef("saf:album#cue:1", "content://audio/album#echo-cue=1", "First", "Artist",

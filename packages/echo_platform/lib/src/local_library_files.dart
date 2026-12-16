@@ -1,0 +1,191 @@
+import 'package:flutter/services.dart';
+
+import 'local_track_lyrics.dart';
+
+typedef LocalAlbumReplayGain = ({
+  double gain,
+  double peak,
+  Map<String, ({double gain, double peak, bool opus})> tracks,
+});
+
+final class LocalLibraryFiles {
+  const LocalLibraryFiles();
+
+  static const _channel = MethodChannel('app.echo.platform/library');
+
+  Future<bool> exportBackup(Map<String, Object> settings) async =>
+      await _channel.invokeMethod<bool>('exportLibraryBackup', {
+        'settings': settings,
+      }) ==
+      true;
+
+  Future<Map<String, Object?>?> pickBackup() =>
+      _channel.invokeMapMethod<String, Object?>('pickLibraryBackup');
+
+  Future<Map<String, Object?>> restoreBackup() async => (await _channel
+      .invokeMapMethod<String, Object?>('restoreLibraryBackup'))!;
+
+  Future<void> discardBackup() =>
+      _channel.invokeMethod<void>('discardLibraryBackup');
+
+  Future<Map<String, Object?>?> pickPlaylist() =>
+      _channel.invokeMapMethod<String, Object?>('pickM3u');
+
+  Future<void> importPlaylist([
+    int? session,
+    Map<String, Object?>? destination,
+  ]) => _channel.invokeMethod<Object?>('importM3u', {
+    'session': ?session,
+    ...?destination,
+  });
+
+  Future<void> discardPlaylist([int? session]) =>
+      _channel.invokeMethod<void>('discardM3u', {'session': ?session});
+
+  Future<bool> exportPlaylist(
+    String id,
+    String name, {
+    String query = '',
+    Map<String, Object?>? browse,
+    bool inPage = false,
+    String format = 'M3u',
+    bool share = false,
+  }) async =>
+      await _channel.invokeMethod<bool>(share ? 'sharePlaylist' : 'exportM3u', {
+        'id': id,
+        'name': name,
+        if (format != 'M3u') 'format': format,
+        if (query.isNotEmpty) 'query': query,
+        'browse': ?browse,
+        if (inPage) 'inPage': true,
+      }) ==
+      true;
+
+  Future<String?> changePlaylistCover(String id) =>
+      _channel.invokeMethod<String>('changePlaylistCover', {'id': id});
+
+  Future<Uint8List?> pickCover() =>
+      _channel.invokeMethod<Uint8List>('pickTagCover');
+
+  /// 应用背景图：系统图片选择器里的任意图片，原生层转正并缩到长边 2560 以内的 JPEG。
+  /// 用户取消时返回 null。
+  Future<Uint8List?> pickBackgroundImage() =>
+      _channel.invokeMethod<Uint8List>('pickBackgroundImage');
+
+  Future<void> shareImage(Uint8List png) =>
+      _channel.invokeMethod<void>('shareEchoImage', {'png': png});
+
+  Future<double> analyzeTrackReplayGain(String trackId) async =>
+      (await _channel.invokeMethod<num>('analyzeTrackReplayGain', {
+        'trackId': trackId,
+      }))!.toDouble();
+
+  Future<LocalAlbumReplayGain> analyzeAlbumReplayGain(
+    List<String> trackIds,
+    String requestId,
+  ) async {
+    final result = (await _channel.invokeMapMethod<Object?, Object?>(
+      'analyzeAlbumReplayGain',
+      {'trackIds': trackIds, 'requestId': requestId},
+    ))!;
+    return (
+      gain: (result['albumGain'] as num).toDouble(),
+      peak: (result['albumPeak'] as num).toDouble(),
+      tracks: {
+        for (final entry in (result['tracks'] as List).cast<Map>())
+          entry['id'] as String: (
+            gain: (entry['gain'] as num).toDouble(),
+            peak: (entry['peak'] as num).toDouble(),
+            opus: entry['opus'] == true,
+          ),
+      },
+    );
+  }
+
+  Future<void> cancelAlbumReplayGain(String requestId) => _channel
+      .invokeMethod<void>('cancelAlbumReplayGain', {'requestId': requestId});
+
+  Future<LocalLyricsDocument?> lyricsSelection(String trackId) async {
+    final data = await _channel.invokeMapMethod<Object?, Object?>(
+      'lyricsSelection',
+      {'trackId': trackId},
+    );
+    return data == null ? null : LocalLyricsDocument.fromMap(data);
+  }
+
+  Future<List<LocalLyricsCandidate>> searchTrackLyrics(
+    String trackId, {
+    String? title,
+    String? artist,
+  }) async {
+    final rows = await _channel.invokeListMethod<Map<Object?, Object?>>(
+      'searchTrackLyrics',
+      {'trackId': trackId, 'title': ?title, 'artist': ?artist},
+    );
+    return [
+      for (final row in rows ?? const <Map<Object?, Object?>>[])
+        LocalLyricsCandidate.fromMap(row),
+    ];
+  }
+
+  Future<void> saveLyricsSelection(
+    String trackId,
+    String text,
+    String? fileName,
+  ) => _channel.invokeMethod<void>('saveLyricsSelection', {
+    'trackId': trackId,
+    'text': text,
+    'fileName': fileName,
+  });
+
+  Future<void> clearLyricsSelection(String trackId) =>
+      _channel.invokeMethod<void>('clearLyricsSelection', {'trackId': trackId});
+
+  Future<void> setLyricsOffset(String trackId, int offsetMs) =>
+      _channel.invokeMethod<void>('setLyricsOffset', {
+        'trackId': trackId,
+        'offsetMs': offsetMs,
+      });
+  Future<Map<String, Object?>?> lyricsCalibration(String trackId) =>
+      _channel.invokeMapMethod<String, Object?>('lyricsCalibration', {
+        'trackId': trackId,
+      });
+
+  Future<void> setLyricsCalibration(
+    String trackId,
+    Map<String, int>? calibration,
+  ) => _channel.invokeMethod<void>('setLyricsCalibration', {
+    'trackId': trackId,
+    'calibration': ?calibration,
+  });
+
+  Future<LocalLyricsPreview?> onlineLyrics(
+    String trackId, {
+    bool allowNetwork = true,
+  }) async {
+    final data = await _channel.invokeMapMethod<Object?, Object?>(
+      'onlineTrackLyrics',
+      {'trackId': trackId, 'allowNetwork': allowNetwork},
+    );
+    return data == null ? null : LocalLyricsPreview.fromMap(data);
+  }
+
+  Future<void> setSharedLyricsPriority(String priority) => _channel
+      .invokeMethod<void>('setSharedLyricsPriority', {'priority': priority});
+
+  Future<LocalLyricsPreview?> onlineLyricsForMetadata({
+    required String title,
+    required String artist,
+    required String album,
+    required Duration duration,
+  }) async {
+    final data = await _channel
+        .invokeMapMethod<Object?, Object?>('onlineLyricsForMetadata', {
+          'title': title,
+          'artist': artist,
+          'album': album,
+          'durationMs': duration.inMilliseconds,
+        });
+    return data == null ? null : LocalLyricsPreview.fromMap(data);
+  }
+}

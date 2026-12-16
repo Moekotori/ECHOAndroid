@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_tile_usb">ECHO USB 排他出力</string>
+    <string name="echo_tile_sleep">ECHO スリープタイマー</string>
+    <string name="echo_tile_on">オン</string>
+    <string name="echo_tile_usb_system">システム出力</string>
+    <string name="echo_tile_off">オフ</string>
+    <string name="echo_tile_sleep_end">再生中の曲の終了時</string>
+    <string name="echo_tile_sleep_remaining">残り %1$d 分</string>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_media_catalog_title">ECHO</string>
+    <string name="feature_library_albums_e68c2b">"Albums"</string>
+    <string name="feature_library_artists_1e19fb">"Artists"</string>
+    <string name="feature_library_folders_cc514a">"Folders"</string>
+    <string name="feature_library_genres_8c2a11">"Genres"</string>
+    <string name="feature_library_liked_c8ac9d">"Liked"</string>
+    <string name="feature_library_liked_songs_8d6245">"Liked songs"</string>
+    <string name="feature_library_playlists_56bf76">"Playlists"</string>
+    <string name="feature_library_smart_added">Recently added</string>
+    <string name="feature_library_smart_frequent">Most played</string>
+    <string name="feature_library_smart_never">Never played</string>
+    <string name="feature_library_smart_recent">Recently played</string>
+    <string name="feature_library_songs_107b60">"Songs"</string>
+    <string name="feature_library_unknown_path_e282e8">"Unknown path"</string>
+    <string name="library_track_count">%1$d tracks</string>
+    <string name="radio_title">Radio</string>
+    <string name="echo_shared_audio_restore_skipped">Unavailable shared audio was skipped. Reopen it from the original app.</string>
+</resources>

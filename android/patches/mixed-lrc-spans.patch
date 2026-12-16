@@ -1,0 +1,488 @@
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+index 005c09b..0cc8262 100644
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+@@ -4,7 +4,6 @@ import app.echo.android.lyrics.EchoLyricsParser.withLineEnds
+ import app.echo.android.model.lyrics.*
+ import org.json.JSONArray
+ import org.json.JSONObject
+-import kotlin.math.abs
+ import kotlin.math.roundToLong
+ 
+ /** File import for ECHO exports, timestamped line arrays, and supported provider response envelopes. */
+@@ -23,42 +22,34 @@ internal object EchoJsonLyricsParser {
+         }
+ 
+         fun embedded(key: String): EchoLyrics? {
+-            val raw = root.optJSONObject(key)?.string("lyric") ?: root.string(key)
++            val raw = payload.optJSONObject(key)?.string("lyric") ?: payload.string(key)
++                ?: root.optJSONObject(key)?.string("lyric") ?: root.string(key)
+             if (raw.isNullOrBlank()) return null
+-            require(!raw.trimStart().startsWith('{')) { "Nested JSON lyric envelopes are not supported" }
+-            return EchoLyricsParser.parse(raw, sourceLabel = when (key) {
+-                "yrc" -> "lyrics.yrc"
+-                "plainLyrics" -> "lyrics.txt"
+-                else -> "lyrics.lrc"
+-            }).takeIf { it.lines.any { line -> line.text.isNotBlank() } }
++            if (key != "plainLyrics" && raw.trimStart().startsWith('{')) return null
++            val lyrics = runCatching {
++                if (key == "plainLyrics") EchoLyricsParser.parsePlainText(raw, "lyrics.txt")
++                else EchoLyricsParser.parse(raw, if (key == "yrc") "lyrics.yrc" else "lyrics.lrc")
++            }.getOrNull()
++            return lyrics?.takeIf { it.lines.any { line -> line.text.isNotBlank() } }
+         }
+-        val primary = embedded("yrc") ?: embedded("lrc") ?: embedded("syncedLyrics") ?: embedded("plainLyrics")
++        var untimed: EchoLyrics? = null
++        val synced = listOf("yrc", "lrc", "syncedLyrics").firstNotNullOfOrNull { key ->
++            val lyrics = embedded(key) ?: return@firstNotNullOfOrNull null
++            if (lyrics.isSynced) lyrics
++            else { if (untimed == null) untimed = lyrics; null }
++        }
++        val primary = synced ?: embedded("plainLyrics") ?: untimed
+             ?: throw IllegalArgumentException("Unrecognized JSON lyric structure")
+-        val translated = embedded("ytlrc") ?: embedded("tlyric")
+-        val romanized = embedded("yromalrc") ?: embedded("romalrc")
+-        return primary.copy(sourceLabel = source, lines = primary.lines.map { line ->
++        val translated = LyricsSidecarDiscovery.align(primary.lines, embedded("ytlrc") ?: embedded("tlyric"), 500)
++        val romanized = LyricsSidecarDiscovery.align(primary.lines, embedded("yromalrc") ?: embedded("romalrc"), 500)
++        return primary.copy(sourceLabel = source, lines = primary.lines.mapIndexed { index, line ->
+             line.copy(
+-                translation = matching(translated, line.startMs) ?: line.translation,
+-                romanization = matching(romanized, line.startMs) ?: line.romanization,
++                translation = translated[index] ?: line.translation,
++                romanization = romanized[index] ?: line.romanization,
+             )
+         })
+     }
+ 
+-    private fun matching(auxiliary: EchoLyrics?, start: Long): String? {
+-        val lines = auxiliary?.lines ?: return null
+-        var low = 0
+-        var high = lines.size
+-        while (low < high) {
+-            val mid = (low + high) ushr 1
+-            if (lines[mid].startMs < start) low = mid + 1 else high = mid
+-        }
+-        val next = lines.getOrNull(low)
+-        val previous = lines.getOrNull(low - 1)
+-        val closest = if (previous != null && (next == null || abs(previous.startMs - start) <= abs(next.startMs - start)))
+-            previous else next
+-        return closest?.takeIf { abs(it.startMs - start) <= 500L }?.text
+-    }
+-
+     private fun parseLines(rows: JSONArray, source: String?): EchoLyrics {
+         require(rows.length() <= 10_000) { "Too many JSON lyric lines" }
+         val lines = buildList<EchoLyricLine> {
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
+index 4233ea5..e642147 100644
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
+@@ -4,9 +4,13 @@ import app.echo.android.model.lyrics.EchoLyricLine
+ import app.echo.android.model.lyrics.EchoLyricWord
+ import app.echo.android.model.lyrics.EchoLyrics
+ import app.echo.android.model.lyrics.EchoLyricsFormat
++import app.echo.android.lyrics.EchoLyricsParser.withLineEnds
+ 
+ object EchoLrcParser {
+-    fun parse(rawText: String, sourceLabel: String? = null): EchoLyrics {
++    fun parse(rawText: String, sourceLabel: String? = null): EchoLyrics =
++        parse(rawText, sourceLabel, null)
++
++    internal fun parse(rawText: String, sourceLabel: String?, originalStarts: MutableList<Long>?): EchoLyrics {
+         val metadata = linkedMapOf<String, String>()
+         val parsedLines = mutableListOf<ParsedLine>()
+         // LRC positive offsets advance the lyric, matching ECHOSteam.
+@@ -22,26 +26,37 @@ object EchoLrcParser {
+             .filter(String::isNotBlank)
+             .forEach { rawLine ->
+                 val metadataMatch = MetadataRegex.matchEntire(rawLine)
+-                if (metadataMatch != null && TimeTagRegex.find(rawLine) == null) {
++                if (metadataMatch != null) {
+                     val key = metadataMatch.groupValues[1].trim().lowercase()
+                     val value = metadataMatch.groupValues[2].trim()
+                     metadata[key] = value
+                     return@forEach
+                 }
+ 
+-                val timestamps = TimeTagRegex.findAll(rawLine)
+-                    .mapNotNull { it.toTimeMs() }
+-                    .toList()
++                val timestamps = mutableListOf<Long>()
++                var prefix = 0
++                while (true) {
++                    val tag = TimeTagRegex.matchAt(rawLine, prefix) ?: break
++                    timestamps += tag.toTimeMs() ?: break
++                    prefix = tag.range.last + 1
++                }
+                 if (timestamps.isEmpty()) return@forEach
+ 
+-                val content = rawLine.replace(TimeTagRegex, "").trim()
+-                val words = parseEnhancedWords(content)
++                val spans = mutableMapOf<Long, Long>()
++                val source = rawLine.substring(prefix).trim()
++                val normalized = normalizeInlineSpans(source, spans)
++                val firstWord = EnhancedTimeRegex.find(normalized)
++                val content = if (firstWord != null &&
++                    normalized.substring(0, firstWord.range.first).isNotBlank()) {
++                    wordMarker(minOf(timestamps.first(), firstWord.toTimeMs() ?: timestamps.first())) + normalized
++                } else normalized
++                val words = parseEnhancedWords(content, spans)
+                 val cleanText = cleanLyricText(content, words)
+                 // Empty timed lines deliberately end the preceding lyric (instrumental gap).
+ 
+                 timestamps.forEach { timestamp ->
+                     parsedLines += ParsedLine(
+-                        startMs = (timestamp + offsetMs).coerceAtLeast(0L),
++                        startMs = timestamp,
+                         text = cleanText,
+                         words = words.offsetBy(offsetMs + timestamp - timestamps.first()),
+                     )
+@@ -52,13 +67,15 @@ object EchoLrcParser {
+             .sortedBy { it.startMs }
+             .groupBy { it.startMs }
+             .map { (startMs, linesAtTime) ->
+-                val primary = linesAtTime.first()
+-                val secondary = linesAtTime.drop(1).map { it.text }.filter(String::isNotBlank)
++                originalStarts?.add(startMs)
++                val visible = linesAtTime.filter { it.text.isNotBlank() }
++                val primary = visible.firstOrNull() ?: linesAtTime.first()
++                val secondary = visible.drop(1).take(2)
+                 EchoLyricLine(
+-                    startMs = startMs,
++                    startMs = (startMs + offsetMs).coerceAtLeast(0L),
+                     text = primary.text,
+-                    translation = secondary.firstOrNull(),
+-                    romanization = secondary.drop(1).firstOrNull(),
++                    translation = secondary.firstOrNull()?.text,
++                    romanization = secondary.getOrNull(1)?.text,
+                     words = primary.words,
+                 )
+             }
+@@ -74,25 +91,58 @@ object EchoLrcParser {
+         )
+     }
+ 
+-    private fun parseEnhancedWords(content: String): List<EchoLyricWord> {
++    private fun normalizeInlineSpans(value: String, ends: MutableMap<Long, Long>): String =
++        InlineSpan.replace(value) { tag ->
++            if (tag.value.startsWith("</")) return@replace ""
++            val attributes = SpanTime.findAll(tag.value).associate { it.groupValues[1].lowercase() to it.groupValues[3] }
++            val begin = attributes["begin"]?.let(::spanTimeMs) ?: return@replace ""
++            val end = attributes["end"]?.let(::spanTimeMs)
++            if (end != null && end > begin) ends[begin] = end
++            wordMarker(begin)
++        }
++
++    private fun wordMarker(ms: Long): String =
++        "<${ms / 60000}:${ms / 1000 % 60}.${(ms % 1000).toString().padStart(3, '0')}>"
++
++    private fun spanTimeMs(raw: String): Long? {
++        val time = raw.trim()
++        EnhancedTimeRegex.matchEntire("<$time>")?.toTimeMs(angleTag = true)?.let { return it }
++        val parts = time.split(':', limit = 3)
++        if (parts.size == 3) {
++            val hours = parts[0].toLongOrNull()?.takeIf { it in 0..16 }
++            val rest = EnhancedTimeRegex.matchEntire("<${parts[1]}:${parts[2]}>")?.toTimeMs(angleTag = true)
++            if (hours != null && rest != null) return hours * 3_600_000 + rest
++        }
++        val millis = if (time.endsWith("ms")) time.dropLast(2).toDoubleOrNull() else time.removeSuffix("s").toDoubleOrNull()?.times(1000)
++        return millis?.takeIf { it.isFinite() && it >= 0 && it < 60_000_000 }?.let { kotlin.math.round(it).toLong() }
++    }
++
++    private fun parseEnhancedWords(content: String, ends: Map<Long, Long>): List<EchoLyricWord> {
+         val matches = EnhancedTimeRegex.findAll(content).toList()
+         if (matches.isEmpty()) return emptyList()
+ 
+-        return matches.mapIndexedNotNull { index, match ->
+-            val startMs = match.toTimeMs(angleTag = true) ?: return@mapIndexedNotNull null
++        val words = mutableListOf<EchoLyricWord>()
++        matches.forEachIndexed { index, match ->
++            val startMs = match.toTimeMs(angleTag = true) ?: return@forEachIndexed
+             val textStart = match.range.last + 1
+             val textEnd = matches.getOrNull(index + 1)?.range?.first ?: content.length
+-            val text = content.substring(textStart, textEnd)
+-                .replace(EnhancedTimeRegex, "")
+-                .trimStart()
+-            if (text.isBlank()) return@mapIndexedNotNull null
+-
+-            EchoLyricWord(
++            val chunk = content.substring(textStart, textEnd)
++            if (chunk.isBlank()) {
++                if (words.isNotEmpty() && chunk.isNotEmpty()) {
++                    val previous = words.last()
++                    words[words.lastIndex] = previous.copy(text = previous.text + chunk)
++                }
++                return@forEachIndexed
++            }
++            words += EchoLyricWord(
+                 startMs = startMs,
+-                endMs = matches.getOrNull(index + 1)?.toTimeMs(angleTag = true),
+-                text = text,
++                endMs = listOfNotNull(matches.getOrNull(index + 1)?.toTimeMs(angleTag = true), ends[startMs])
++                    .filter { it > startMs }.minOrNull(),
++                text = if (words.isEmpty()) chunk.trimStart() else chunk,
+             )
+         }
++        words.lastOrNull()?.let { words[words.lastIndex] = it.copy(text = it.text.trimEnd()) }
++        return words
+     }
+ 
+     private fun cleanLyricText(content: String, words: List<EchoLyricWord>): String =
+@@ -113,11 +163,6 @@ object EchoLrcParser {
+             }
+         }
+ 
+-    private fun List<EchoLyricLine>.withLineEnds(): List<EchoLyricLine> =
+-        mapIndexed { index, line ->
+-            line.copy(endMs = getOrNull(index + 1)?.startMs)
+-        }
+-
+     private fun MatchResult.toTimeMs(angleTag: Boolean = false): Long? {
+         val minuteIndex = if (angleTag) 1 else 1
+         val secondIndex = if (angleTag) 2 else 2
+@@ -141,6 +186,8 @@ object EchoLrcParser {
+     )
+ 
+     private val MetadataRegex = Regex("""^\[([A-Za-z][\w-]*):(.*)\]$""")
+-    private val TimeTagRegex = Regex("""\[(\d{1,3}):(\d{1,2})(?:[\.:](\d{1,3}))?\]""")
++    private val TimeTagRegex = Regex("""[ \t]*\[(\d{1,3}):(\d{1,2})(?:[\.:](\d{1,3}))?\]""")
++    private val InlineSpan = Regex("""</?span(?=[\s/>])[^<>]*>""", RegexOption.IGNORE_CASE)
++    private val SpanTime = Regex("""\b(begin|end)\s*=\s*(["'])([^"']+)\2""", RegexOption.IGNORE_CASE)
+     private val EnhancedTimeRegex = Regex("""<(\d{1,3}):(\d{1,2})(?:[\.:](\d{1,3}))?(?:,\d+)?>""")
+ }
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcxParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcxParser.kt
+index f578c92..091ffb6 100644
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcxParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcxParser.kt
+@@ -20,13 +20,15 @@ internal object EchoLrcxParser {
+ 
+     fun parse(text: String, source: String?): EchoLyrics {
+         val rows = text.lineSequence().map(String::trim).toList()
+-        val base = EchoLrcParser.parse(rows.filterNot(attachment::matches).joinToString("\n"), source)
++        val originalStarts = mutableListOf<Long>()
++        val base = EchoLrcParser.parse(rows.filterNot(attachment::matches).joinToString("\n"), source, originalStarts)
+         val lines = base.lines.toMutableList()
+-        val byTime = lines.indices.associateBy { lines[it].startMs }
++        val byTime = originalStarts.indices.associateBy { originalStarts[it] }
+         for (row in rows) {
+             val match = attachment.matchEntire(row) ?: continue
+             val stamp = EchoLyricsParser.parseClockMs(match.groupValues[1].trim().removeSurrounding("[", "]"))
+-            val index = byTime[(stamp + base.offsetMs).coerceAtLeast(0)] ?: continue
++            val index = byTime[stamp] ?: continue
++            val unboundedStart = stamp + base.offsetMs
+             val line = lines[index]
+             val body = match.groupValues[4]
+             if (body.length > 16_384) continue
+@@ -46,8 +48,8 @@ internal object EchoLrcxParser {
+                     val words = tags.mapIndexedNotNull { i, (time, at) ->
+                         val next = tags.getOrNull(i + 1)
+                         val value = chars.subList(at, next?.second ?: chars.size).joinToString("")
+-                        if (value.isEmpty()) null else EchoLyricWord(line.startMs + time,
+-                            (next?.first ?: end)?.takeIf { it > time }?.let { line.startMs + it }, value)
++                        if (value.isEmpty()) null else EchoLyricWord((unboundedStart + time).coerceAtLeast(0),
++                            (next?.first ?: end)?.takeIf { it > time }?.let { (unboundedStart + it).coerceAtLeast(0) }, value)
+                     }
+                     if (words.size <= 512 && words.joinToString("") { it.text } == line.text) lines[index] = line.copy(words = words)
+                 }
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+index 62feea7..601fa85 100644
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+@@ -36,7 +36,7 @@ object EchoLyricsParser {
+             looksLikeSrt(text, sourceLabel) -> parseSrt(text, sourceLabel)
+             looksLikeAss(text, sourceLabel) -> EchoAssParser.parse(text, sourceLabel)
+             looksLikeLineDurationLyrics(text, sourceLabel) -> parseLineDurationLyrics(text, sourceLabel)
+-            looksLikeLrc(text, sourceLabel) -> EchoLrcParser.parse(text, sourceLabel)
++            LrcTimeRegex.containsMatchIn(text) -> EchoLrcParser.parse(text, sourceLabel)
+             sourceLabel?.endsWith(".xml", true) == true -> throw IllegalArgumentException("Unrecognized XML lyric format")
+             else -> parsePlainText(text, sourceLabel)
+         }
+@@ -163,10 +163,16 @@ object EchoLyricsParser {
+         }
+     }
+ 
+-    private fun parsePlainText(text: String, sourceLabel: String?): EchoLyrics {
++    internal fun parsePlainText(text: String, sourceLabel: String?): EchoLyrics {
++        val metadata = linkedMapOf<String, String>()
+         val lines = text.lineSequence()
+             .map { it.trim() }
+             .filter(String::isNotBlank)
++            .filter { row ->
++                val tag = LrcMetadataRegex.matchEntire(row)
++                if (tag != null) metadata[tag.groupValues[1].lowercase()] = tag.groupValues[2].trim()
++                tag == null
++            }
+             .map { line ->
+                 EchoLyricLine(
+                     startMs = -1L,
+@@ -177,6 +183,7 @@ object EchoLyricsParser {
+ 
+         return EchoLyrics(
+             lines = lines,
++            metadata = metadata,
+             sourceLabel = sourceLabel,
+             format = EchoLyricsFormat.PlainText,
+         )
+@@ -265,13 +272,7 @@ object EchoLyricsParser {
+             sourceLabel?.endsWith(".krc", ignoreCase = true) == true ||
+             text.lineSequence().any { LineDurationRegex.matches(it.trim()) }
+ 
+-    private fun looksLikeLrc(text: String, sourceLabel: String?): Boolean =
+-        sourceLabel?.endsWith(".lrc", ignoreCase = true) == true ||
+-            sourceLabel?.endsWith(".elrc", ignoreCase = true) == true ||
+-            sourceLabel?.endsWith(".lrcx", ignoreCase = true) == true ||
+-            LrcTimeRegex.containsMatchIn(text)
+-
+-    private val LrcTimeRegex = Regex("""\[\d{1,3}:\d{1,2}(?:[\.:]\d{1,3})?\]""")
++    private val LrcTimeRegex = Regex("""^[ \t]*\[\d{1,3}:\d{1,2}(?:[\.:]\d{1,3})?]""", RegexOption.MULTILINE)
+     private val JsonLyricsKeyRegex = Regex(""""(?:lines|lyrics|lrc|yrc|syncedLyrics|plainLyrics)"\s*:""")
+     private val LyricContentRegex = Regex("""LyricContent\s*=\s*(["'])(.*?)\1""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+     private val EntityRegex = Regex("""&(#x[0-9a-fA-F]+|#\d+|[A-Za-z]+);""")
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+index ed49254..ea8ff48 100644
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+@@ -1,6 +1,7 @@
+ package app.echo.android.lyrics
+ 
+ import app.echo.android.model.lyrics.EchoLyricAlternateText
++import app.echo.android.model.lyrics.EchoLyricLine
+ import app.echo.android.model.lyrics.EchoLyrics
+ import java.text.Normalizer
+ import java.util.Locale
+@@ -91,29 +92,44 @@ object LyricsSidecarDiscovery {
+         return emptyList()
+     }
+ 
+-    /** ECHOSteam matches each timed companion once within 350 ms; plain tracks use row order. */
+-    fun merge(primary: EchoLyrics, translated: EchoLyrics?, romanized: EchoLyrics?): EchoLyrics {
+-        fun rows(value: EchoLyrics?): List<String?> {
+-            if (value == null) return List(primary.lines.size) { null }
+-            if (!value.isSynced) return primary.lines.indices.map { value.lines.getOrNull(it)?.text }
+-            fun clean(text: String) = text.replace(Regex("\\s+"), " ").trim()
+-            val available = java.util.TreeMap<Long, java.util.ArrayDeque<String>>()
+-            value.lines.filter { it.startMs >= 0 && it.text.isNotBlank() }.forEach { line ->
+-                available.getOrPut(line.startMs) { java.util.ArrayDeque() }.add(clean(line.text))
+-            }
+-            return primary.lines.map { line ->
+-                if (line.startMs < 0) return@map null
+-                val stamp = listOfNotNull(available.floorKey(line.startMs), available.ceilingKey(line.startMs))
+-                    .minByOrNull { kotlin.math.abs(it - line.startMs) }
+-                    ?.takeIf { kotlin.math.abs(it - line.startMs) <= 350 }
+-                if (stamp == null) null else {
+-                    val queue = available.getValue(stamp)
+-                    queue.removeFirst().also { if (queue.isEmpty()) available.remove(stamp) }
+-                }
++    internal fun align(
++        lead: List<EchoLyricLine>,
++        companion: EchoLyrics?,
++        toleranceMs: Long,
++    ): List<String?> {
++        val result = MutableList<String?>(lead.size) { null }
++        if (companion == null) return result
++        val indices = lead.indices.filter { !lead[it].isBackground && lead[it].text.isNotBlank() }
++        if (!companion.isSynced) {
++            indices.forEachIndexed { row, index ->
++                result[index] = companion.lines.getOrNull(row)?.text?.takeIf(String::isNotBlank)
+             }
++            return result
++        }
++        val available = java.util.TreeMap<Long, java.util.ArrayDeque<String>>()
++        companion.lines.filter { it.startMs >= 0 && it.text.isNotBlank() }.forEach { line ->
++            available.getOrPut(line.startMs) { java.util.ArrayDeque() }.add(line.text)
++        }
++        fun take(time: Long): String? {
++            val rows = available[time] ?: return null
++            return rows.removeFirst().also { if (rows.isEmpty()) available.remove(time) }
+         }
+-        val translations = rows(translated)
+-        val romanizations = rows(romanized)
++        val timed = indices.filter { lead[it].startMs >= 0 }
++        for (index in timed) result[index] = take(lead[index].startMs)
++        for (index in timed) {
++            if (result[index] != null) continue
++            val time = lead[index].startMs
++            val closest = listOfNotNull(available.lowerKey(time), available.higherKey(time))
++                .minByOrNull { kotlin.math.abs(it - time) }
++                ?.takeIf { kotlin.math.abs(it - time) <= toleranceMs } ?: continue
++            result[index] = take(closest)
++        }
++        return result
++    }
++
++    fun merge(primary: EchoLyrics, translated: EchoLyrics?, romanized: EchoLyrics?): EchoLyrics {
++        val translations = align(primary.lines, translated, 350)
++        val romanizations = align(primary.lines, romanized, 350)
+         return primary.copy(lines = primary.lines.mapIndexed { index, line ->
+             val translation = translations[index]?.takeIf(String::isNotBlank)
+             val romanization = romanizations[index]?.takeIf(String::isNotBlank)
+diff --git a/core/lyrics/src/test/java/app/echo/android/lyrics/EchoInlineSpanLrcTest.kt b/core/lyrics/src/test/java/app/echo/android/lyrics/EchoInlineSpanLrcTest.kt
+new file mode 100644
+index 0000000..e82b486
+--- /dev/null
++++ b/core/lyrics/src/test/java/app/echo/android/lyrics/EchoInlineSpanLrcTest.kt
+@@ -0,0 +1,64 @@
++package app.echo.android.lyrics
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class EchoInlineSpanLrcTest {
++    @Test fun hybridSpansKeepWordTimingWithoutShowingMarkup() {
++        val line = EchoLrcParser.parse(
++            """[00:01.000]Lead <span begin="00:00:01.400" end="1600ms">echo</span>""",
++        ).lines.single()
++        assertEquals("Lead echo", line.text)
++        assertEquals(1_400L, line.words.last().startMs)
++        assertEquals(1_600L, line.words.last().endMs)
++    }
++
++    @Test fun preservesLiteralTimestampsAndUntimedPrefix() {
++        val line = EchoLyricsParser.parse("[00:01.00]Lead <00:01.40>echo [00:45]").lines.single()
++        assertEquals("Lead echo [00:45]", line.text)
++        assertEquals(listOf(1000L, 1400L), line.words.map { it.startMs })
++    }
++
++    @Test fun groupsByOriginalTimeBeforeClampingOffset() {
++        val lyrics = EchoLyricsParser.parse("[offset:1000]\n[00:00.10]A\n[00:00.20]B\n[00:00.20]Translation\n[00:01.50]C")
++        assertEquals(listOf("A", "B", "C"), lyrics.lines.map { it.text })
++        assertEquals(listOf(0L, 0L, 500L), lyrics.lines.map { it.startMs })
++        assertEquals("Translation", lyrics.lines[1].translation)
++    }
++
++    @Test fun fallsBackToPlainTextForAnUntimedLrcFile() {
++        val lyrics = EchoLyricsParser.parse("[ti:Title]\nRead me", "song.lrc")
++        assertEquals("Title", lyrics.metadata["ti"])
++        assertEquals(-1L, lyrics.lines.single().startMs)
++        assertEquals("Read me", lyrics.lines.single().text)
++    }
++
++    @Test fun keepsWordSeparatorsAfterInlineTimestamps() {
++        val line = EchoLyricsParser.parse("[00:01.00]<00:01.00>Hello<00:01.40> world<00:02.00> <00:02.40>again").lines.single()
++        assertEquals("Hello world again", line.text)
++        assertEquals(listOf("Hello", " world ", "again"), line.words.map { it.text })
++    }
++
++    @Test fun reservesExactCompanionMatchForTheCorrectLine() {
++        val primary = EchoLyricsParser.parse("[00:01.00]First\n[00:01.20]Second")
++        val translation = EchoLyricsParser.parse("[00:01.20]Translation")
++        val lines = LyricsSidecarDiscovery.merge(primary, translation, null).lines
++        assertEquals(listOf(null, "Translation"), lines.map { it.translation })
++    }
++
++    @Test fun validJsonLyricsSurviveMalformedAlternatesAndBlankYrc() {
++        val text = """{"yrc":{"lyric":"[0,500](0,500,0)"},"lrc":"[00:01.00]A\n[00:01.20]B","ytlrc":{"lyric":"{\"lrc\":\"nested\"}"},"tlyric":"[00:01.20]Translation"}"""
++        val lines = EchoLyricsParser.parse(text).lines
++        assertEquals(listOf("A", "B"), lines.map { it.text })
++        assertEquals(listOf(null, "Translation"), lines.map { it.translation })
++    }
++
++    @Test fun keepsLrcxAttachmentsOnCorrectLinesWhenStartsClampToZero() {
++        val text = "[offset:1200]\n[00:00.90]First\n[00:01.00]🎵好\n[00:01.00][tt]<0,0><500,1><900,2>\n[00:01.00][tr:en]Good"
++        val (first, second) = EchoLyricsParser.parse(text, "song.lrcx").lines
++        assertEquals(null, first.translation)
++        assertEquals("Good", second.translation)
++        assertEquals(listOf(0L, 300L), second.words.map { it.startMs })
++        assertEquals(700L, second.words.last().endMs)
++    }
++}

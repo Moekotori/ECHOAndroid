@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lastfm_auth_incomplete">Last.fm authorization is not finished</string>
+    <string name="lastfm_auth_opened">Last.fm authorization is open. Allow access, then return to ECHOAndroid to finish</string>
+    <string name="lastfm_connect_failed">Last.fm connection failed</string>
+    <string name="lastfm_connected">Last.fm connected: %1$s</string>
+    <string name="lastfm_connecting">Last.fm is connecting</string>
+    <string name="lastfm_disconnected">Last.fm is not connected</string>
+    <string name="lastfm_disconnected_done">Last.fm disconnected</string>
+    <string name="lastfm_now_playing">Last.fm now playing: %1$s</string>
+    <string name="lastfm_now_playing_failed">Last.fm now playing was not submitted</string>
+    <string name="lastfm_scrobble_failed">Last.fm scrobble failed</string>
+    <string name="lastfm_scrobbled">Last.fm scrobbled: %1$s</string>
+    <string name="listenbrainz_connect_failed">ListenBrainz connection failed</string>
+    <string name="listenbrainz_connected">ListenBrainz connected</string>
+    <string name="listenbrainz_connected_user">ListenBrainz connected: %1$s</string>
+    <string name="listenbrainz_connecting">ListenBrainz is connecting</string>
+    <string name="listenbrainz_disconnected">ListenBrainz is not connected</string>
+    <string name="listenbrainz_disconnected_done">ListenBrainz disconnected</string>
+    <string name="listenbrainz_now_playing">ListenBrainz now playing: %1$s</string>
+    <string name="listenbrainz_now_playing_failed">ListenBrainz now playing was not submitted</string>
+    <string name="listenbrainz_recorded">ListenBrainz recorded: %1$s</string>
+    <string name="listenbrainz_submit_failed">ListenBrainz listen was not submitted</string>
+    <string name="scrobble_pending">%1$s listens saved; waiting to submit</string>
+</resources>

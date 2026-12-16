@@ -1,0 +1,74 @@
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
+@@ -35,6 +35,7 @@
+         offset: Int = 0,
+         countOnly: Boolean = false,
+         scope: LibraryTrackFilterSql? = null,
++        rankSearch: Boolean = false,
+     ): SimpleSQLiteQuery {
+         require(!countOnly || (!idsOnly && limit == null && offset == 0))
+         val normalizedFilter = filter.normalized()
+@@ -47,9 +48,9 @@
+         librarySearchTerms(query).forEach { term -> repeat(SearchFields.size) { args += term } }
+         args.addAll(filterSql.args)
+         if (!countOnly && query.isNotBlank() && sort == LibraryTrackSortMode.Title) {
+-            repeat(3) { args += query.trim().lowercase() }
+-        }
+-        val sql = buildSql(query, useFts, sort, idsOnly, localSources, normalizedFilter, filterSql, countOnly) +
++            repeat(if (rankSearch) 8 else 3) { args += query.trim().lowercase() }
++        }
++        val sql = buildSql(query, useFts, sort, idsOnly, localSources, normalizedFilter, filterSql, countOnly, rankSearch) +
+             windowSql(limit, offset)
+         return SimpleSQLiteQuery(sql, args.toTypedArray())
+     }
+@@ -78,6 +79,7 @@
+         filter: LibraryTrackFilter,
+         filterSql: LibraryTrackFilterSql = filter.toSql(),
+         countOnly: Boolean = false,
++        rankSearch: Boolean = false,
+     ): String = buildString {
+         append(when {
+             countOnly -> "SELECT COUNT(*)"
+@@ -118,9 +120,22 @@
+         if (countOnly) return@buildString
+         append(" ORDER BY ")
+         if (query.isNotBlank() && sort == LibraryTrackSortMode.Title) {
+-            append("CASE WHEN instr(${SearchFields[0]}, ?) > 0 THEN 0 ")
+-            append("WHEN instr(${SearchFields[1]}, ?) > 0 THEN 1 ")
+-            append("WHEN instr(${SearchFields[2]}, ?) > 0 THEN 2 ELSE 3 END, ")
++            if (rankSearch) {
++                val (title, artist, album) = SearchFields
++                val pinyinTitle = SearchFields[4]
++                append("CASE WHEN $title = ? THEN 0 ")
++                append("WHEN $pinyinTitle = ? THEN 1 ")
++                append("WHEN instr($title, ?) = 1 THEN 2 ")
++                append("WHEN instr($pinyinTitle, ?) = 1 THEN 3 ")
++                append("WHEN instr($title, ?) > 0 THEN 4 ")
++                append("WHEN $artist = ? THEN 5 ")
++                append("WHEN instr($artist, ?) > 0 THEN 6 ")
++                append("WHEN instr($album, ?) > 0 THEN 7 ELSE 8 END, ")
++            } else {
++                append("CASE WHEN instr(${SearchFields[0]}, ?) > 0 THEN 0 ")
++                append("WHEN instr(${SearchFields[1]}, ?) > 0 THEN 1 ")
++                append("WHEN instr(${SearchFields[2]}, ?) > 0 THEN 2 ELSE 3 END, ")
++            }
+         }
+         append(trackSortOrder(sort))
+         append(", library_tracks.id ASC")
+--- a/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
+@@ -43,10 +43,11 @@
+ suspend fun EchoLibraryDatabase.localSearchWindow(
+     query: String, offset: Int, limit: Int,
+ ): List<LibraryTrackEntity> {
+-    val match = substringFtsQuery(query)
++    val term = query.normalizedForSearch().ifBlank { query }
++    val match = substringFtsQuery(term)
+     suspend fun read(candidate: String?) = trackDao().queryTracks(
+-        LibraryTrackQueryBuilder.boundQuery(query, candidate, LibraryTrackSortMode.Title,
+-            limit = limit, offset = offset),
++        LibraryTrackQueryBuilder.boundQuery(term, candidate, LibraryTrackSortMode.Title,
++            limit = limit, offset = offset, rankSearch = true),
+     )
+     return if (match == null) read(null) else try {
+         read(match)

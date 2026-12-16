@@ -1,0 +1,918 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/ApeTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/ApeTagRewriter.kt
+index aea3296..8e65780 100644
+--- a/core/data/src/main/java/app/echo/android/data/ApeTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/ApeTagRewriter.kt
+@@ -90,17 +90,17 @@ internal object ApeTagRewriter {
+                 if (items.none { item -> totalKeys.any { it.equals(item.key, true) } }) text(totalKeys, total.toString())
+             }
+         }
+-        text(listOf("Title"), fields.title)
+-        text(listOf("Artist"), fields.artist)
+-        text(listOf("Album"), fields.album)
+-        text(listOf("Album Artist", "AlbumArtist"), fields.albumArtist)
+-        number(listOf("Track", "TrackNumber"), fields.trackNumber, "TRACKTOTAL")
+-        number(listOf("Disc", "DiscNumber"), fields.discNumber, "DISCTOTAL")
++        if (fields.writes("title")) text(listOf("Title"), fields.title)
++        if (fields.writes("artist")) text(listOf("Artist"), fields.artist)
++        if (fields.writes("album")) text(listOf("Album"), fields.album)
++        if (fields.writes("albumArtist")) text(listOf("Album Artist", "AlbumArtist"), fields.albumArtist)
++        if (fields.writesTrackNumber) number(listOf("Track", "TrackNumber"), fields.trackNumber, "TRACKTOTAL")
++        if (fields.writesDiscNumber) number(listOf("Disc", "DiscNumber"), fields.discNumber, "DISCTOTAL")
+         val yearKeys = listOf("Date", "Year")
+         val oldDate = yearKeys.firstNotNullOfOrNull { key -> items.firstOrNull { it.key.equals(key, true) }?.text() }
+         if ("DATE" in fields.extraTagEdits) {
+             replace(yearKeys, fields.editRecordingDate(oldDate)?.let { ApeTagItem("Date", 0, it.toByteArray()) })
+-        } else if (oldDate?.take(4)?.toIntOrNull() != fields.year) {
++        } else if (fields.writesYear && oldDate?.take(4)?.toIntOrNull() != fields.year) {
+             text(yearKeys, fields.year?.toString())
+         }
+         for ((key, values) in fields.extraTagEdits) {
+@@ -112,8 +112,8 @@ internal object ApeTagRewriter {
+                 ApeTagItem(key, 0, it.joinToString(0.toChar().toString()).toByteArray())
+             })
+         }
+-        if (fields.genreModified || fields.genre != null) text(listOf("Genre"), fields.genre)
+-        if (fields.composerModified || fields.composer != null) text(listOf("Composer"), fields.composer)
++        if (fields.writes("genre") && (fields.genreModified || fields.genre != null)) text(listOf("Genre"), fields.genre)
++        if (fields.writes("composer") && (fields.composerModified || fields.composer != null)) text(listOf("Composer"), fields.composer)
+         fields.lyrics?.let { text(listOf("Lyrics", "UnsyncedLyrics"), it) }
+         fields.replayGainTrackGainDb?.let { text(listOf("REPLAYGAIN_TRACK_GAIN"), String.format(Locale.ROOT, "%+.2f dB", it)) }
+         fields.artworkBytes?.let { bytes ->
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+index a2f11c0..dd54f78 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -24,7 +24,7 @@ internal object AudioFileTagRewriter {
+         fields: AudioTagFields,
+         mimeType: String? = null,
+     ): AudioTagRewriteStatus {
+-        if (fields.title.isBlank() || fields.artist.isBlank()) return AudioTagRewriteStatus.InvalidSource
++        if (!fields.hasValidRequiredFields()) return AudioTagRewriteStatus.InvalidSource
+         val ape = source.inputStream().use { input -> isApeTagSource(input.tagBytes(10) ?: return@use false, input) }
+         if (ape) return ApeTagRewriter.rewrite(source, destination, fields)
+         ContainerTagRewrite.rewriteFile(source, destination, fields)?.let { return it }
+@@ -44,7 +44,7 @@ internal object AudioFileTagRewriter {
+         fields: AudioTagFields,
+         mimeType: String? = null,
+     ): AudioTagRewriteStatus {
+-        if (fields.title.isBlank() || fields.artist.isBlank()) return AudioTagRewriteStatus.InvalidSource
++        if (!fields.hasValidRequiredFields()) return AudioTagRewriteStatus.InvalidSource
+         val peek = ByteArray(10)
+         val peeked = readFully(input, peek)
+         if (peeked <= 0) return AudioTagRewriteStatus.InvalidSource
+@@ -561,19 +561,25 @@ internal object AudioFileTagRewriter {
+             .mapNotNull { readableId3Payload(it, version)?.let(::decodeId3Text) }.firstOrNull()
+         fun originalNames(id: String): String? = LibraryArtistPolicy.display(frames.filter { it.id == id }
+             .flatMap { readableId3Payload(it, version)?.let(::decodeId3Values).orEmpty() })
+-        val preserveArtist = preserveTagNames(fields.artist, originalNames("TPE1"))
+-        val preserveAlbumArtist = preserveTagNames(fields.albumArtist, originalNames("TPE2"))
++        val preserveArtist = !fields.writes("artist") || preserveTagNames(fields.artist, originalNames("TPE1"))
++        val preserveAlbumArtist = !fields.writes("albumArtist") || preserveTagNames(fields.albumArtist, originalNames("TPE2"))
+         val originalDate = originalText("TDRC") ?: frames.asSequence().filter { it.id == "TXXX" }
+             .mapNotNull { readableId3Payload(it, version)?.let(::decodeReadTxxx) }
+             .firstOrNull { it.first.equals("DATE", true) }?.second ?: originalText("TYER")
+-        val preserveDate = "DATE" !in fields.extraTagEdits &&
+-            fields.year != null && originalDate?.take(4)?.toIntOrNull() == fields.year
+-        val managed = HashSet(if (version == 4) ManagedId3v24 else ManagedId3v23)
+-        if (preserveDate) managed.removeAll(setOf("TDRC", "TYER"))
+-        if (preserveArtist) managed.remove("TPE1")
+-        if (preserveAlbumArtist) managed.remove("TPE2")
+-        val replaceComposer = shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalNames("TCOM"))
+-        val replaceGenre = shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, originalText("TCON"))
++        val preserveDate = !fields.writesYear || ("DATE" !in fields.extraTagEdits &&
++            fields.year != null && originalDate?.take(4)?.toIntOrNull() == fields.year)
++        val managed = mutableSetOf<String>()
++        if (fields.writes("title")) managed += "TIT2"
++        if (fields.writes("album")) managed += "TALB"
++        if (fields.writesTrackNumber) managed += "TRCK"
++        if (fields.writesDiscNumber) managed += "TPOS"
++        if (!preserveDate) managed += setOf("TDRC", "TYER")
++        if (!preserveArtist) managed += "TPE1"
++        if (!preserveAlbumArtist) managed += "TPE2"
++        val replaceComposer = fields.writes("composer") &&
++            shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalNames("TCOM"))
++        val replaceGenre = fields.writes("genre") &&
++            shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, originalText("TCON"))
+         if (replaceComposer) managed += "TCOM"
+         if (replaceGenre) managed += "TCON"
+         if (fields.lyrics != null) managed += setOf("USLT", "SYLT")
+@@ -588,14 +594,16 @@ internal object AudioFileTagRewriter {
+                 (fields.replayGainTrackGainDb != null && isReplayGainTrackTxxx(frame, version))
+         }
+         val next = ArrayList<Id3Frame>(kept.size + 10)
+-        next += textFrame(version, "TIT2", fields.title)
++        if ("TIT2" in managed) next += textFrame(version, "TIT2", fields.title)
+         if (!preserveArtist) next += textFrame(version, "TPE1", fields.artist)
+-        fields.album?.let { next += textFrame(version, "TALB", it) }
++        if ("TALB" in managed) fields.album?.let { next += textFrame(version, "TALB", it) }
+         if (!preserveAlbumArtist) fields.albumArtist?.let { next += textFrame(version, "TPE2", it) }
+         if (replaceComposer) fields.composer?.takeIf { it.isNotBlank() }?.let { next += textFrame(version, "TCOM", it) }
+         if (replaceGenre) fields.genre?.takeIf { it.isNotBlank() }?.let { next += textFrame(version, "TCON", it) }
+-        editTagNumber(fields.trackNumber, originalText("TRCK"), fields.extraTagEdits["TRACKTOTAL"])?.let { next += textFrame(version, "TRCK", it) }
+-        editTagNumber(fields.discNumber, originalText("TPOS"), fields.extraTagEdits["DISCTOTAL"])?.let { next += textFrame(version, "TPOS", it) }
++        if ("TRCK" in managed) editTagNumber(fields.trackNumber, originalText("TRCK"), fields.extraTagEdits["TRACKTOTAL"])
++            ?.let { next += textFrame(version, "TRCK", it) }
++        if ("TPOS" in managed) editTagNumber(fields.discNumber, originalText("TPOS"), fields.extraTagEdits["DISCTOTAL"])
++            ?.let { next += textFrame(version, "TPOS", it) }
+         if (!preserveDate) fields.editRecordingDate(originalDate)?.let { date ->
+             if (version == 4) {
+                 next += textFrame(version, "TDRC", date)
+@@ -882,11 +890,13 @@ internal object AudioFileTagRewriter {
+         }
+         val originalComposers = LibraryArtistPolicy.display(originalComments
+             .filter { it.first.equals("COMPOSER", ignoreCase = true) }.map { it.second })
+-        val replaceComposer = shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalComposers)
+-        val replaceGenre = shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, original("GENRE"))
+-        val preserveArtist = preserveTagNames(fields.artist, LibraryArtistPolicy.display(originalComments
++        val replaceComposer = fields.writes("composer") &&
++            shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalComposers)
++        val replaceGenre = fields.writes("genre") &&
++            shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, original("GENRE"))
++        val preserveArtist = !fields.writes("artist") || preserveTagNames(fields.artist, LibraryArtistPolicy.display(originalComments
+             .filter { it.first.equals("ARTIST", ignoreCase = true) }.map { it.second }))
+-        val preserveAlbumArtist = preserveTagNames(fields.albumArtist, LibraryArtistPolicy.display(originalComments
++        val preserveAlbumArtist = !fields.writes("albumArtist") || preserveTagNames(fields.albumArtist, LibraryArtistPolicy.display(originalComments
+             .filter { it.first.uppercase(java.util.Locale.ROOT) in AlbumArtistVorbisKeys }.map { it.second }))
+         val comments = mutableListOf<Pair<String, String>>()
+         originalComments.forEach { (key, value) ->
+@@ -895,22 +905,25 @@ internal object AudioFileTagRewriter {
+                 comments += key to value
+                 return@forEach
+             }
+-            if (upper in ManagedVorbisKeys || (upper == "GENRE" && replaceGenre) || (upper == "COMPOSER" && replaceComposer)) return@forEach
++            if (fields.replacesVorbisCore(upper) || (upper == "GENRE" && replaceGenre) ||
++                (upper == "COMPOSER" && replaceComposer)) return@forEach
+             if (fields.lyrics != null && upper in VorbisLyricsKeys) return@forEach
+             if (fields.replayGainTrackGainDb != null && upper == "REPLAYGAIN_TRACK_GAIN") return@forEach
+             if (fields.artworkBytes?.isEmpty() == true && upper in setOf("METADATA_BLOCK_PICTURE", "COVERART", "COVERARTMIME")) return@forEach
+             if (fields.extraTagEdits.isNotEmpty() && editableExtraTagName(key) in fields.extraTagEdits) return@forEach
+             comments += key to value
+         }
+-        comments += "TITLE" to fields.title
++        if (fields.writes("title")) comments += "TITLE" to fields.title
+         if (!preserveArtist) comments += "ARTIST" to fields.artist
+-        fields.album?.let { comments += "ALBUM" to it }
++        if (fields.writes("album")) fields.album?.let { comments += "ALBUM" to it }
+         if (!preserveAlbumArtist) fields.albumArtist?.let { comments += "ALBUMARTIST" to it }
+         if (replaceComposer) fields.composer?.takeIf { it.isNotBlank() }?.let { comments += "COMPOSER" to it }
+         if (replaceGenre) fields.genre?.takeIf { it.isNotBlank() }?.let { comments += "GENRE" to it }
+-        editTagNumber(fields.trackNumber, original("TRACKNUMBER", "TRACK"), fields.extraTagEdits["TRACKTOTAL"]?.let { emptyList() })?.let { comments += "TRACKNUMBER" to it }
+-        editTagNumber(fields.discNumber, original("DISCNUMBER", "DISC"), fields.extraTagEdits["DISCTOTAL"]?.let { emptyList() })?.let { comments += "DISCNUMBER" to it }
+-        fields.editRecordingDate(original("DATE", "YEAR"))?.let { comments += "DATE" to it }
++        if (fields.writesTrackNumber) editTagNumber(fields.trackNumber, original("TRACKNUMBER", "TRACK"),
++            fields.extraTagEdits["TRACKTOTAL"]?.let { emptyList() })?.let { comments += "TRACKNUMBER" to it }
++        if (fields.writesDiscNumber) editTagNumber(fields.discNumber, original("DISCNUMBER", "DISC"),
++            fields.extraTagEdits["DISCTOTAL"]?.let { emptyList() })?.let { comments += "DISCNUMBER" to it }
++        if (fields.writesYear) fields.editRecordingDate(original("DATE", "YEAR"))?.let { comments += "DATE" to it }
+         fields.extraTagEdits.filterKeys { it != "DATE" }.forEach { (key, values) -> values.forEach { comments += key to it } }
+         fields.lyrics?.takeIf { it.isNotBlank() }?.let { comments += "LYRICS" to it }
+         fields.replayGainTrackGainDb?.let { comments += "REPLAYGAIN_TRACK_GAIN" to formatReplayGainTag(it) }
+@@ -1208,22 +1221,6 @@ internal object AudioFileTagRewriter {
+     private const val FLAC_VORBIS_COMMENT = 4
+     private const val FLAC_PICTURE = 6
+     private const val DEFAULT_VENDOR = "ECHOAndroid"
+-    private val ManagedId3v23 = setOf("TIT2", "TPE1", "TALB", "TPE2", "TRCK", "TPOS", "TYER", "TDRC")
+-    private val ManagedId3v24 = setOf("TIT2", "TPE1", "TALB", "TPE2", "TRCK", "TPOS", "TYER", "TDRC")
+-    private val ManagedVorbisKeys = setOf(
+-        "TITLE",
+-        "ARTIST",
+-        "ALBUM",
+-        "ALBUMARTIST",
+-        "ALBUM ARTIST",
+-        "ALBUM_ARTIST",
+-        "TRACKNUMBER",
+-        "TRACK",
+-        "DISCNUMBER",
+-        "DISC",
+-        "DATE",
+-        "YEAR",
+-    )
+     private val VorbisLyricsKeys = setOf("LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS")
+     private val AlbumArtistVorbisKeys = setOf("ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST")
+     private val Id3LyricsKeys = VorbisLyricsKeys + "USLT"
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+index 770ee7f..a005dcb 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioTagFields.kt
+@@ -26,7 +26,27 @@ data class AudioTagFields(
+     val replayGainAlbumGainDb: Float? = null,
+     val extraTags: Map<String, List<String>> = emptyMap(),
+     val extraTagEdits: Map<String, List<String>> = emptyMap(),
+-)
++    val editedFields: Set<String>? = null,
++) {
++    internal fun writes(field: String): Boolean = editedFields == null || field in editedFields
++    internal val writesTrackNumber get() = writes("trackNumber") || "TRACKTOTAL" in extraTagEdits
++    internal val writesDiscNumber get() = writes("discNumber") || "DISCTOTAL" in extraTagEdits
++    internal val writesYear get() = writes("year") || "DATE" in extraTagEdits
++
++    internal fun hasValidRequiredFields() =
++        (!writes("title") || title.isNotBlank()) && (!writes("artist") || artist.isNotBlank())
++
++    internal fun replacesVorbisCore(key: String): Boolean = when (key) {
++        "TITLE" -> writes("title")
++        "ARTIST" -> writes("artist")
++        "ALBUM" -> writes("album")
++        "ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST" -> writes("albumArtist")
++        "TRACKNUMBER", "TRACK" -> writesTrackNumber
++        "DISCNUMBER", "DISC" -> writesDiscNumber
++        "DATE", "YEAR" -> writesYear
++        else -> false
++    }
++}
+ 
+ fun readLocalAudioTags(input: InputStream): AudioTagFields? =
+     AudioFileTagRewriter.readFields(input)?.takeUnless { it.isBlank() }
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+index 1c7401b..2c45984 100644
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -917,6 +917,7 @@ class EchoLibraryRepository(
+                 composerModified = update.composer != null,
+                 extraTagEdits = update.extraTagEdits,
+                 artworkBytes = if (update.removeArtwork) byteArrayOf() else tags.artworkBytes,
++                editedFields = update.editedFields,
+             )
+         } catch (_: EmbeddedArtworkEncodingException) {
+             return TrackMetadataUpdateResult(false, EmbeddedTagWriteResult.Failed)
+@@ -925,7 +926,21 @@ class EchoLibraryRepository(
+             database.withTransaction {
+                 val latest = dao.getTrackById(update.trackId)?.takeIf { it.contentUri == current.contentUri }
+                     ?: return@withTransaction false
+-                val next = latest.withUserMetadata(update, editedAt)
++                val writtenTags = (fileWrite as? EmbeddedTagWriteResult.Written)?.tags
++                val indexedUpdate = if (update.editedFields != null && writtenTags != null) {
++                    update.copy(
++                        title = writtenTags.title,
++                        artist = writtenTags.artist,
++                        album = writtenTags.album,
++                        albumArtist = writtenTags.albumArtist,
++                        trackNumber = writtenTags.trackNumber,
++                        discNumber = writtenTags.discNumber,
++                        year = writtenTags.year,
++                        composer = writtenTags.composer.orEmpty(),
++                        genre = writtenTags.genre.orEmpty(),
++                    )
++                } else update
++                val next = latest.withUserMetadata(indexedUpdate, editedAt)
+                 if (!latest.hasSameUserMetadata(next)) {
+                     dao.upsertBatchWithFts(listOf(next))
+                     var summaryKeys = latest.toSummaryKeySet() + next.toSummaryKeySet()
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedTagRecovery.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedTagRecovery.kt
+new file mode 100644
+index 0000000..284af7f
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedTagRecovery.kt
+@@ -0,0 +1,55 @@
++package app.echo.android.data
++
++import java.io.File
++import java.io.InputStream
++import java.nio.file.Files
++import java.nio.file.StandardCopyOption
++
++/** A published original indicates a replacement that must be rolled back before retrying. */
++internal class EmbeddedTagRecovery(private val original: File) {
++    val pending: Boolean get() = original.exists()
++
++    fun begin(snapshot: File, syncDirectory: (File) -> Unit) {
++        check(!pending && snapshot.isFile && snapshot.length() > 0)
++        val directory = requireNotNull(original.parentFile)
++        check(directory.mkdirs() || directory.isDirectory)
++        Files.move(snapshot.toPath(), original.toPath(), StandardCopyOption.ATOMIC_MOVE)
++        syncDirectory(directory)
++    }
++
++    fun restore(openTarget: () -> InputStream?, replace: (File) -> Unit) {
++        check(original.isFile && original.length() > 0)
++        if (runCatching { matches(openTarget, original) }.getOrDefault(false)) return
++        replace(original)
++        check(matches(openTarget, original)) { "The original audio file could not be restored" }
++    }
++
++    fun finish() {
++        check(Files.deleteIfExists(original.toPath()))
++    }
++
++    companion object {
++        private const val BUFFER_BYTES = 64 * 1024
++
++        fun matches(openTarget: () -> InputStream?, expected: File): Boolean {
++            openTarget()?.use { target ->
++                expected.inputStream().use { source ->
++                    val a = ByteArray(BUFFER_BYTES)
++                    val b = ByteArray(BUFFER_BYTES)
++                    while (true) {
++                        val count = source.read(a)
++                        if (count < 0) return target.read() == -1
++                        var offset = 0
++                        while (offset < count) {
++                            val read = target.read(b, offset, count - offset)
++                            if (read <= 0) return false
++                            offset += read
++                        }
++                        if ((0 until count).any { a[it] != b[it] }) return false
++                    }
++                }
++            }
++            return false
++        }
++    }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedTagVerification.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedTagVerification.kt
+index 9ff85d3..e9362db 100644
+--- a/core/data/src/main/java/app/echo/android/data/EmbeddedTagVerification.kt
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedTagVerification.kt
+@@ -2,13 +2,17 @@ package app.echo.android.data
+ 
+ /** Null optional edit requests preserve existing tags; explicit clears must read back empty. */
+ internal fun AudioTagFields?.matchesWrittenTags(expected: AudioTagFields): Boolean =
+-    this != null && title == expected.title &&
+-        normalizedNames(artist) == normalizedNames(expected.artist) &&
+-        normalizedText(album) == normalizedText(expected.album) &&
+-        normalizedNames(albumArtist) == normalizedNames(expected.albumArtist) &&
+-        trackNumber == expected.trackNumber && discNumber == expected.discNumber && year == expected.year &&
+-        (!(expected.composerModified || expected.composer != null) || normalizedNames(composer) == normalizedNames(expected.composer)) &&
+-        (!(expected.genreModified || expected.genre != null) || normalizedText(genre) == normalizedText(expected.genre)) &&
++    this != null && (!expected.writes("title") || title == expected.title) &&
++        (!expected.writes("artist") || normalizedNames(artist) == normalizedNames(expected.artist)) &&
++        (!expected.writes("album") || normalizedText(album) == normalizedText(expected.album)) &&
++        (!expected.writes("albumArtist") || normalizedNames(albumArtist) == normalizedNames(expected.albumArtist)) &&
++        (!expected.writesTrackNumber || trackNumber == expected.trackNumber) &&
++        (!expected.writesDiscNumber || discNumber == expected.discNumber) &&
++        (!expected.writesYear || year == expected.year) &&
++        (!expected.writes("composer") || !(expected.composerModified || expected.composer != null) ||
++            normalizedNames(composer) == normalizedNames(expected.composer)) &&
++        (!expected.writes("genre") || !(expected.genreModified || expected.genre != null) ||
++            normalizedText(genre) == normalizedText(expected.genre)) &&
+         (expected.lyrics == null || normalizedLyrics(lyrics) == normalizedLyrics(expected.lyrics)) &&
+         (expected.artworkBytes == null || if (expected.artworkBytes.isEmpty()) artworkBytes == null
+             else artworkBytes?.contentEquals(expected.artworkBytes) == true) &&
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriteResult.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriteResult.kt
+index 8ae2819..1ebe737 100644
+--- a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriteResult.kt
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriteResult.kt
+@@ -15,6 +15,7 @@ sealed class EmbeddedTagWriteResult {
+     data class Written(
+         val sizeBytes: Long,
+         val dateModifiedSeconds: Long,
++        val tags: AudioTagFields? = null,
+     ) : EmbeddedTagWriteResult()
+     data object NotLocal : EmbeddedTagWriteResult()
+     data object UnsupportedFormat : EmbeddedTagWriteResult()
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
+index c5acaed..d9065ce 100644
+--- a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
+@@ -15,6 +15,7 @@ import android.provider.DocumentsContract
+ import android.provider.MediaStore
+ import android.provider.OpenableColumns
+ import android.system.Os
++import android.system.OsConstants
+ import android.util.Log
+ import androidx.core.content.ContextCompat
+ import app.echo.android.model.library.LibrarySource
+@@ -67,14 +68,16 @@ class EmbeddedTagWriter(
+     /** Null means rewriting may proceed; this check never replaces audio bytes. */
+     internal suspend fun preflight(track: LibraryTrackEntity): EmbeddedTagWriteResult? =
+         withContext(Dispatchers.IO) {
+-            try { preflightLocked(track) }
+-            catch (error: Exception) {
+-                if (error is kotlinx.coroutines.CancellationException) throw error
+-                EmbeddedTagWriteResult.Failed
++            writeMutex.withLock {
++                try { preflightLocked(track) }
++                catch (error: Exception) {
++                    if (error is kotlinx.coroutines.CancellationException) throw error
++                    EmbeddedTagWriteResult.Failed
++                }
+             }
+         }
+ 
+-    private fun preflightLocked(track: LibraryTrackEntity): EmbeddedTagWriteResult? {
++    private fun preflightLocked(track: LibraryTrackEntity, checkRecovery: Boolean = true): EmbeddedTagWriteResult? {
+         if (!track.canWriteEmbeddedTags()) {
+             return EmbeddedTagWriteResult.NotLocal
+         }
+@@ -83,6 +86,7 @@ class EmbeddedTagWriter(
+         if (uri.scheme != ContentResolver.SCHEME_CONTENT && uri.scheme != ContentResolver.SCHEME_FILE) {
+             return EmbeddedTagWriteResult.NotLocal
+         }
++        if (checkRecovery && recoveryFor(uri).pending) return writeAccess(uri, track.source)
+         val sizeBytes = track.sizeBytes.takeIf { it > 0 } ?: querySize(uri) ?: 0L
+         if (sizeBytes > MAX_REWRITE_BYTES) return EmbeddedTagWriteResult.Failed
+         if (!hasEnoughCacheSpace(sizeBytes)) return EmbeddedTagWriteResult.Failed
+@@ -98,37 +102,47 @@ class EmbeddedTagWriter(
+         track: LibraryTrackEntity,
+         fields: AudioTagFields,
+     ): EmbeddedTagWriteResult {
+-        preflightLocked(track)?.let { return it }
+         val uri = Uri.parse(track.contentUri)
+-
++        val recovery = recoveryFor(uri)
+         val cacheDir = File(appContext.cacheDir, TAG_CACHE_DIR).apply { mkdirs() }
+-        val trackKey = EmbeddedTagBackup.keyForTrack(track.id)
+-        val original = File(cacheDir, "original-$trackKey")
+-        val tagged = File(cacheDir, "tagged-$trackKey")
+-        var keepBackup = false
++        val sourceKey = EmbeddedTagBackup.keyForTrack(uri.toString())
++        val original = File(cacheDir, "snapshot-$sourceKey")
++        val tagged = File(cacheDir, "tagged-$sourceKey")
+         return try {
++            preflightLocked(track)?.let { return it }
++            if (recovery.pending) {
++                restoreOriginal(uri, recovery)
++                recovery.finish()
++                preflightLocked(track, checkRecovery = false)?.let { return it }
++            }
+             copyUriToFile(uri, original)
++            val edits = fields.withCurrentNumbers(original)
+             when (
+                 AudioFileTagRewriter.rewriteFile(
+                     source = original,
+                     destination = tagged,
+-                    fields = fields,
++                    fields = edits,
+                     mimeType = track.mimeType,
+                 )
+             ) {
+                 AudioTagRewriteStatus.UnsupportedFormat -> EmbeddedTagWriteResult.UnsupportedFormat
+                 AudioTagRewriteStatus.InvalidSource -> EmbeddedTagWriteResult.Failed
+                 AudioTagRewriteStatus.Written -> {
+-                    if (!fileFieldsMatch(tagged, fields)) {
++                    val writtenTags = FileInputStream(tagged).use { readTags(it, edits) }
++                    if (!writtenTags.matchesWrittenTags(edits)) {
+                         EmbeddedTagWriteResult.Failed
+                     } else {
+-                        // Once replacement starts, every exceptional exit must retain the original.
+-                        keepBackup = true
+-                        when (replaceWithRestore(uri, tagged, original, fields)) {
++                        recovery.begin(original, ::syncDirectory)
++                        val result = replaceEmbeddedTagsWithRestore(
++                            replace = { replaceSource(uri, tagged) },
++                            verify = { liveFileMatches(uri, tagged, edits) },
++                            restore = { restoreOriginal(uri, recovery) },
++                        )
++                        if (result != EmbeddedTagReplaceStatus.BackupKept) recovery.finish()
++                        when (result) {
+                             EmbeddedTagReplaceStatus.Replaced -> {
+-                                keepBackup = false
+                                 try {
+-                                    notifyMediaStore(uri, tagged, fields, track)
++                                    notifyMediaStore(uri, tagged, edits, writtenTags, track)
+                                 } catch (error: Exception) {
+                                     // The verified file is already committed; indexing is best effort.
+                                     Log.w(TAG, "Tags saved but media notification failed for ${track.id}.", error)
+@@ -136,16 +150,11 @@ class EmbeddedTagWriter(
+                                 EmbeddedTagWriteResult.Written(
+                                     sizeBytes = tagged.length(),
+                                     dateModifiedSeconds = System.currentTimeMillis() / 1000L,
++                                    tags = writtenTags?.takeIf { edits.editedFields != null },
+                                 )
+                             }
+-                            EmbeddedTagReplaceStatus.Restored -> {
+-                                keepBackup = false
+-                                EmbeddedTagWriteResult.Failed
+-                            }
+-                            EmbeddedTagReplaceStatus.BackupKept -> {
+-                                keepBackup = true
++                            EmbeddedTagReplaceStatus.Restored, EmbeddedTagReplaceStatus.BackupKept ->
+                                 EmbeddedTagWriteResult.Failed
+-                            }
+                         }
+                     }
+                 }
+@@ -157,15 +166,7 @@ class EmbeddedTagWriter(
+             EmbeddedTagWriteResult.Failed
+         } finally {
+             tagged.delete()
+-            if (keepBackup) {
+-                EmbeddedTagBackup.preserveOriginal(
+-                    original = original,
+-                    cacheDir = cacheDir,
+-                    trackKey = trackKey,
+-                )
+-            } else {
+-                original.delete()
+-            }
++            original.delete()
+         }
+     }
+ 
+@@ -277,51 +278,61 @@ class EmbeddedTagWriter(
+         resolver.openInputStream(uri)?.use { input ->
+             FileOutputStream(destination).use { output ->
+                 copyEmbeddedTagSource(input, output, maxBytes)
++                output.fd.sync()
+             }
+         } ?: error("Unable to open $uri")
+     }
+ 
+-    private fun replaceWithRestore(
+-        uri: Uri,
+-        tagged: File,
+-        original: File,
+-        fields: AudioTagFields,
+-    ): EmbeddedTagReplaceStatus {
+-        val fileTarget = writableLocalFile(uri)
+-        return replaceEmbeddedTagsWithRestore(
+-            replace = {
+-                if (fileTarget != null) EmbeddedTagFileReplace.replace(fileTarget, tagged)
+-                else replaceUriContents(uri, tagged)
+-            },
+-            verify = { liveFieldsMatch(uri, fields) },
+-            restore = {
+-                if (fileTarget != null) EmbeddedTagFileReplace.replace(fileTarget, original)
+-                else replaceUriContents(uri, original)
+-            },
+-        )
++    private fun recoveryFor(uri: Uri): EmbeddedTagRecovery {
++        val key = EmbeddedTagBackup.keyForTrack(uri.toString())
++        return EmbeddedTagRecovery(File(appContext.noBackupFilesDir, "tag-recovery/$key"))
+     }
+ 
+-    private fun fileFieldsMatch(file: File, fields: AudioTagFields): Boolean {
+-        val verified = runCatching {
+-            FileInputStream(file).use { AudioFileTagRewriter.readFields(it, includeExtraTags = fields.extraTagEdits.isNotEmpty()) }
+-        }.getOrNull()
+-        return verified.matchesWrittenTags(fields)
++    private fun syncDirectory(directory: File) {
++        val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
++        try {
++            Os.fsync(fd)
++        } finally {
++            Os.close(fd)
++        }
+     }
+ 
+-    private fun liveFieldsMatch(uri: Uri, fields: AudioTagFields): Boolean {
+-        val live = runCatching {
+-            resolver.openLocalTagInput(uri)?.use { AudioFileTagRewriter.readFields(it, includeExtraTags = fields.extraTagEdits.isNotEmpty()) }
+-        }.getOrNull()
+-        return live.matchesWrittenTags(fields)
++    private fun replaceSource(uri: Uri, file: File) {
++        if (uri.scheme == ContentResolver.SCHEME_FILE) {
++            val target = File(requireNotNull(uri.path))
++            EmbeddedTagFileReplace.replace(target, file)
++        } else {
++            replaceUriContents(uri, file)
++        }
+     }
+ 
+-    private fun writableLocalFile(uri: Uri): File? {
+-        if (uri.scheme != ContentResolver.SCHEME_FILE) return null
+-        val path = uri.path?.takeIf { it.isNotBlank() } ?: return null
+-        val file = File(path)
+-        return file.takeIf { it.isFile && it.canWrite() }
++    private fun restoreOriginal(uri: Uri, recovery: EmbeddedTagRecovery) {
++        recovery.restore({ resolver.openInputStream(uri) }) { replaceSource(uri, it) }
+     }
+ 
++    private fun AudioTagFields.withCurrentNumbers(file: File): AudioTagFields {
++        val keepTrack = !writes("trackNumber") && writesTrackNumber
++        val keepDisc = !writes("discNumber") && writesDiscNumber
++        if (!keepTrack && !keepDisc) return this
++        val current = file.inputStream().use { AudioFileTagRewriter.readFields(it) }
++        return copy(
++            trackNumber = if (keepTrack) current?.trackNumber else trackNumber,
++            discNumber = if (keepDisc) current?.discNumber else discNumber,
++        )
++    }
++
++    private fun liveFileMatches(uri: Uri, tagged: File, fields: AudioTagFields): Boolean {
++        val length = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
++        if (length < 0) return EmbeddedTagRecovery.matches({ resolver.openInputStream(uri) }, tagged)
++        if (length != tagged.length()) return false
++        val live = resolver.openLocalTagInput(uri)?.use { readTags(it, fields) }
++        return live.matchesWrittenTags(fields)
++    }
++
++    private fun readTags(input: java.io.InputStream, fields: AudioTagFields): AudioTagFields? =
++        AudioFileTagRewriter.readFields(input, includeExtraTags = fields.extraTagEdits.isNotEmpty())
++            ?: if (fields.editedFields != null) EmptyTags else null
++
+     private fun replaceUriContents(uri: Uri, tagged: File) {
+         val length = tagged.length()
+         val replaced = runCatching {
+@@ -329,9 +340,8 @@ class EmbeddedTagWriter(
+                 FileOutputStream(pfd.fileDescriptor).use { out ->
+                     FileInputStream(tagged).use { input -> input.copyTo(out, COPY_BUFFER) }
+                     out.flush()
+-                    runCatching { Os.fsync(pfd.fileDescriptor) }
+                     Os.ftruncate(pfd.fileDescriptor, length)
+-                    runCatching { Os.fsync(pfd.fileDescriptor) }
++                    Os.fsync(pfd.fileDescriptor)
+                 }
+             } ?: error("openFileDescriptor returned null")
+         }
+@@ -346,21 +356,22 @@ class EmbeddedTagWriter(
+         uri: Uri,
+         tagged: File,
+         fields: AudioTagFields,
++        writtenTags: AudioTagFields?,
+         track: LibraryTrackEntity,
+     ) {
+         if (track.source == LibrarySource.MediaStore.id) {
+             val values = ContentValues().apply {
+-                put(MediaStore.Audio.Media.TITLE, fields.title)
+-                put(MediaStore.Audio.Media.ARTIST, fields.artist)
+-                put(MediaStore.Audio.Media.ALBUM, fields.album)
+-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++                if (fields.writes("title")) put(MediaStore.Audio.Media.TITLE, fields.title)
++                if (fields.writes("artist")) put(MediaStore.Audio.Media.ARTIST, fields.artist)
++                if (fields.writes("album")) put(MediaStore.Audio.Media.ALBUM, fields.album)
++                if (fields.writes("albumArtist") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                     put(MediaStore.Audio.Media.ALBUM_ARTIST, fields.albumArtist)
+                 }
+-                if (fields.year != null) put(MediaStore.Audio.Media.YEAR, fields.year)
+-                else putNull(MediaStore.Audio.Media.YEAR)
+-                val packedTrack = ((fields.discNumber ?: 0) * 1000) + (fields.trackNumber ?: 0)
+-                if (packedTrack > 0) put(MediaStore.Audio.Media.TRACK, packedTrack)
+-                else putNull(MediaStore.Audio.Media.TRACK)
++                if (fields.writesYear) put(MediaStore.Audio.Media.YEAR, fields.year)
++                if (fields.writesTrackNumber || fields.writesDiscNumber) {
++                    val packedTrack = ((writtenTags?.discNumber ?: 0) * 1000) + (writtenTags?.trackNumber ?: 0)
++                    put(MediaStore.Audio.Media.TRACK, packedTrack.takeIf { it > 0 })
++                }
+                 put(MediaStore.MediaColumns.SIZE, tagged.length())
+                 put(MediaStore.MediaColumns.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
+             }
+@@ -433,6 +444,7 @@ class EmbeddedTagWriter(
+     }
+ 
+     private companion object {
++        val EmptyTags = AudioTagFields("", "", null, null, null, null, null)
+         const val TAG = "EmbeddedTagWriter"
+         const val TAG_CACHE_DIR = "echo-tag-write"
+         const val COPY_BUFFER = 64 * 1024
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp3LegacyTagRewrite.kt b/core/data/src/main/java/app/echo/android/data/Mp3LegacyTagRewrite.kt
+index c334a40..beca3d8 100644
+--- a/core/data/src/main/java/app/echo/android/data/Mp3LegacyTagRewrite.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp3LegacyTagRewrite.kt
+@@ -28,11 +28,11 @@ internal fun copyMp3WithUpdatedLegacyTags(input: InputStream, output: OutputStre
+                 bytes.copyInto(buffer, offset, 0, minOf(length, bytes.size))
+             }
+         }
+-        text(3, 30, fields.title)
+-        text(33, 30, fields.artist)
+-        text(63, 30, fields.album)
+-        text(93, 4, fields.year?.toString())
+-        if (buffer[125] == 0.toByte()) {
++        if (fields.writes("title")) text(3, 30, fields.title)
++        if (fields.writes("artist")) text(33, 30, fields.artist)
++        if (fields.writes("album")) text(63, 30, fields.album)
++        if (fields.writesYear) text(93, 4, fields.year?.toString())
++        if (fields.writes("trackNumber") && buffer[125] == 0.toByte()) {
+             buffer[126] = (fields.trackNumber?.takeIf { it in 1..255 } ?: 0).toByte()
+         }
+         if ("COMMENT" in fields.extraTagEdits) {
+diff --git a/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt b/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
+index b88fa98..89232be 100644
+--- a/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/Mp4TagRewriter.kt
+@@ -128,11 +128,18 @@ internal object Mp4TagRewriter {
+ 
+     private fun rewriteItems(bytes: ByteArray, fields: AudioTagFields, old: AudioTagFields?): ByteArray? {
+         val items = parse(bytes) ?: return null
+-        val replace = mutableSetOf("©nam", "©ART", "©alb", "aART", "trkn", "disk", "©day")
+-        if (preserveTagNames(fields.artist, old?.artist)) replace -= "©ART"
+-        if (preserveTagNames(fields.albumArtist, old?.albumArtist)) replace -= "aART"
+-        if (shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, old?.composer)) replace += "©wrt"
+-        if (shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, old?.genre)) replace += setOf("©gen", "gnre")
++        val replace = mutableSetOf<String>()
++        if (fields.writes("title")) replace += "©nam"
++        if (fields.writes("artist") && !preserveTagNames(fields.artist, old?.artist)) replace += "©ART"
++        if (fields.writes("album")) replace += "©alb"
++        if (fields.writes("albumArtist") && !preserveTagNames(fields.albumArtist, old?.albumArtist)) replace += "aART"
++        if (fields.writesTrackNumber) replace += "trkn"
++        if (fields.writesDiscNumber) replace += "disk"
++        if (fields.writesYear) replace += "©day"
++        if (fields.writes("composer") &&
++            shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, old?.composer)) replace += "©wrt"
++        if (fields.writes("genre") &&
++            shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, old?.genre)) replace += setOf("©gen", "gnre")
+         if (fields.lyrics != null) replace += "©lyr"
+         if (fields.artworkBytes != null) replace += "covr"
+         val output = ByteArrayOutputStream()
+@@ -151,16 +158,16 @@ internal object Mp4TagRewriter {
+         }
+         fun add(key: String, type: Int, value: ByteArray) { output.write(atom(key, atom("data", be(type) + be(0) + value))) }
+         fun text(key: String, value: String?) { if (!value.isNullOrBlank()) add(key, 1, value.toByteArray(Charsets.UTF_8)) }
+-        text("©nam", fields.title)
++        if ("©nam" in replace) text("©nam", fields.title)
+         if ("©ART" in replace) text("©ART", fields.artist)
+-        text("©alb", fields.album)
++        if ("©alb" in replace) text("©alb", fields.album)
+         if ("aART" in replace) text("aART", fields.albumArtist)
+         if ("©wrt" in replace) text("©wrt", fields.composer)
+         if ("©gen" in replace) text("©gen", fields.genre)
+         if (fields.lyrics != null) text("©lyr", fields.lyrics)
+-        val originalDate = value("©day")?.toString(Charsets.UTF_8)
+-        text("©day", fields.editRecordingDate(originalDate))
++        if ("©day" in replace) text("©day", fields.editRecordingDate(value("©day")?.toString(Charsets.UTF_8)))
+         for ((key, number) in listOf("trkn" to fields.trackNumber, "disk" to fields.discNumber)) {
++            if (key !in replace) continue
+             val previous = value(key)
+             val previousTotal = previous?.takeIf { it.size >= 6 }?.let {
+                 ((it[4].toInt() and 255) shl 8) or (it[5].toInt() and 255)
+diff --git a/core/data/src/main/java/app/echo/android/data/VorbisCommentRewriter.kt b/core/data/src/main/java/app/echo/android/data/VorbisCommentRewriter.kt
+index 9550597..3eb0d3d 100644
+--- a/core/data/src/main/java/app/echo/android/data/VorbisCommentRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/VorbisCommentRewriter.kt
+@@ -14,16 +14,19 @@ internal object VorbisCommentRewriter {
+         }
+         val originalComposers = LibraryArtistPolicy.display(original
+             .filter { it.first.equals("COMPOSER", ignoreCase = true) }.map { it.second })
+-        val replaceComposer = shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalComposers)
+-        val replaceGenre = shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, old("GENRE"))
+-        val preserveArtist = preserveTagNames(fields.artist, LibraryArtistPolicy.display(original
++        val replaceComposer = fields.writes("composer") &&
++            shouldReplaceOptionalNamesTag(fields.composer, fields.composerModified, originalComposers)
++        val replaceGenre = fields.writes("genre") &&
++            shouldReplaceOptionalTextTag(fields.genre, fields.genreModified, old("GENRE"))
++        val preserveArtist = !fields.writes("artist") || preserveTagNames(fields.artist, LibraryArtistPolicy.display(original
+             .filter { it.first.equals("ARTIST", ignoreCase = true) }.map { it.second }))
+-        val preserveAlbumArtist = preserveTagNames(fields.albumArtist, LibraryArtistPolicy.display(original
++        val preserveAlbumArtist = !fields.writes("albumArtist") || preserveTagNames(fields.albumArtist, LibraryArtistPolicy.display(original
+             .filter { it.first.uppercase(Locale.ROOT) in AlbumArtistKeys }.map { it.second }))
+         val comments = original.filterNot { (key, value) ->
+             val upper = key.uppercase(Locale.ROOT)
+             val keepNames = (preserveArtist && upper == "ARTIST") || (preserveAlbumArtist && upper in AlbumArtistKeys)
+-            (!keepNames && upper in Managed) || (replaceComposer && upper == "COMPOSER") || (replaceGenre && upper == "GENRE") ||
++            (!keepNames && fields.replacesVorbisCore(upper)) ||
++                (replaceComposer && upper == "COMPOSER") || (replaceGenre && upper == "GENRE") ||
+                 (fields.lyrics != null && upper in Lyrics) ||
+                 (fields.replayGainTrackGainDb != null && upper == "REPLAYGAIN_TRACK_GAIN") ||
+                 (fields.artworkBytes != null && upper == "METADATA_BLOCK_PICTURE" &&
+@@ -31,15 +34,17 @@ internal object VorbisCommentRewriter {
+                 (fields.artworkBytes?.isEmpty() == true && upper in setOf("COVERART", "COVERARTMIME")) ||
+                 (fields.extraTagEdits.isNotEmpty() && editableExtraTagName(key) in fields.extraTagEdits)
+         }.toMutableList()
+-        comments += "TITLE" to fields.title
++        if (fields.writes("title")) comments += "TITLE" to fields.title
+         if (!preserveArtist) comments += "ARTIST" to fields.artist
+-        fields.album?.let { comments += "ALBUM" to it }
++        if (fields.writes("album")) fields.album?.let { comments += "ALBUM" to it }
+         if (!preserveAlbumArtist) fields.albumArtist?.let { comments += "ALBUMARTIST" to it }
+         if (replaceComposer) fields.composer?.takeIf { it.isNotBlank() }?.let { comments += "COMPOSER" to it }
+         if (replaceGenre) fields.genre?.takeIf { it.isNotBlank() }?.let { comments += "GENRE" to it }
+-        editTagNumber(fields.trackNumber, old("TRACKNUMBER", "TRACK"), fields.extraTagEdits["TRACKTOTAL"]?.let { emptyList() })?.let { comments += "TRACKNUMBER" to it }
+-        editTagNumber(fields.discNumber, old("DISCNUMBER", "DISC"), fields.extraTagEdits["DISCTOTAL"]?.let { emptyList() })?.let { comments += "DISCNUMBER" to it }
+-        fields.editRecordingDate(old("DATE", "YEAR"))?.let { comments += "DATE" to it }
++        if (fields.writesTrackNumber) editTagNumber(fields.trackNumber, old("TRACKNUMBER", "TRACK"),
++            fields.extraTagEdits["TRACKTOTAL"]?.let { emptyList() })?.let { comments += "TRACKNUMBER" to it }
++        if (fields.writesDiscNumber) editTagNumber(fields.discNumber, old("DISCNUMBER", "DISC"),
++            fields.extraTagEdits["DISCTOTAL"]?.let { emptyList() })?.let { comments += "DISCNUMBER" to it }
++        if (fields.writesYear) fields.editRecordingDate(old("DATE", "YEAR"))?.let { comments += "DATE" to it }
+         fields.extraTagEdits.filterKeys { it != "DATE" }.forEach { (key, values) -> values.forEach { comments += key to it } }
+         fields.lyrics?.takeIf { it.isNotBlank() }?.let { comments += "LYRICS" to it }
+         fields.replayGainTrackGainDb?.let { comments += "REPLAYGAIN_TRACK_GAIN" to String.format(Locale.ROOT, "%.2f dB", it) }
+@@ -77,5 +82,4 @@ internal object VorbisCommentRewriter {
+     const val MaxBytes = 12 * 1024 * 1024
+     private val Lyrics = setOf("LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS")
+     private val AlbumArtistKeys = setOf("ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST")
+-    private val Managed = setOf("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST", "TRACKNUMBER", "TRACK", "DISCNUMBER", "DISC", "DATE", "YEAR")
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/WavTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/WavTagRewriter.kt
+index 071e666..db122af 100644
+--- a/core/data/src/main/java/app/echo/android/data/WavTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/WavTagRewriter.kt
+@@ -202,18 +202,27 @@ internal object WavTagRewriter {
+     private fun encodeInfoList(existing: ByteArray?, fields: AudioTagFields): ByteArray {
+         val values = ArrayList<Pair<String, ByteArray>>()
+         val originalValues = existing?.let { requireNotNull(parseInfoItems(it)) }.orEmpty()
++        val replaceGenre = fields.writes("genre") && (fields.genre != null || fields.genreModified)
+         originalValues.forEach { (key, value) ->
+-            if (key !in ManagedInfoKeys && !(key == "IGNR" && (fields.genre != null || fields.genreModified)) &&
+-                waveExtraInfo[key] !in fields.extraTagEdits) values += key to value
++            val replace = when (key) {
++                "INAM" -> fields.writes("title")
++                "IART" -> fields.writes("artist")
++                "IPRD" -> fields.writes("album")
++                "ITRK", "IPRT", "TRCK" -> fields.writesTrackNumber
++                "ICRD" -> fields.writesYear
++                "IGNR" -> replaceGenre
++                else -> waveExtraInfo[key] in fields.extraTagEdits
++            }
++            if (!replace) values += key to value
+         }
+-        values += "INAM" to utf8Z(fields.title)
+-        values += "IART" to utf8Z(fields.artist)
+-        fields.album?.let { values += "IPRD" to utf8Z(it) }
+-        fields.genre?.let { values += "IGNR" to utf8Z(it) }
++        if (fields.writes("title")) values += "INAM" to utf8Z(fields.title)
++        if (fields.writes("artist")) values += "IART" to utf8Z(fields.artist)
++        if (fields.writes("album")) fields.album?.let { values += "IPRD" to utf8Z(it) }
++        if (replaceGenre) fields.genre?.let { values += "IGNR" to utf8Z(it) }
+         fun original(key: String): String? = originalValues.lastOrNull { it.first == key }?.second?.let(::decodeLegacyTagText)
+-        editTagNumber(fields.trackNumber, original("ITRK") ?: original("IPRT") ?: original("TRCK"),
++        if (fields.writesTrackNumber) editTagNumber(fields.trackNumber, original("ITRK") ?: original("IPRT") ?: original("TRCK"),
+             fields.extraTagEdits["TRACKTOTAL"])?.let { values += "ITRK" to utf8Z(it) }
+-        fields.editRecordingDate(original("ICRD"))?.let { values += "ICRD" to utf8Z(it) }
++        if (fields.writesYear) fields.editRecordingDate(original("ICRD"))?.let { values += "ICRD" to utf8Z(it) }
+         for ((id, key) in waveExtraInfo) {
+             fields.extraTagEdits[key]?.firstOrNull()?.let { values += id to utf8Z(it) }
+         }
+@@ -330,7 +339,6 @@ internal object WavTagRewriter {
+         data class Memory(val id: String, val payload: ByteArray) : WavBodyPart()
+     }
+ 
+-    private val ManagedInfoKeys = setOf("INAM", "IART", "IPRD", "ITRK", "IPRT", "TRCK", "ICRD")
+     private const val COPY_BUFFER = 64 * 1024
+     private const val MAX_CHUNKS = 256
+     private const val MAX_TAG_BYTES = 2 * 1024 * 1024
+diff --git a/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt b/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
+index 770013f..cc05597 100644
+--- a/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
+@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+ class AudioFileTagRewriterTest {
++    @Test fun partialLyricsEditKeepsFlacFieldsAndMissingTags() {
++        val source = flacFile(listOf("TITLE=File title", "ALBUM=File album", "DATE=2025-03-16",
++            "TRACKNUMBER=3/12", "COMMENT=Keep me"), byteArrayOf(6, 7, 8))
++        val fields = AudioTagFields("Stale title", "Stale artist", "Stale album", null, 7, 2, 1999,
++            lyrics = "New lyrics", editedFields = setOf("lyrics"))
++        val output = ByteArrayOutputStream()
++        assertEquals(AudioTagRewriteStatus.Written, AudioFileTagRewriter.rewrite(source.inputStream(), output, fields))
++        val original = AudioFileTagRewriter.readFields(source.inputStream(), includeExtraTags = true)!!
++        val updated = AudioFileTagRewriter.readFields(output.toByteArray().inputStream(), includeExtraTags = true)
++        assertEquals(original.copy(lyrics = fields.lyrics), updated)
++    }
++
+     @Test
+     fun unrelatedEditsPreserveSeparateArtistValues() {
+         val mp3 = id3File(4, listOf(textFrameV24("TPE1", "One\u0000Two"),
+diff --git a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+index 8abf3b4..a52f9d3 100644
+--- a/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/ContainerTagRewriteTest.kt
+@@ -6,6 +6,22 @@ import org.junit.Assert.*
+ import org.junit.Test
+ 
+ class ContainerTagRewriteTest {
++    @Test fun partialLyricsEditKeepsTheFilesMetadataInsteadOfTheIndexSnapshot() {
++        val lyricsEdit = AudioTagFields("Stale title", "Stale artist", null, null, 8, 2, 1990,
++            composer = "Stale composer", genre = "Stale genre", lyrics = "New lyrics",
++            editedFields = setOf("lyrics"))
++        for (extension in listOf("m4a", "ogg", "opus")) {
++            val source = javaClass.getResourceAsStream("/format-tags/tone.$extension")!!.use { it.readBytes() }
++            val original = readLocalAudioTags(source.inputStream())!!
++            val output = ByteArrayOutputStream()
++            assertEquals(extension, AudioTagRewriteStatus.Written,
++                AudioFileTagRewriter.rewrite(source.inputStream(), output, lyricsEdit))
++            val updated = output.toByteArray()
++            assertEquals(extension, original.copy(lyrics = lyricsEdit.lyrics), readLocalAudioTags(updated.inputStream()))
++            assertAudioEquals(source, updated, extension)
++        }
++    }
++
+     @Test fun m4aTitleEditKeepsSeparateArtistDataAtoms() {
+         fun atom(key: String, bytes: ByteArray) = java.nio.ByteBuffer.allocate(4).putInt(bytes.size + 8).array() +
+             key.toByteArray(Charsets.ISO_8859_1) + bytes
+diff --git a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReplaceTest.kt b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReplaceTest.kt
+index 10569e1..e5b45cc 100644
+--- a/core/data/src/test/java/app/echo/android/data/EmbeddedTagReplaceTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EmbeddedTagReplaceTest.kt
+@@ -7,6 +7,30 @@ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+ class EmbeddedTagReplaceTest {
++    @Test
++    fun interruptedWriteRetainsItsOriginalUntilVerifiedRecovery() {
++        withTempDir { dir ->
++            val before = ByteArray(70_000) { it.toByte() }
++            val target = File(dir, "song.flac").apply { writeBytes(before) }
++            val snapshot = File(dir, "snapshot").apply { writeBytes(before) }
++            val pending = File(dir, "recovery/song")
++            EmbeddedTagRecovery(pending).begin(snapshot) {}
++            target.writeBytes(before.copyOf(1024))
++
++            val retry = EmbeddedTagRecovery(pending)
++            assertTrue(retry.pending)
++            snapshot.writeBytes(target.readBytes())
++            assertTrue(runCatching { retry.begin(snapshot) {} }.isFailure)
++            assertTrue(runCatching { retry.restore({ target.inputStream() }) { } }.isFailure)
++            assertTrue(retry.pending)
++
++            retry.restore({ target.inputStream() }) { it.copyTo(target, overwrite = true) }
++            assertTrue(target.readBytes().contentEquals(before))
++            retry.finish()
++            assertFalse(retry.pending)
++        }
++    }
++
+     @Test
+     fun collidingJavaHashesCannotShareRecoveryBackups() {
+         assertEquals("saf:Aa".hashCode(), "saf:BB".hashCode())
+diff --git a/core/model/src/main/java/app/echo/android/model/library/EchoTrackMetadataUpdate.kt b/core/model/src/main/java/app/echo/android/model/library/EchoTrackMetadataUpdate.kt
+index f9f4c19..47208c8 100644
+--- a/core/model/src/main/java/app/echo/android/model/library/EchoTrackMetadataUpdate.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/EchoTrackMetadataUpdate.kt
+@@ -15,4 +15,5 @@ data class EchoTrackMetadataUpdate(
+     val genre: String? = null,
+     val extraTagEdits: Map<String, List<String>> = emptyMap(),
+     val removeArtwork: Boolean = false,
++    val editedFields: Set<String>? = null,
+ )

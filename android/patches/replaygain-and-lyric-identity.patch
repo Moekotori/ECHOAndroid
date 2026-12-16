@@ -1,0 +1,284 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+@@ -30,6 +30,8 @@
+                 val rest = PrefixInputStream(header.copyOfRange(4, read), input)
+                 readFlacTags(rest)
+             }
++            Mp4ReplayGainReader.looksLike(header, read) ->
++                Mp4ReplayGainReader.read(PrefixInputStream(header.copyOf(read), input), ::parseGainDb)
+             else -> EchoReplayGainTags()
+         }
+     }
+@@ -262,6 +264,13 @@
+         return rest.read()
+     }
+ 
++    override fun skip(n: Long): Long {
++        if (n <= 0) return 0
++        val fromPrefix = minOf(n, (prefix.size - offset).toLong()).toInt()
++        offset += fromPrefix
++        return fromPrefix + rest.skip(n - fromPrefix)
++    }
++
+     override fun read(b: ByteArray, off: Int, len: Int): Int {
+         if (len <= 0) return 0
+         var written = 0
+diff --git a/core/playback/src/main/java/app/echo/android/playback/Mp4ReplayGainReader.kt b/core/playback/src/main/java/app/echo/android/playback/Mp4ReplayGainReader.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/Mp4ReplayGainReader.kt
+@@ -0,0 +1,131 @@
++package app.echo.android.playback
++
++import app.echo.android.model.playback.EchoReplayGainTags
++import java.io.DataInputStream
++import java.io.EOFException
++import java.io.InputStream
++import java.util.Locale
++
++/** Reads iTunes freeform ReplayGain atoms without retaining artwork or audio payloads. */
++internal object Mp4ReplayGainReader {
++    private val containers = setOf("moov", "udta", "meta", "ilst")
++    private val firstAtoms = setOf("ftyp", "free", "wide", "moov", "mdat")
++    private const val maxAtoms = 4096
++    private const val maxValueBytes = 1024L
++
++    fun looksLike(header: ByteArray, count: Int): Boolean =
++        count >= 8 && header.copyOfRange(4, 8).toString(Charsets.ISO_8859_1) in firstAtoms
++
++    fun read(input: InputStream, parseGain: (String) -> Float?): EchoReplayGainTags {
++        val scanner = Scanner(DataInputStream(input), parseGain)
++        try {
++            scanner.walk(Long.MAX_VALUE, 0, "")
++        } catch (_: EOFException) {
++            // No more atoms, or a truncated metadata tail. Keep valid complete tags.
++        }
++        return EchoReplayGainTags(trackGainDb = scanner.track, albumGainDb = scanner.album)
++    }
++
++    private class Scanner(
++        private val input: DataInputStream,
++        private val parseGain: (String) -> Float?,
++    ) {
++        private var atoms = 0
++        var track: Float? = null
++            private set
++        var album: Float? = null
++            private set
++
++        fun walk(bytes: Long, depth: Int, parent: String) {
++            if (depth > 8) {
++                skip(bytes)
++                return
++            }
++            var remaining = bytes
++            while (remaining >= 8 && (track == null || album == null)) {
++                val atom = atom(if (bytes == Long.MAX_VALUE) Long.MAX_VALUE else remaining) ?: return
++                when {
++                    atom.type == "----" && parent == "ilst" -> readFreeform(atom.body)
++                    atom.type == "meta" && atom.body >= 4 -> {
++                        skip(4)
++                        walk(atom.body - 4, depth + 1, atom.type)
++                    }
++                    atom.type in containers && atom.type != "meta" ->
++                        walk(atom.body, depth + 1, atom.type)
++                    else -> skip(atom.body)
++                }
++                remaining -= atom.size
++            }
++            if (bytes != Long.MAX_VALUE) skip(remaining)
++        }
++
++        private fun readFreeform(bytes: Long) {
++            var remaining = bytes
++            var vendor: String? = null
++            var name: String? = null
++            var value: String? = null
++            while (remaining >= 8) {
++                val part = atom(remaining) ?: return
++                when {
++                    part.type in setOf("mean", "name") && part.body in 5..maxValueBytes -> {
++                        skip(4)
++                        val text = text(part.body - 4, Charsets.UTF_8)
++                        if (part.type == "mean") vendor = text else name = text
++                    }
++                    part.type == "data" && part.body in 9..maxValueBytes -> {
++                        val kind = input.readInt() and 0xFFFFFF
++                        skip(4)
++                        val charset = when (kind) {
++                            1 -> Charsets.UTF_8
++                            2 -> Charsets.UTF_16BE
++                            else -> null
++                        }
++                        if (charset == null) skip(part.body - 8)
++                        else value = text(part.body - 8, charset)
++                    }
++                    else -> skip(part.body)
++                }
++                remaining -= part.size
++            }
++            skip(remaining)
++            if (!"com.apple.iTunes".equals(vendor, ignoreCase = true)) return
++            val gain = value?.let(parseGain) ?: return
++            when (name?.uppercase(Locale.ROOT)) {
++                "REPLAYGAIN_TRACK_GAIN" -> if (track == null) track = gain
++                "REPLAYGAIN_ALBUM_GAIN" -> if (album == null) album = gain
++            }
++        }
++
++        private fun atom(remaining: Long): Atom? {
++            if (++atoms > maxAtoms) throw EOFException()
++            val shortSize = input.readInt().toLong() and 0xFFFFFFFFL
++            val type = text(4, Charsets.ISO_8859_1)
++            val header = if (shortSize == 1L) 16 else 8
++            if (remaining < header) throw EOFException()
++            val size = when (shortSize) {
++                0L -> if (remaining == Long.MAX_VALUE) return null else remaining
++                1L -> input.readLong()
++                else -> shortSize
++            }
++            if (size < header || size > remaining) throw EOFException()
++            return Atom(type, size, size - header)
++        }
++
++        private fun text(bytes: Long, charset: java.nio.charset.Charset): String =
++            ByteArray(bytes.toInt()).also(input::readFully).toString(charset)
++
++        private fun skip(bytes: Long) {
++            var remaining = bytes
++            while (remaining > 0) {
++                val skipped = input.skip(remaining)
++                if (skipped > 0) remaining -= skipped
++                else {
++                    input.readByte()
++                    remaining--
++                }
++            }
++        }
++    }
++
++    private data class Atom(val type: String, val size: Long, val body: Long)
++}
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsIdentity.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsIdentity.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsIdentity.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsIdentity.kt
+@@ -11,6 +11,26 @@
+ private val EastAsian = Regex("""[\p{IsHan}\p{IsHiragana}\p{IsKatakana}\p{IsHangul}]""")
+ private val CharacterCredit = Regex("""\bCV\s*[.:：]?\s*""", RegexOption.IGNORE_CASE)
+ private val ArtistSeparators = Regex("""\s*(?:[/;；、&＆×]|\s+[xX]\s+|\b(?:feat|ft|featuring)\.?(?![\p{L}\p{N}]))\s*""", RegexOption.IGNORE_CASE)
++
++private val ProtectedArtistNames = listOf("R!N/Gemie", "HUNTR/X", "AC/DC", "K/DA", "&TEAM")
++private val ProtectedArtistSpans = Regex(
++    ProtectedArtistNames.joinToString("|", prefix = """(?<![\p{L}\p{N}])(?:""",
++        postfix = """)(?![\p{L}\p{N}])""", transform = Regex::escape),
++    RegexOption.IGNORE_CASE,
++)
++
++private fun splitArtistCredits(artist: String): List<String> {
++    val text = artist.lyricsNormalized()
++    val credits = mutableListOf<String>()
++    var start = 0
++    for (match in ArtistSeparators.findAll(text)) {
++        if (ProtectedArtistSpans.findAll(text).any { it.range.first <= match.range.last && match.range.first <= it.range.last }) continue
++        credits += text.substring(start, match.range.first)
++        start = match.range.last + 1
++    }
++    credits += text.substring(start)
++    return credits
++}
+ 
+ internal fun hasLyricsCharacterCredit(value: String): Boolean = CharacterCredit.containsMatchIn(value.lyricsNormalized())
+ 
+@@ -38,7 +58,7 @@
+ }
+ 
+ internal fun lyricsArtistGroups(artist: String, providerGroups: List<List<String>> = emptyList()): List<Set<String>> {
+-    val groups = providerGroups.ifEmpty { ArtistSeparators.split(artist.lyricsNormalized()).map(::listOf) }
++    val groups = providerGroups.ifEmpty { splitArtistCredits(artist).map(::listOf) }
+     return groups.take(16).map { names ->
+         names.take(12).flatMap { name ->
+             val normal = name.lyricsNormalized()
+@@ -59,7 +79,7 @@
+ /** At most one extra search, only when explicit bilingual metadata supplies a cleaner query. */
+ internal fun lyricsSearchFallback(request: EchoLyricsSearchRequest): EchoLyricsSearchRequest? {
+     val titleNames = bilingualNames(lyricsStripCoverLabel(request.title))
+-    val artistNames = ArtistSeparators.split(request.artist.lyricsNormalized()).map(::bilingualNames)
++    val artistNames = splitArtistCredits(request.artist).map(::bilingualNames)
+     if (titleNames.size == 1 && artistNames.all { it.size == 1 }) return null
+     val title = titleNames.first()
+     val artist = artistNames.joinToString(" / ") { it.first() }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+@@ -76,6 +76,49 @@
+         assertNull(tags.trackGainDb)
+     }
+ 
++    @Test
++    fun m4aFreeformGainsMatchFlacAndMp3EvenAfterMediaData() {
++        val track = "-6.00 dB"
++        val album = "-3.00 dB"
++        val m4a = atom("ftyp", "M4A ".toByteArray()) +
++            atom("mdat", ByteArray(32_768)) +
++            atom("moov", atom("udta", atom("meta", ByteArray(4) + atom("ilst",
++                freeform("replaygain_track_gain", track) + freeform("REPLAYGAIN_ALBUM_GAIN", album)
++            ))))
++        val containers = listOf(
++            m4a,
++            flacFile(listOf("REPLAYGAIN_TRACK_GAIN=$track", "REPLAYGAIN_ALBUM_GAIN=$album")),
++            id3File(listOf(txxxFrame("REPLAYGAIN_TRACK_GAIN", track), txxxFrame("REPLAYGAIN_ALBUM_GAIN", album))),
++        )
++        for (container in containers) {
++            val tags = EchoReplayGainReader.readTags(ByteArrayInputStream(container))
++            assertEquals(-6f, tags.trackGainDb)
++            assertEquals(-3f, tags.albumGainDb)
++            assertEquals(0.501187f, echoReplayGainOutput(true, 0f, tags.trackGainDb).playerVolume, 0.00001f)
++            assertEquals(0.707946f, echoReplayGainOutput(true, 0f, tags.albumGainDb).playerVolume, 0.00001f)
++        }
++    }
++
++    @Test
++    fun m4aIgnoresUnrelatedVendorsAndPartialTags() {
++        val fields = freeform("replaygain_track_gain", "-6 dB", "example.vendor") +
++            freeform("replaygain_album_gain", "-3 dB")
++        val mp4 = atom("ftyp", "M4A ".toByteArray()) +
++            atom("moov", atom("meta", ByteArray(4) + atom("ilst", fields)))
++        val tags = EchoReplayGainReader.readTags(ByteArrayInputStream(mp4.copyOf(mp4.size - 2)))
++        assertNull(tags.trackGainDb)
++        assertNull(tags.albumGainDb)
++    }
++
++    private fun freeform(name: String, value: String, vendor: String = "com.apple.iTunes") =
++        atom("----", atom("mean", ByteArray(4) + vendor.toByteArray()) +
++            atom("name", ByteArray(4) + name.toByteArray()) +
++            atom("data", byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0) + value.toByteArray()))
++
++    private fun atom(type: String, payload: ByteArray): ByteArray =
++        java.nio.ByteBuffer.allocate(payload.size + 8).putInt(payload.size + 8)
++            .put(type.toByteArray(Charsets.ISO_8859_1)).put(payload).array()
++
+     private fun flacFile(
+         comments: List<String>,
+         extraBlocks: List<Pair<Int, ByteArray>> = listOf(0 to ByteArray(34)),
+diff --git a/core/lyrics/src/test/java/app/echo/android/lyrics/LyricsCandidateMatcherTest.kt b/core/lyrics/src/test/java/app/echo/android/lyrics/LyricsCandidateMatcherTest.kt
+--- a/core/lyrics/src/test/java/app/echo/android/lyrics/LyricsCandidateMatcherTest.kt
++++ b/core/lyrics/src/test/java/app/echo/android/lyrics/LyricsCandidateMatcherTest.kt
+@@ -4,6 +4,17 @@
+ import org.junit.Test
+ 
+ class LyricsCandidateMatcherTest {
++    @Test
++    fun punctuationInGroupNamesDoesNotCreateExtraArtists() {
++        for (band in listOf("K/DA", "HUNTR/X", "R!N/Gemie", "&TEAM", "AC/DC")) {
++            assertTrue(lyricsArtistGroups(band).size == 1)
++            val options = lyricsArtistGroups("$band/Guest")
++            assertTrue(lyricsArtistsMatch(options, lyricsArtistGroups("Guest; $band")))
++            assertTrue(!lyricsArtistsMatch(options, lyricsArtistGroups(band)))
++        }
++        assertTrue(lyricsArtistsMatch(lyricsArtistGroups("Alice/Bob"), lyricsArtistGroups("Bob & Alice")))
++    }
++
+     @Test fun partialTitlesAreManualOnlyAndArtistSubstringsAreRejected() {
+         val match = requireNotNull(LyricsCandidateMatcher(EchoLyricsSearchRequest("光", "歌手甲", durationMs = 180000))
+             .match("光年之外", "歌手甲", null, 180000))

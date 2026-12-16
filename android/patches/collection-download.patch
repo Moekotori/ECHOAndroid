@@ -1,0 +1,94 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+@@ -69,7 +69,21 @@
+ }
+ 
+ /** Indexed candidate lookup; incomplete or ambiguous results never pick an arbitrary edition. */
+-internal suspend fun EchoLibraryRepository.uniqueSyncMatch(ref: EchoSyncTrackRef): LibraryTrackEntity? {
++internal suspend fun EchoLibraryRepository.uniqueSyncMatch(ref: EchoSyncTrackRef): LibraryTrackEntity? =
++    syncMatches(ref)?.singleOrNull()
++
++/** Only absent tracks can be downloaded. Ambiguous matches already have a local candidate. */
++suspend fun EchoLibraryRepository.missingSyncTrackIndices(refs: List<EchoSyncTrackRef>): List<Int> {
++    require(refs.size <= 200)
++    return buildList {
++        for ((index, ref) in refs.withIndex()) {
++            coroutineContext.ensureActive()
++            if (syncMatches(ref)?.isEmpty() == true) add(index)
++        }
++    }
++}
++
++private suspend fun EchoLibraryRepository.syncMatches(ref: EchoSyncTrackRef): List<LibraryTrackEntity>? {
+     val candidates = database.trackDao().queryTracks(SimpleSQLiteQuery(
+         "SELECT * FROM library_tracks WHERE source IN ('mediastore','saf') AND " +
+             "(normalizedTitle = ? OR (normalizedTitle IS NULL AND lower(trim(title)) = ?)) LIMIT 101",
+@@ -78,5 +92,5 @@
+     fun equal(left: String, right: String) = left.trim().equals(right.trim(), ignoreCase = true)
+     return candidates.filter { equal(it.title, ref.title) && equal(it.artist, ref.artist) &&
+         (ref.album.isNullOrBlank() || equal(it.album.orEmpty(), ref.album.orEmpty())) &&
+-        (ref.durationMs == 0L || kotlin.math.abs(it.durationMs - ref.durationMs) <= 2000) }.singleOrNull()
++        (ref.durationMs == 0L || kotlin.math.abs(it.durationMs - ref.durationMs) <= 2000) }
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt b/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
+@@ -28,7 +28,11 @@
+         tracks.map { EchoSyncTrackRef(it.title,it.artist,it.album,it.durationMs) })
+     state.copy(revision = revision(state))
+ }
+-suspend fun EchoLibraryRepository.replaceSyncState(expected: String,desired: EchoSyncState): EchoSyncApplyResult = withContext(Dispatchers.IO) {
++suspend fun EchoLibraryRepository.replaceSyncState(
++    expected: String,
++    desired: EchoSyncState,
++    preserveOccurrences: Boolean = false,
++): EchoSyncApplyResult = withContext(Dispatchers.IO) {
+     require(desired.tracks.size <= 10000 && desired.name.length <= 100)
+     database.withTransaction {
+         val current = syncSnapshot(desired.key)
+@@ -41,14 +45,38 @@
+         }
+         val (row,currentRows) = syncStateRows(desired.key)
+         val own = currentRows.groupBy { EchoSyncReconcile.trackKey(EchoSyncTrackRef(it.title,it.artist,it.album,it.durationMs)) }
+-        val wanted = mutableListOf<String>(); var missing = 0
+-        desired.tracks.forEach { ref ->
++        val keepOccurrences = preserveOccurrences && desired.key != "favorites"
++        val used = mutableMapOf<String, Int>()
++        val wanted = mutableListOf<String>()
++        var missing = 0
++        for (ref in desired.tracks) {
+             currentCoroutineContext().ensureActive()
+-            val known = own[EchoSyncReconcile.trackKey(ref)]
+-            if (known != null) wanted += known.map(LibraryTrackEntity::id)
+-            else uniqueSyncMatch(ref)?.let { wanted += it.id } ?: run { missing++ }
++            val key = EchoSyncReconcile.trackKey(ref)
++            val known = own[key]
++            if (known != null && !keepOccurrences) {
++                wanted += known.map(LibraryTrackEntity::id)
++                continue
++            }
++            val occurrence = used[key] ?: 0
++            used[key] = occurrence + 1
++            val match = known?.getOrNull(occurrence)
++                ?: known?.takeIf { rows -> rows.all { it.id == rows.first().id } }?.firstOrNull()
++                ?: uniqueSyncMatch(ref)
++            if (match != null) wanted += match.id else missing++
+         }
+-        val ids = if (missing > 0) (currentRows.map(LibraryTrackEntity::id) + wanted).distinct() else wanted.distinct()
++        val currentIds = currentRows.map(LibraryTrackEntity::id)
++        val ids = when {
++            !keepOccurrences -> (if (missing > 0) currentIds + wanted else wanted).distinct()
++            missing == 0 -> wanted
++            else -> {
++                val existing = currentIds.groupingBy { it }.eachCount().toMutableMap()
++                currentIds + wanted.filter { id ->
++                    val count = existing[id] ?: 0
++                    if (count > 0) existing[id] = count - 1
++                    count == 0
++                }
++            }
++        }
+         if (desired.key == "favorites") {
+             val existing = currentRows.map(LibraryTrackEntity::id).toSet()
+             if (missing == 0) (existing - ids.toSet()).toList().chunked(500).forEach { database.trackDao().deleteFavoritesByTrackIds(it) }

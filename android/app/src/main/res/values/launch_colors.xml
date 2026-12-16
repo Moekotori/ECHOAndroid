@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same as EchoColors.light.bg, so the Flutter launch intro picks up seamlessly. -->
+    <color name="launch_background">#F7F7F8</color>
+</resources>

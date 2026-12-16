@@ -1,0 +1,1054 @@
+import 'dart:math' as math;
+
+import '../../design/remembered_scroll.dart';
+
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
+import 'package:material_ui/material_ui.dart';
+
+import '../../design/adaptive_layout.dart';
+import '../../design/colors.dart';
+import '../../design/cover_art.dart';
+import '../../design/cover_tint.dart';
+import '../../design/eq_bars.dart';
+import '../../design/frosted_header.dart';
+import '../../design/icon_button.dart';
+import '../../design/motion.dart';
+import '../../design/pressable.dart';
+import '../../design/stagger.dart';
+import '../../design/toast.dart';
+import '../connect/connected_device.dart';
+import '../home/section_header.dart';
+import '../player/player_controller.dart';
+import 'album_tile.dart';
+import 'collection_shortcut.dart';
+import 'nfc_music_host.dart';
+import 'artist_page.dart';
+import 'format_badge.dart';
+import 'collection_heading.dart';
+import 'folder_heading.dart' show ActionDivider;
+import 'catalog_playlist_actions.dart';
+import 'track.dart';
+import 'track_search_page.dart';
+import 'device_album_catalog.dart';
+import 'device_playlist_actions.dart' show localCollectionChanges;
+import 'device_library_page.dart';
+import 'package:echo_platform/echo_platform.dart';
+import 'track_menu.dart';
+import 'album_actions.dart';
+import '../connect/pc_playback_route.dart';
+import '../../l10n/localization.dart';
+import '../../design/page_surface.dart';
+
+/// 在当前标签的导航栈里推入专辑页。[heroTag] 与来源封面一致时，封面会飞入大图。
+void openAlbum(
+  BuildContext context, {
+  required LibraryCatalog catalog,
+  required LibrarySource source,
+  required Album album,
+  Object? heroTag,
+}) {
+  Navigator.of(context).push(
+    CupertinoPageRoute<void>(
+      settings: source.kind != SourceKind.device
+          ? null
+          : RouteSettings(
+              name: 'memory/album',
+              arguments: {
+                'source': source.id,
+                'id': album.id,
+                'title': album.title,
+                'artist': album.artist,
+                'year': album.year,
+                'lead': album.lead.id,
+                'cover': album.lead.cover.localTrackId,
+                'codec': album.lead.quality.codec,
+              },
+            ),
+      builder: (_) => AlbumPage(
+        catalog: catalog,
+        source: source,
+        album: album,
+        heroTag: heroTag,
+      ),
+    ),
+  );
+}
+
+Route<void>? restoreAlbumRoute(
+  LibraryCatalog? catalog,
+  RouteSettings settings,
+) {
+  if (catalog == null) return null;
+  if (settings case RouteSettings(
+    name: 'memory/album',
+    arguments: {
+      'source': final String sourceId,
+      'id': final String? id,
+      'title': final String title,
+      'artist': final String artist,
+      'year': final int? year,
+      'lead': final String lead,
+      'cover': final String? cover,
+      'codec': final String codec,
+    },
+  )) {
+    final source = catalog.sources
+        .where((source) => source.id == sourceId)
+        .firstOrNull;
+    if (source == null || source.kind != SourceKind.device) return null;
+    final album = catalog is DeviceAlbumCatalog && id != null
+        ? Album(
+            id: id,
+            title: title,
+            artist: artist,
+            year: year,
+            lead: Track(
+              id: lead,
+              title: title,
+              artist: artist,
+              album: title,
+              duration: Duration.zero,
+              quality: AudioQuality.lossless(codec),
+              cover: CoverArt(lead.hashCode, localTrackId: cover),
+              indexKey: '#',
+            ),
+          )
+        : albumsOf(catalog.tracksOf(source))
+              .where((album) => album.title == title && album.artist == artist)
+              .firstOrNull;
+    if (album != null) {
+      return CupertinoPageRoute<void>(
+        settings: settings,
+        builder: (_) =>
+            AlbumPage(catalog: catalog, source: source, album: album),
+      );
+    }
+  }
+  return null;
+}
+
+/// 专辑页：大封面、标题与规格、播放/随机、按音轨号排列的曲目，以及同艺人的其他专辑。
+///
+/// 界面本身保持中性灰阶；只有正在播放的曲目行染封面色。
+class AlbumPage extends StatefulWidget {
+  const AlbumPage({
+    super.key,
+    required this.catalog,
+    required this.source,
+    required this.album,
+    this.heroTag,
+  });
+
+  final LibraryCatalog catalog;
+  final LibrarySource source;
+  final Album album;
+  final Object? heroTag;
+
+  @override
+  State<AlbumPage> createState() => _AlbumPageState();
+}
+
+class _AlbumPageState extends State<AlbumPage> {
+  static const _bar = 52.0;
+
+  final _position = RememberedScroll();
+  ScrollController get _scroll => _position.controller;
+  final _frost = FrostController();
+  final _offset = ValueNotifier<double>(0);
+  late var _tracks = widget.catalog.albumTracks(widget.source, widget.album);
+  late var _more = albumsOf(
+    widget.catalog.tracksOf(widget.source),
+  ).where((a) => a.artist == widget.album.artist && a != widget.album).toList();
+  Duration get _total => _tracks.fold(Duration.zero, (s, t) => s + t.duration);
+  late bool _favorite = _allFavorite;
+  bool _savingFavorite = false;
+  bool _loadedTracks = false;
+  int _loadRequest = 0;
+
+  Future<void> _toggleFavorite() async {
+    if (widget.catalog is! DeviceAlbumCatalog) {
+      setState(() => _favorite = !_favorite);
+      return;
+    }
+    if (_savingFavorite || !_loadedTracks || _tracks.isEmpty) return;
+    final favorite = !_favorite;
+    setState(() => _savingFavorite = true);
+    try {
+      await const LocalCollections().setAlbumFavorite(
+        widget.album.id!,
+        favorite,
+      );
+      localCollectionChanges.value++;
+      if (mounted) setState(() => _favorite = favorite);
+    } on Exception {
+      if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
+    } finally {
+      if (mounted) setState(() => _savingFavorite = false);
+    }
+  }
+
+  /// 异步曲库还没有艺人页的数据来源，不提供跳转。
+  bool get _browsable => widget.catalog is! AsyncAlbumCatalog;
+
+  bool get _allFavorite =>
+      _tracks.isNotEmpty && _tracks.every((t) => t.favorite);
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(() {
+      _offset.value = _scroll.offset;
+      _frost.update(_scroll.offset);
+    });
+    if (widget.catalog is DeviceAlbumCatalog) {
+      localCollectionChanges.addListener(_reload);
+    }
+    _reload();
+  }
+
+  void _reload() {
+    if (widget.catalog case final AsyncAlbumCatalog catalog) _load(catalog);
+  }
+
+  Future<void> _load(AsyncAlbumCatalog catalog) async {
+    final request = ++_loadRequest;
+    final tracks = catalog.loadAlbumTracks(widget.source, widget.album);
+    try {
+      final loaded = await tracks;
+      if (!mounted || request != _loadRequest) return;
+      setState(() {
+        _loadedTracks = true;
+        _tracks = loaded;
+        _favorite = _allFavorite;
+      });
+    } on Exception {
+      if (mounted && request == _loadRequest) {
+        showEchoToast(context, context.l10n.libraryActionFailed);
+      }
+    }
+    if (!mounted || request != _loadRequest) return;
+    try {
+      final loaded = await catalog.loadMoreAlbums(widget.source, widget.album);
+      if (mounted && request == _loadRequest) setState(() => _more = loaded);
+    } on Exception {
+      // The shelf is optional; the album itself stays usable.
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.catalog is DeviceAlbumCatalog) {
+      localCollectionChanges.removeListener(_reload);
+    }
+    _position.dispose();
+    _frost.dispose();
+    _offset.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.source.kind != SourceKind.pc ||
+        ConnectedDevice.of(context).sample) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          route != null &&
+          route.isActive &&
+          !ConnectedDevice.of(context).sample) {
+        Navigator.of(context).removeRoute(route);
+      }
+    });
+  }
+
+  void _play(PlayerController player) {
+    final pc = playsOnPc(context, widget.source.kind);
+    if (!pc && _tracks.contains(player.track)) {
+      player.toggle();
+    } else if (_tracks.isNotEmpty) {
+      playFromLibrary(
+        context,
+        widget.source.kind,
+        _tracks.first,
+        _tracks,
+        albumQueue: true,
+      );
+    }
+  }
+
+  void _shuffle(PlayerController player) {
+    if (_tracks.isEmpty) return;
+    final queue = [..._tracks]..shuffle();
+    playFromLibrary(
+      context,
+      widget.source.kind,
+      queue.first,
+      queue,
+      albumQueue: true,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id =
+        widget.album.id ?? '${widget.album.artist}/${widget.album.title}';
+    _position.restore(
+      context,
+      'album/${Uri.encodeComponent(widget.source.id)}/${Uri.encodeComponent(id)}',
+      ready: _loadedTracks || widget.catalog is! AsyncAlbumCatalog,
+    );
+    final c = EchoColors.of(context);
+    final pad = MediaQuery.paddingOf(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final landscape = useLandscapeLayout(context, minWidth: 520);
+    final cover = landscape
+        ? collectionArtworkSize(context)
+        : math.min(width - 120, 280.0);
+    final player = PlayerScope.of(context);
+    final album = widget.album;
+    final quality = album.lead.quality;
+
+    final lead = CollectionHeading.leading(context);
+    final actions = <Widget>[
+      _PlayButton(
+        player: player,
+        inAlbum: _tracks.contains(player.track),
+        onTap: () => _play(player),
+      ),
+      const ActionDivider(),
+      _ActionButton(
+        icon: Icons.shuffle_rounded,
+        label: context.l10n.shuffleShort,
+        onTap: () => _shuffle(player),
+      ),
+      if (widget.catalog is DeviceAlbumCatalog)
+        IconButton(
+          tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+          icon: const Icon(Icons.more_horiz),
+          onPressed: () => showAlbumActions(
+            context,
+            album: album,
+            catalog: widget.catalog,
+            source: widget.source,
+          ),
+        ),
+    ];
+    return PageSurface(
+      child: Stack(
+        children: [
+          CustomScrollView(
+            controller: _scroll,
+            slivers: [
+              SliverToBoxAdapter(child: SizedBox(height: pad.top + _bar + 6)),
+              SliverToBoxAdapter(
+                child: CollectionHeading(
+                  landscape: landscape,
+                  actions: lead
+                      ? Row(mainAxisSize: MainAxisSize.min, children: actions)
+                      : null,
+                  artwork: _Cover(
+                    art: album.lead.cover,
+                    size: cover,
+                    heroTag: widget.heroTag,
+                    offset: _offset,
+                  ),
+                  summary: StaggerIn(
+                    order: 2,
+                    child: _Heading(
+                      album: album,
+                      count: _tracks.length,
+                      total: _total,
+                      onArtist: _browsable
+                          ? () => openArtistNamed(
+                              context,
+                              catalog: widget.catalog,
+                              source: widget.source,
+                              name: album.artist,
+                            )
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+              if (!lead)
+                SliverToBoxAdapter(
+                  child: StaggerIn(
+                    order: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: actions,
+                      ),
+                    ),
+                  ),
+                ),
+              SliverList.builder(
+                itemCount: _tracks.length,
+                itemBuilder: (context, i) {
+                  final t = _tracks[i];
+                  return StaggerIn(
+                    order: 4 + math.min(i, 8),
+                    child: _AlbumTrackRow(
+                      number: t.trackNumber ?? i + 1,
+                      track: t,
+                      showArtist: t.artist != album.artist,
+                      showQuality: t.quality.badge != quality.badge,
+                      divider: i < _tracks.length - 1,
+                      isCurrent: player.track == t,
+                      playing: player.playing,
+                      onTap: () =>
+                          player.track == t &&
+                              _tracks.indexOf(t) == _tracks.lastIndexOf(t) &&
+                              !playsOnPc(context, widget.source.kind)
+                          ? player.toggle()
+                          : playFromLibrary(
+                              context,
+                              widget.source.kind,
+                              t,
+                              _tracks,
+                              startIndex: i,
+                              albumQueue: true,
+                            ),
+                      onMore: () => showTrackMenu(
+                        context,
+                        track: t,
+                        source: widget.source,
+                        catalog: _browsable ? widget.catalog : null,
+                        onPlaylist: catalogPlaylistAdder(
+                          context,
+                          catalog: widget.catalog,
+                          source: widget.source,
+                          track: t,
+                        ),
+                        inAlbum: true,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              SliverToBoxAdapter(child: _Footer(source: widget.source)),
+              if (_more.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: SectionHeader(
+                    title: context.l10n.moreAlbumsBy(album.artist),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _MoreShelf(
+                    onHold: (a) => showAlbumActions(
+                      context,
+                      catalog: widget.catalog,
+                      source: widget.source,
+                      album: a,
+                    ),
+                    albums: _more,
+                    onOpen: (a, tag) => openAlbum(
+                      context,
+                      catalog: widget.catalog,
+                      source: widget.source,
+                      album: a,
+                      heroTag: tag,
+                    ),
+                  ),
+                ),
+              ],
+              SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 12)),
+            ],
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: FrostedBar(
+              frost: _frost,
+              child: Padding(
+                padding: EdgeInsets.only(top: pad.top),
+                child: SizedBox(
+                  height: _bar,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 4),
+                      EchoIconButton(
+                        icon: Icons.chevron_left_rounded,
+                        iconSize: 32,
+                        label: context.l10n.back,
+                        onTap: () => Navigator.of(context).maybePop(),
+                      ),
+                      Expanded(
+                        child: ValueListenableBuilder<double>(
+                          valueListenable: _offset,
+                          builder: (context, y, child) => Opacity(
+                            opacity: ((y - cover - 18) / 26).clamp(0.0, 1.0),
+                            child: child,
+                          ),
+                          child: Text(
+                            album.title,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -.2,
+                              color: c.fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (AppUpdates.isAndroid &&
+                          widget.catalog is DeviceAlbumCatalog &&
+                          album.id != null)
+                        EchoIconButton(
+                          icon: Icons.add_to_home_screen_rounded,
+                          label: context.l10n.pinPlaybackShortcut,
+                          onTap: () => pinCollectionPlayback(
+                            context,
+                            LocalCollectionParent.album,
+                            album.id!,
+                            album.title,
+                          ),
+                        ),
+                      if (widget.catalog is DeviceAlbumCatalog &&
+                          album.id != null &&
+                          NfcMusicHost.of(context) != null)
+                        EchoIconButton(
+                          icon: Icons.nfc_rounded,
+                          label: context.l10n.nfcWrite,
+                          onTap: () => NfcMusicHost.write(
+                            context,
+                            'album',
+                            album.id!,
+                            album.title,
+                          ),
+                        ),
+                      _FavoriteButton(
+                        on: _favorite,
+                        onTap:
+                            _savingFavorite ||
+                                (widget.catalog is DeviceAlbumCatalog &&
+                                    (!_loadedTracks || _tracks.isEmpty))
+                            ? null
+                            : _toggleFavorite,
+                      ),
+                      EchoIconButton(
+                        icon: Icons.search_rounded,
+                        label: context.l10n.searchLibrary,
+                        onTap: () {
+                          if (widget.catalog
+                              case final DeviceAlbumCatalog catalog
+                              when album.id != null) {
+                            Navigator.push(
+                              context,
+                              searchRoute(
+                                (_) => Scaffold(
+                                  body: DeviceLibraryPage(
+                                    library: catalog.library,
+                                    focusSearch: true,
+                                    parent: LocalCollectionParent.album,
+                                    entry: LocalCollectionEntry.fromMap({
+                                      'id': album.id!,
+                                      'title': album.title,
+                                      'subtitle': album.artist,
+                                      'count': _tracks.length,
+                                    }),
+                                  ),
+                                ),
+                              ),
+                            );
+                          } else {
+                            openTrackSearch(
+                              context,
+                              album.title,
+                              _tracks,
+                              widget.source,
+                            );
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 大封面。上滑时略微缩小并淡出，下拉越界时轻微放大。
+class _Cover extends StatelessWidget {
+  const _Cover({
+    required this.art,
+    required this.size,
+    required this.heroTag,
+    required this.offset,
+  });
+
+  final CoverArt art;
+  final double size;
+  final Object? heroTag;
+  final ValueNotifier<double> offset;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget image = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x52000000),
+            blurRadius: 40,
+            spreadRadius: -14,
+            offset: Offset(0, 22),
+          ),
+        ],
+      ),
+      child: CoverImage(art, radius: 16),
+    );
+    if (heroTag != null) image = Hero(tag: heroTag!, child: image);
+    return Center(
+      child: SizedBox.square(
+        dimension: size,
+        child: ValueListenableBuilder<double>(
+          valueListenable: offset,
+          child: image,
+          builder: (context, y, child) {
+            final scale = y < 0
+                ? 1 + math.min(-y, 160) / 700
+                : 1 - (y / size).clamp(0.0, 1.0) * .1;
+            final fade = 1 - (y / (size * 1.1)).clamp(0.0, 1.0) * .7;
+            return Opacity(
+              opacity: fade,
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.bottomCenter,
+                child: child,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _Heading extends StatelessWidget {
+  const _Heading({
+    required this.album,
+    required this.count,
+    required this.total,
+    this.onArtist,
+  });
+
+  final Album album;
+  final int count;
+  final Duration total;
+  final VoidCallback? onArtist;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final meta = [
+      if (album.year != null) '${album.year}',
+      context.l10n.trackCount(count),
+      formatSpan(total, context.l10n),
+    ].join(' · ');
+    final lead = CollectionHeading.leading(context);
+    return Padding(
+      padding: lead
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(28, 24, 28, 0),
+      child: Column(
+        crossAxisAlignment: lead
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
+        children: [
+          Text(
+            album.title,
+            textAlign: lead ? TextAlign.start : TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: lead ? 34 : 23,
+              fontWeight: FontWeight.w700,
+              letterSpacing: lead ? -.9 : -.5,
+              height: 1.2,
+              color: c.fg,
+            ),
+          ),
+          SizedBox(height: lead ? 8 : 6),
+          Pressable(
+            scale: .95,
+            onTap: onArtist,
+            semanticLabel: context.l10n.artistSemantics(album.artist),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: lead ? 0 : 8,
+                vertical: 2,
+              ),
+              child: Text(
+                album.artist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                  color: c.fg2,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FormatBadge(album.lead.quality),
+              const SizedBox(width: 8),
+              Text(
+                meta,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: c.fg3,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 播放。专辑内的歌正在播放时变为暂停/继续。
+class _PlayButton extends StatelessWidget {
+  const _PlayButton({
+    required this.player,
+    required this.inAlbum,
+    required this.onTap,
+  });
+
+  final PlayerController player;
+  final bool inAlbum;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, label) = !inAlbum
+        ? (Icons.play_arrow_rounded, context.l10n.play)
+        : player.playing
+        ? (Icons.pause_rounded, context.l10n.pause)
+        : (Icons.play_arrow_rounded, context.l10n.resume);
+    return _ActionButton(icon: icon, label: label, primary: true, onTap: onTap);
+  }
+}
+
+/// 简介下的文字动作：无底色，主操作用正文色，次操作淡一级。点曲目行同样能播，这两个不抢位置。
+class _ActionButton extends StatelessWidget {
+  const _ActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final tone = primary ? c.fg : c.fg2;
+    return Pressable(
+      scale: .94,
+      onTap: onTap,
+      semanticLabel: label,
+      child: SizedBox(
+        height: 40,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: AnimatedSwitcher(
+            duration: Motion.of(context, Motion.fast),
+            child: Row(
+              key: ValueKey(label),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: primary ? 22 : 18, color: tone),
+                SizedBox(width: primary ? 4 : 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: primary ? FontWeight.w600 : FontWeight.w500,
+                    letterSpacing: .2,
+                    color: tone,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FavoriteButton extends StatelessWidget {
+  const _FavoriteButton({required this.on, required this.onTap});
+  final bool on;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    return Pressable(
+      scale: .82,
+      onTap: onTap,
+      semanticLabel: on
+          ? context.l10n.unfavoriteAlbum
+          : context.l10n.favoriteAlbum,
+      child: SizedBox.square(
+        dimension: 40,
+        child: AnimatedSwitcher(
+          duration: Motion.of(context, Motion.medium),
+          switchInCurve: Motion.spring,
+          transitionBuilder: (child, a) => ScaleTransition(
+            scale: Tween(begin: .6, end: 1.0).animate(a),
+            child: FadeTransition(opacity: a, child: child),
+          ),
+          child: Icon(
+            on ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            key: ValueKey(on),
+            size: 22,
+            color: on ? c.liked : c.fg,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 专辑内曲目行：音轨号代替封面。正在播放时音轨号换成跳动竖条，标题染封面色。
+class _AlbumTrackRow extends StatelessWidget {
+  const _AlbumTrackRow({
+    required this.number,
+    required this.track,
+    required this.showArtist,
+    required this.showQuality,
+    required this.divider,
+    required this.isCurrent,
+    required this.playing,
+    required this.onTap,
+    required this.onMore,
+  });
+
+  final int number;
+  final Track track;
+  final bool showArtist, showQuality, divider, isCurrent, playing;
+  final VoidCallback onTap, onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final tint = c.tintInk(CoverTint.of(context));
+    return Pressable(
+      scale: .985,
+      onTap: onTap,
+      semanticLabel: context.l10n.playNamedItem(track.title),
+      child: SizedBox(
+        height: 56,
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 6, 0),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 26,
+                    child: AnimatedSwitcher(
+                      duration: Motion.of(context, Motion.medium),
+                      child: isCurrent
+                          ? Align(
+                              key: const ValueKey('eq'),
+                              alignment: Alignment.centerLeft,
+                              child: EqBars(
+                                playing: playing,
+                                color: tint,
+                                size: const Size(13, 15),
+                              ),
+                            )
+                          : Text(
+                              '$number',
+                              key: const ValueKey('n'),
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: c.fg3,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AnimatedDefaultTextStyle(
+                          duration: Motion.of(context, Motion.medium),
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            height: 1.25,
+                            color: isCurrent ? tint : c.fg,
+                          ),
+                          child: Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (showArtist || showQuality) ...[
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              if (showQuality) ...[
+                                FormatBadge(track.quality),
+                                const SizedBox(width: 6),
+                              ],
+                              if (showArtist)
+                                Expanded(
+                                  child: Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: c.fg2,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (track.favorite)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(
+                        Icons.favorite_rounded,
+                        size: 13,
+                        color: c.fg3,
+                      ),
+                    ),
+                  const SizedBox(width: 10),
+                  Text(
+                    formatDuration(track.duration),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: c.fg3,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  EchoIconButton(
+                    icon: Icons.more_vert_rounded,
+                    label: context.l10n.moreActions,
+                    onTap: onMore,
+                    size: 34,
+                    iconSize: 19,
+                    color: c.fg3,
+                  ),
+                ],
+              ),
+            ),
+            if (divider)
+              Positioned(
+                left: 52,
+                right: 16,
+                bottom: 0,
+                child: Container(height: .5, color: c.line),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Footer extends StatelessWidget {
+  const _Footer({required this.source});
+  final LibrarySource source;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final pc = source.kind == SourceKind.pc;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Row(
+        children: [
+          Icon(
+            pc ? Icons.desktop_windows_rounded : Icons.smartphone_rounded,
+            size: 14,
+            color: c.fg3,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            pc
+                ? context.l10n.streamingFrom(source.name)
+                : context.l10n.storedLocally,
+            style: TextStyle(fontSize: 12.5, color: c.fg3),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MoreShelf extends StatelessWidget {
+  const _MoreShelf({
+    required this.albums,
+    required this.onOpen,
+    required this.onHold,
+  });
+  final List<Album> albums;
+  final void Function(Album album, Object heroTag) onOpen;
+  final ValueChanged<Album> onHold;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 136 + 64,
+    child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      clipBehavior: Clip.none,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      itemCount: albums.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 12),
+      itemBuilder: (context, i) {
+        final tag = ('album-more', albums[i]);
+        return SizedBox(
+          width: 136,
+          child: AlbumTile(
+            album: albums[i],
+            heroTag: tag,
+            onTap: () => onOpen(albums[i], tag),
+            onLongPress: () => onHold(albums[i]),
+          ),
+        );
+      },
+    ),
+  );
+}

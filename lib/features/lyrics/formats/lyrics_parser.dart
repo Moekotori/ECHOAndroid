@@ -1,0 +1,180 @@
+import '../lyric_line.dart';
+import 'ass_parser.dart';
+import 'awlrc_parser.dart';
+import 'json_lyrics_parser.dart';
+import 'legacy_timed_lyrics_parser.dart';
+import 'line_duration_parser.dart';
+import 'lrc_parser.dart';
+import 'lrcx_parser.dart';
+import 'lyrics_markup.dart';
+import 'parsed_lyrics.dart';
+import 'spl_parser.dart';
+import 'subtitle_parsers.dart';
+import 'ttml_parser.dart';
+
+export 'parsed_lyrics.dart';
+
+/// 歌词格式识别与解析的入口。先看文件扩展名，再按内容特征判断，顺序与旧版
+/// `EchoLyricsParser.parse` 一致；都不像时按纯文本逐行处理。
+abstract final class LyricsParser {
+  static const maxLength = 2 * 1024 * 1024;
+
+  static const fileExtensions = [
+    '.lrc', '.elrc', '.lrcx', '.spl', '.trc', '.snc', //
+    '.yrc', '.qrc', '.krc', '.ttml', '.dfxp', '.xml',
+    '.srt', '.vtt', '.webvtt', '.ass', '.ssa', '.sbv', '.smi', '.sami',
+    '.json', '.txt',
+  ];
+
+  static final _lrcTag = RegExp(r'^\[([A-Za-z][\w-]*):(.*)\]$');
+  static final _lyricContent = RegExp(
+    r'''LyricContent\s*=\s*(["'])(.*?)\1''',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// 解析 [raw]。[fileName] 只用来看扩展名。格式认出来但内容坏了时抛
+  /// [LyricsFormatException]。
+  static ParsedLyrics parse(String raw, {String? fileName}) =>
+      _tidy(_parse(raw, fileName: fileName));
+
+  /// 手写或损坏的文件里逐字时间可能倒序：词开始不早于上一个词，结束早于开始的丢掉，
+  /// 交给下一个词的开始或行尾补。保证扫光只往前走。
+  static ParsedLyrics _tidy(ParsedLyrics p) {
+    if (!p.hasWords) return p;
+    return ParsedLyrics(
+      format: p.format,
+      metadata: p.metadata,
+      lines: [
+        for (final l in p.lines)
+          if (!l.hasWords)
+            l
+          else
+            LyricLine.timed(
+              l.at,
+              _monotonic(l.words),
+              end: l.end,
+              speaker: l.speaker,
+              background: l.background,
+              alternates: l.alternates,
+              translation: l.translation,
+              romanization: l.romanization,
+            ),
+      ],
+    );
+  }
+
+  static List<LyricWord> _monotonic(List<LyricWord> words) {
+    var floor = Duration.zero;
+    return [
+      for (final w in words)
+        () {
+          final start = w.start < floor ? floor : w.start;
+          floor = start;
+          final end = w.end;
+          return LyricWord(
+            start,
+            w.text,
+            end: end == null || end < start ? null : end,
+          );
+        }(),
+    ];
+  }
+
+  static ParsedLyrics _parse(String raw, {String? fileName}) {
+    if (raw.length > maxLength) {
+      throw const LyricsFormatException(null, 'Lyrics exceed 2 MB of text');
+    }
+    final name = fileName?.toLowerCase() ?? '';
+    bool ext(List<String> e) => e.any(name.endsWith);
+    final normalized = raw
+        .replaceAll('\uFEFF', '')
+        .replaceAll('\r\n', '\n')
+        .trim();
+    if (normalized.isEmpty) return const ParsedLyrics.empty();
+
+    if (ext(['.json']) || JsonLyricsParser.looksLike(normalized)) {
+      return JsonLyricsParser.parse(
+        normalized,
+        nested: (t, n) => _parse(t, fileName: n),
+        plain: parsePlain,
+      );
+    }
+    // 部分播放器导出的 XML 把歌词放在 `LyricContent="..."` 属性里。
+    final extracted = switch (_lyricContent.firstMatch(normalized)) {
+      final m? => decodeEntities(m[2]!),
+      null => normalized,
+    };
+    if (AwlrcParser.parse(extracted) case final awlrc?) return awlrc;
+    final text = AwlrcParser.stripContainer(extracted);
+
+    if (ext(['.spl'])) return SplParser.parse(text);
+    if (ext(['.lrcx']) || LrcxParser.looksLike(text)) {
+      return LrcxParser.parse(text);
+    }
+    if (ext(['.snc', '.trc']) || LegacyTimedLyricsParser.looksLike(text)) {
+      return LegacyTimedLyricsParser.parse(text, snc: ext(['.snc']));
+    }
+    if (ext(['.smi', '.sami']) || SubtitleParsers.looksLikeSami(text)) {
+      return SubtitleParsers.sami(text);
+    }
+    if (ext(['.sbv']) || SubtitleParsers.looksLikeSbv(text)) {
+      return SubtitleParsers.sbv(text);
+    }
+    if (ext(['.ttml', '.dfxp']) || TtmlParser.looksLike(text)) {
+      return TtmlParser.parse(text);
+    }
+    if (ext(['.vtt', '.webvtt']) || SubtitleParsers.looksLikeVtt(text)) {
+      return SubtitleParsers.vtt(text);
+    }
+    if (ext(['.srt']) || SubtitleParsers.looksLikeSrt(text)) {
+      return SubtitleParsers.srt(text);
+    }
+    if (ext(['.ass', '.ssa']) || AssParser.looksLike(text)) {
+      return AssParser.parse(text);
+    }
+    if (ext(['.yrc', '.qrc', '.krc']) || LineDurationParser.looksLike(text)) {
+      return LineDurationParser.parse(text, fileName: fileName);
+    }
+    if (SplParser.looksLike(text)) return SplParser.parse(text);
+    if (LrcParser.looksLike(text)) {
+      final doc = LrcParser.parse(text);
+      return ParsedLyrics(
+        format: doc.enhanced ? LyricsFormat.enhancedLrc : LyricsFormat.lrc,
+        lines: doc.lines,
+        metadata: doc.metadata,
+      );
+    }
+    if (ext(['.xml'])) {
+      throw const LyricsFormatException(null, 'Unrecognized XML lyric format');
+    }
+    return parsePlain(text);
+  }
+
+  /// Use the supplied plain-text classification, even when a row resembles LRC.
+  static ParsedLyrics parsePlain(String text) {
+    if (text.length > maxLength) {
+      throw const LyricsFormatException(null, 'Lyrics exceed 2 MB of text');
+    }
+    final metadata = <String, String>{};
+    final lines = <LyricLine>[];
+    for (final row
+        in text.replaceAll('\uFEFF', '').split(RegExp(r'\r\n?|\n'))) {
+      final l = row.trim();
+      if (l.isEmpty) continue;
+      if (_lrcTag.firstMatch(l) case final m?) {
+        metadata[m[1]!.toLowerCase()] = m[2]!.trim();
+        continue;
+      }
+      final value = decodeEntities(stripTags(l));
+      if (value.trim().isNotEmpty) {
+        lines.add(LyricLine(LyricLine.untimed, value));
+      }
+    }
+    return ParsedLyrics(
+      format: LyricsFormat.plain,
+      lines: lines,
+      metadata: metadata,
+    );
+  }
+}

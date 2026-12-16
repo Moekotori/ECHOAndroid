@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 来源行：设备图标、设备名，后跟格式与采样率标签。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <ImageView
+        android:id="@+id/ew_device_icon"
+        android:layout_width="13dp"
+        android:layout_height="13dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/echo_widget_ic_phone"
+        android:tint="@color/echo_widget_fg3" />
+
+    <TextView
+        android:id="@+id/ew_device"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/echo_widget_no_history"
+        android:textColor="@color/echo_widget_fg2"
+        android:textSize="11.5sp" />
+
+    <TextView
+        android:id="@+id/ew_tag_format"
+        style="@style/EchoWidgetTag"
+        android:layout_marginStart="6dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/ew_tag_rate"
+        style="@style/EchoWidgetTag"
+        android:layout_marginStart="5dp"
+        android:visibility="gone" />
+</LinearLayout>

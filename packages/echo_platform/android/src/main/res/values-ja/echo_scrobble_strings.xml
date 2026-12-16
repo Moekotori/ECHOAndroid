@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lastfm_auth_incomplete">Last.fm の認証が完了していません</string>
+    <string name="lastfm_auth_opened">Last.fm の認証画面を開きました。アクセスを許可して ECHO に戻ってください。</string>
+    <string name="lastfm_connect_failed">Last.fm に接続できませんでした</string>
+    <string name="lastfm_connected">Last.fm に接続済み：%1$s</string>
+    <string name="lastfm_connecting">Last.fm に接続中</string>
+    <string name="lastfm_disconnected">Last.fm に接続していません</string>
+    <string name="lastfm_disconnected_done">Last.fm との接続を解除しました</string>
+    <string name="lastfm_now_playing">Last.fm に再生中として送信：%1$s</string>
+    <string name="lastfm_now_playing_failed">再生中の曲を Last.fm に送信できませんでした</string>
+    <string name="lastfm_scrobble_failed">Last.fm に Scrobble を送信できませんでした</string>
+    <string name="lastfm_scrobbled">Last.fm に Scrobble を送信しました：%1$s</string>
+    <string name="listenbrainz_connect_failed">ListenBrainz に接続できませんでした</string>
+    <string name="listenbrainz_connected">ListenBrainz に接続済み</string>
+    <string name="listenbrainz_connected_user">ListenBrainz に接続済み：%1$s</string>
+    <string name="listenbrainz_connecting">ListenBrainz に接続中</string>
+    <string name="listenbrainz_disconnected">ListenBrainz に接続していません</string>
+    <string name="listenbrainz_disconnected_done">ListenBrainz との接続を解除しました</string>
+    <string name="listenbrainz_now_playing">ListenBrainz に再生中として送信：%1$s</string>
+    <string name="listenbrainz_now_playing_failed">再生中の曲を ListenBrainz に送信できませんでした</string>
+    <string name="listenbrainz_recorded">ListenBrainz に再生履歴を送信しました：%1$s</string>
+    <string name="listenbrainz_submit_failed">再生履歴を ListenBrainz に送信できませんでした</string>
+    <string name="scrobble_pending">保存した再生履歴 %1$s 件を送信待ち</string>
+</resources>

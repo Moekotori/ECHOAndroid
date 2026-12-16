@@ -1,0 +1,36 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt b/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
+@@ -75,8 +75,9 @@
+ 
+ suspend fun EchoLibraryRepository.exportPlaylistFile(
+     id: String, name: String, format: PlaylistExportFormat,
++    orderedTracks: List<LibraryTrackEntity>? = null,
+ ): String? = withContext(Dispatchers.IO) {
+-    val tracks = playlistTracksForPlayback(id, limit = 10_001)
++    val tracks = orderedTracks ?: playlistTracksForPlayback(id, limit = 10_001)
+     require(tracks.size <= 10_000) { "Playlist exceeds 10,000 tracks" }
+     if (format == PlaylistExportFormat.Text || format == PlaylistExportFormat.Csv) {
+         return@withContext exportPlaylistText(tracks.map { it.toEchoTrack() }, format)
+@@ -102,14 +103,15 @@
+ }
+ 
+ /** Creates the playlist and its initial membership in one transaction. */
+-suspend fun EchoLibraryRepository.createOrderedLocalPlaylist(name: String, ids: List<String>): EchoPlaylist? =
+-    withContext(Dispatchers.IO) {
++suspend fun EchoLibraryRepository.createOrderedLocalPlaylist(
++    name: String, ids: List<String>, preserveOccurrences: Boolean = false,
++): EchoPlaylist? = withContext(Dispatchers.IO) {
+         val normalized = LibraryPlaylistPolicy.normalizeName(name) ?: return@withContext null
+-        val unique = ids.distinct()
+-        require(unique.size <= 10_000) { "Playlist exceeds 10,000 tracks" }
++        val ordered = if (preserveOccurrences) ids else ids.distinct()
++        require(ordered.size <= 10_000) { "Playlist exceeds 10,000 tracks" }
+         database.withTransaction {
+-            val existing = unique.chunked(400).flatMap { database.trackDao().getTracksByIds(it).map { row -> row.id } }.toSet()
+-            val valid = unique.filter { it in existing }
++            val existing = ordered.distinct().chunked(400).flatMap { database.trackDao().getTracksByIds(it).map { row -> row.id } }.toSet()
++            val valid = ordered.filter { it in existing }
+             if (valid.isEmpty()) return@withTransaction null
+             val now = System.currentTimeMillis()
+             val id = LibraryPlaylistPolicy.newLocalPlaylistId(now, UUID.randomUUID().toString())

@@ -1,0 +1,181 @@
+--- a/core/data/src/main/java/app/echo/android/data/WebDavRemoteSource.kt
++++ b/core/data/src/main/java/app/echo/android/data/WebDavRemoteSource.kt
+@@ -8,6 +8,7 @@
+ import java.util.Locale
+ import java.util.concurrent.TimeUnit
+ import javax.xml.parsers.DocumentBuilderFactory
++import org.xml.sax.SAXException
+ import okhttp3.MediaType.Companion.toMediaType
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -171,7 +172,7 @@
+         lastSeenScanRunId = scanRunId,
+     ).withScanMetadata(scanRunId)
+ 
+-internal data class WebDavEntry(
++data class WebDavEntry(
+     val href: URI,
+     val isDirectory: Boolean,
+     val contentType: String?,
+@@ -208,16 +209,16 @@
+     val hrefParseFailed: Boolean = false,
+ )
+ 
+-internal fun parseWebDavEntries(base: URI, xml: String): List<WebDavEntry> =
++fun parseWebDavEntries(base: URI, xml: String): List<WebDavEntry> =
+     parseWebDavListing(base, xml).entries
+ 
+ internal fun parseWebDavListing(base: URI, xml: String): WebDavListingParse {
++    // Android's DocumentBuilderFactory does not implement Xerces' DOCTYPE feature.
++    require(!xml.contains("<!DOCTYPE")) { "WebDAV XML cannot contain a document type" }
+     val document = DocumentBuilderFactory.newInstance()
+-        .apply {
+-            isNamespaceAware = true
+-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+-        }
++        .apply { isNamespaceAware = true }
+         .newDocumentBuilder()
++        .apply { setEntityResolver { _, _ -> throw SAXException("External WebDAV XML entities are forbidden") } }
+         .parse(InputSource(StringReader(xml)))
+     val responses = document.getElementsByTagNameNS("*", "response")
+     val entries = ArrayList<WebDavEntry>(responses.length)
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+@@ -2,7 +2,7 @@
+ 
+ import java.util.Locale
+ 
+-internal object LocalAudioFileTypes {
++object LocalAudioFileTypes {
+     fun mimeTypeForFileName(name: String): String? =
+         AudioMimeByExtension[name.substringAfterLast('.', "").lowercase(Locale.ROOT)]
+ 
+--- a/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt
++++ b/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt
+@@ -23,9 +23,10 @@
+ 
+ class OneDriveFolder(val id: String?, val name: String)
+ class OneDriveFolders(val folders: List<OneDriveFolder>, val next: String?)
++class OneDriveDirectory(val folders: List<OneDriveFolder>, val tracks: List<LibraryTrackEntity>, val next: String?)
+ 
+ /** One read-only connection, with a stable index namespace per Microsoft drive. */
+-class OneDriveLibrary(context: Context, clientId: String) {
++class OneDriveLibrary(context: Context, clientId: String, private val secretKey: String = "onedrive_connection") {
+     private val context = context.applicationContext
+     private val authorization = OneDriveAuthorization(clientId)
+     private val secrets = EchoSecretStore(this.context)
+@@ -64,7 +65,7 @@
+             credentials.withLock clear@{
+                 val previous = loadConnection() ?: return@clear
+                 deleteIndex(previous.source)
+-                secrets.set(SecretKey, null)
++                secrets.set(secretKey, null)
+                 connection = null
+                 connectedSourceId = null
+                 mutableFolder.value = null
+@@ -75,6 +76,32 @@
+     suspend fun folders(parent: OneDriveFolder, next: String?): OneDriveFolders {
+         val page = graph.children(parent.id, next, pageSize = 20)
+         return OneDriveFolders(page.items.filter { it.optJSONObject("folder") != null }.map(::folderFromItem), page.next)
++    }
++
++    suspend fun browse(source: String, folderId: String?, next: String?): OneDriveDirectory {
++        val parent = OneDriveFolder(folderId, "OneDrive")
++        val page = OneDriveGraph { rejected -> accessToken(rejected, source) }.children(folderId, next, pageSize = 50)
++        return OneDriveDirectory(
++            folders = page.items.filter { it.optJSONObject("folder") != null }.map(::folderFromItem),
++            tracks = page.items.mapNotNull { it.toTrack(source, parent, "") },
++            next = page.next,
++        )
++    }
++
++    suspend fun resolveBrowseStream(source: String, itemId: String): String =
++        OneDriveGraph { rejected -> accessToken(rejected, source) }.streamUrl(itemId)
++
++    suspend fun disconnectBrowse(source: String) = withContext(Dispatchers.IO) {
++        sourceOperation.withLock {
++            credentials.withLock {
++                if (loadConnection()?.source == source) {
++                    secrets.set(secretKey, null)
++                    connection = null
++                    connectedSourceId = null
++                    mutableFolder.value = null
++                }
++            }
++        }
+     }
+ 
+     private suspend fun deleteIndex(source: String) = database.withTransaction {
+@@ -184,7 +211,7 @@
+ 
+     private fun loadConnection(): Connection? {
+         if (!loaded) {
+-            connection = secrets.get(SecretKey)?.let { value ->
++            connection = secrets.get(secretKey)?.let { value ->
+                 runCatching {
+                     val json = JSONObject(value)
+                     Connection(
+@@ -206,8 +233,8 @@
+             .put("folderId", value.folder.id.orEmpty()).put("folderName", value.folder.name)
+             .put("access", value.tokens.access).put("refresh", value.tokens.refresh).put("expiresAt", value.tokens.expiresAt)
+             .toString()
+-        secrets.set(SecretKey, serialized)
+-        if (secrets.get(SecretKey) != serialized) throw IOException("Unable to save OneDrive authorization")
++        secrets.set(secretKey, serialized)
++        if (secrets.get(secretKey) != serialized) throw IOException("Unable to save OneDrive authorization")
+         connection = value
+         connectedSourceId = value.source
+         mutableFolder.value = value.folder
+@@ -217,9 +244,6 @@
+         fun withFolder(folder: OneDriveFolder) = Connection(source, folder, tokens)
+     }
+ 
+-    private companion object {
+-        const val SecretKey = "onedrive_connection"
+-    }
+ }
+ 
+ private fun folderFromItem(item: JSONObject): OneDriveFolder = OneDriveFolder(item.getString("id"), item.getString("name"))
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmbDataSource.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmbDataSource.kt
+@@ -78,6 +78,13 @@
+     }
+ }
+ 
++/** Registers a native provider for stable mobile cloud media handles. */
++@UnstableApi
++object EchoCloudPlayback {
++    @Volatile
++    var dataSourceFactory: DataSource.Factory? = null
++}
++
+ /**
+  * smb:// 交给 [EchoSmbDataSource]，其它地址交给默认实现。放在 ResolvingDataSource 的上游，
+  * 播放、智能过渡和 ReplayGain 扫描都经过这里。
+@@ -94,6 +101,12 @@
+         private val oneDrive = lazy { EchoOneDriveDataSource().also { source ->
+             transferListeners.forEach(source::addTransferListener)
+         } }
++        private val cloud = lazy {
++            (EchoCloudPlayback.dataSourceFactory?.createDataSource()
++                ?: throw IOException("Cloud playback is unavailable")).also { source ->
++                transferListeners.forEach(source::addTransferListener)
++            }
++        }
+         private var active: DataSource? = null
+ 
+         override fun addTransferListener(transferListener: TransferListener) {
+@@ -101,11 +114,13 @@
+             smb.addTransferListener(transferListener)
+             transferListeners += transferListener
+             if (oneDrive.isInitialized()) oneDrive.value.addTransferListener(transferListener)
++            if (cloud.isInitialized()) cloud.value.addTransferListener(transferListener)
+         }
+ 
+         override fun open(dataSpec: DataSpec): Long {
+             val target = when {
+                 dataSpec.uri.scheme == "echo-onedrive" -> oneDrive.value
++                dataSpec.uri.scheme == "echo-cloud" -> cloud.value
+                 EchoSmbPaths.isSmbUri(dataSpec.uri.toString()) -> smb
+                 else -> fallback
+             }

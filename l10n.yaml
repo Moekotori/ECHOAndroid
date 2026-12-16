@@ -1,0 +1,6 @@
+arb-dir: lib/l10n
+template-arb-file: app_en.arb
+output-dir: lib/l10n/generated
+preferred-supported-locales: [zh]
+use-escaping: true
+untranslated-messages-file: .dart_tool/echo_untranslated_messages.json

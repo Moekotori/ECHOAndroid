@@ -1,0 +1,88 @@
+package app.echo.platform
+
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import app.echo.android.playback.queueContext
+import io.flutter.plugin.common.MethodCall
+
+/** Media3 owns the ordered occurrences. Flutter submits indices against a specific playlist revision. */
+@UnstableApi
+internal class LocalPlaybackQueue {
+    var revision = 0L
+        private set
+
+    fun changed() {
+        revision++
+    }
+
+    fun snapshot(player: Player): Map<String, Any?> = mapOf(
+        "revision" to revision,
+        "items" to List(player.mediaItemCount) { index ->
+            val item = player.getMediaItemAt(index)
+            val data = item.mediaMetadata
+            mapOf(
+                "id" to item.mediaId,
+                "nextUp" to (item.queueContext()?.nextUp == true),
+                "smartRadioReasons" to item.smartRadioReasons(),
+                "entryId" to item.queueContext()?.entryId,
+                "title" to data.title?.toString(),
+                "artist" to data.artist?.toString(),
+                "album" to data.albumTitle?.toString(),
+                "durationMs" to (data.durationMs ?: 0L),
+                "hasArtwork" to (data.artworkUri != null),
+            )
+        },
+    )
+
+    /** Bounded preview for the player surface. The full timeline is read only by the queue sheet. */
+    fun upcoming(player: Player): List<Map<String, String?>> {
+        val count = player.mediaItemCount
+        val current = player.currentMediaItemIndex
+        if (current !in 0 until count || player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return emptyList()
+        val remaining = if (player.repeatMode == Player.REPEAT_MODE_ALL) count - 1 else count - current - 1
+        return List(minOf(8, remaining)) { offset ->
+            val item = player.getMediaItemAt((current + offset + 1) % count)
+            mapOf("id" to item.mediaId, "title" to item.mediaMetadata.title?.toString(), "artist" to item.mediaMetadata.artist?.toString())
+        }
+    }
+
+    fun edit(player: Player, call: MethodCall, cancelContinuation: () -> Unit) {
+        if (call.argument<Number>("revision")?.toLong() != revision) {
+            throw LibraryFailure("queueChanged", "The playback queue has changed")
+        }
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val current = player.currentMediaItemIndex.coerceIn(0, count - 1)
+        fun index(key: String): Int = requireNotNull(call.argument<Int>(key)).also { require(it in 0 until count) }
+        when (call.argument<String>("action")) {
+            "play" -> {
+                player.seekToDefaultPosition(index("index"))
+                player.prepare()
+                player.play()
+            }
+            "move" -> {
+                val from = index("index")
+                val to = index("destination")
+                fun pending(i: Int) = i != current && player.getMediaItemAt(i).queueContext()?.nextUp == true
+                if ((0 until count).any(::pending)) {
+                    // Pending requests must stay together immediately after the playing occurrence.
+                    if (from == current || to == current || (from < current) != (to < current) ||
+                        (minOf(from, to)..maxOf(from, to)).any { pending(it) != pending(from) }) {
+                        throw LibraryFailure("queueChanged", "The pending playback section has changed")
+                    }
+                }
+                player.moveMediaItem(from, to)
+            }
+            "remove" -> {
+                val index = index("index")
+                if (index != current) player.removeMediaItem(index)
+            }
+            "clear" -> {
+                cancelContinuation()
+                if (current + 1 < count) player.removeMediaItems(current + 1, count)
+                if (current > 0) player.removeMediaItems(0, current)
+            }
+            else -> throw IllegalArgumentException("Unknown playback queue action")
+        }
+    }
+}

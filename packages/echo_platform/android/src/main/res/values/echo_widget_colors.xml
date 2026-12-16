@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面小组件的灰阶，与 lib/design/colors.dart 的浅色一致。封面色由代码按色相设置。 -->
+<resources>
+    <color name="echo_widget_bg">#FFFBFBFC</color>
+    <color name="echo_widget_high">#FFECECF0</color>
+    <color name="echo_widget_fg">#FF111114</color>
+    <color name="echo_widget_fg2">#FF5A5A63</color>
+    <color name="echo_widget_fg3">#FF9C9CA5</color>
+    <color name="echo_widget_line">#17111114</color>
+    <color name="echo_widget_btn">#FF111114</color>
+    <color name="echo_widget_btn_fg">#FFFFFFFF</color>
+    <dimen name="echo_widget_radius">26dp</dimen>
+</resources>

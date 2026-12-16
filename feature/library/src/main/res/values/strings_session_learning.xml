@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="track_menu_title">Song menu</string>
-    <string name="track_menu_detail">Drag the handles to reorder advanced actions. Use the switches to hide or restore them. Playback and track information remain available. Reset restores defaults.</string>
-</resources>

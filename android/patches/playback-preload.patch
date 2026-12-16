@@ -1,0 +1,112 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoTrackTransitionController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoTrackTransitionController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoTrackTransitionController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoTrackTransitionController.kt
+@@ -4,7 +4,6 @@
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.C
+ import androidx.media3.common.util.UnstableApi
+-import androidx.media3.exoplayer.ExoPlayer
+ import app.echo.android.model.playback.EchoTrackTransitionOptions
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
+@@ -18,7 +17,7 @@
+ /** Service-owned scheduling from the actual playback clock; no UI ticker or second player. */
+ @UnstableApi
+ internal class EchoTrackTransitionController(
+-    private val player: ExoPlayer,
++    private val player: Player,
+     private val scope: CoroutineScope,
+     private val onGain: (Float) -> Unit,
+ ) : Player.Listener, AutoCloseable {
+@@ -31,7 +30,8 @@
+     private var cueFadeOut = false
+ 
+     init {
+-        player.preloadConfiguration = ExoPlayer.PreloadConfiguration(5_000_000L)
++        // Use regular queue buffering. Speculative Media3 preloading can overwrite
++        // the active masking period when a repeating source has no timeline yet.
+         player.addListener(this)
+         optionsJob = scope.launch {
+             combine(EchoPlaybackRuntimeOptionsStore.options.map { it.trackTransitions }.distinctUntilChanged(),
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+@@ -5,9 +5,12 @@
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.Timeline
+ import androidx.media3.common.util.UnstableApi
++import androidx.media3.common.util.Util
+ import androidx.media3.datasource.DefaultDataSource
+ import androidx.media3.datasource.DefaultHttpDataSource
+ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
++import androidx.media3.exoplayer.hls.HlsDataSourceFactory
++import androidx.media3.exoplayer.hls.HlsMediaSource
+ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+ import androidx.media3.exoplayer.source.ForwardingTimeline
+ import androidx.media3.exoplayer.source.MediaSource
+@@ -20,8 +23,14 @@
+ @UnstableApi
+ internal class EchoRadioMediaSourceFactory(context: Context) : MediaSource.Factory {
+     private val songDataSources = echoPlaybackDataSourceFactory(context)
+-    private val songExtractors = EchoExtractorsFactory(echoRemoteAuthDataSourceFactory(context))
++    private val uncachedDataSources = echoRemoteAuthDataSourceFactory(context)
++    private val songExtractors = EchoExtractorsFactory(uncachedDataSources)
+     private val songs = DefaultMediaSourceFactory(songDataSources, songExtractors)
++    // A live playlist keeps its URL while the available segments change.
++    private val hlsDataSources = HlsDataSourceFactory { type ->
++        (if (type == C.DATA_TYPE_MANIFEST) uncachedDataSources else songDataSources).createDataSource()
++    }
++    private val hls = HlsMediaSource.Factory(hlsDataSources)
+     private var drmProvider: DrmSessionManagerProvider? = null
+     private var errorPolicy: LoadErrorHandlingPolicy? = null
+     private val radio = DefaultMediaSourceFactory(
+@@ -42,9 +51,18 @@
+         else if (EchoPluginPlayback.isHandle(mediaItem)) {
+             // Deferred children are created on the playback thread. Keep their mutable factory private.
+             val deferredSongs = DefaultMediaSourceFactory(songDataSources, songExtractors)
+-            drmProvider?.let(deferredSongs::setDrmSessionManagerProvider)
+-            errorPolicy?.let(deferredSongs::setLoadErrorHandlingPolicy)
+-            EchoPluginMediaSource(mediaItem, deferredSongs::createMediaSource)
++            val deferredHls = HlsMediaSource.Factory(hlsDataSources)
++            drmProvider?.let { provider ->
++                deferredSongs.setDrmSessionManagerProvider(provider)
++                deferredHls.setDrmSessionManagerProvider(provider)
++            }
++            errorPolicy?.let { policy ->
++                deferredSongs.setLoadErrorHandlingPolicy(policy)
++                deferredHls.setLoadErrorHandlingPolicy(policy)
++            }
++            EchoPluginMediaSource(mediaItem) { resolved ->
++                if (resolved.isHls()) deferredHls.createMediaSource(resolved) else deferredSongs.createMediaSource(resolved)
++            }
+         }
+         else mediaItem.cueClip()?.let { clip ->
+             DefaultMediaSourceFactory(songDataSources, EchoCueExtractorsFactory(songExtractors, clip)).also { factory ->
+@@ -53,20 +71,26 @@
+             // The CUE decoder/sink handles preroll and exact PCM bounds; keep the output continuous.
+             }.createMediaSource(mediaItem.buildUpon().setClippingConfiguration(
+                 mediaItem.clippingConfiguration.buildUpon().setStartsAtKeyFrame(true).build()).build())
+-        } ?: songs.createMediaSource(mediaItem)
++        } ?: if (mediaItem.isHls()) hls.createMediaSource(mediaItem) else songs.createMediaSource(mediaItem)
+ 
+     override fun getSupportedTypes(): IntArray = songs.supportedTypes
+ 
+     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory = apply {
+         drmProvider = provider
+         songs.setDrmSessionManagerProvider(provider)
++        hls.setDrmSessionManagerProvider(provider)
+         radio.setDrmSessionManagerProvider(provider)
+     }
+ 
+     override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory = apply {
+         errorPolicy = policy
+         songs.setLoadErrorHandlingPolicy(policy)
++        hls.setLoadErrorHandlingPolicy(policy)
+     }
++
++    private fun MediaItem.isHls(): Boolean = localConfiguration?.let { config ->
++        Util.inferContentTypeForUriAndMimeType(config.uri, config.mimeType) == C.CONTENT_TYPE_HLS
++    } == true
+ 
+     private class RadioSource(source: MediaSource) : WrappingMediaSource(source) {
+         override fun getInitialTimeline(): Timeline? = super.getInitialTimeline()?.let(::RadioTimeline)

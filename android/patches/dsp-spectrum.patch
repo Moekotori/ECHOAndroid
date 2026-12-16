@@ -1,0 +1,241 @@
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDspAudioProcessor.kt
+@@ -10,7 +10,8 @@
+ /** Keeps internal headroom until the final limiter and converts back only once. */
+ @UnstableApi
+ internal class EchoDspAudioProcessor(private val stages: Array<AudioProcessor>,
+-    private val soundEffects: EchoSoundEffectProcessor = EchoSoundEffectProcessor()) : BaseAudioProcessor() {
++    private val soundEffects: EchoSoundEffectProcessor = EchoSoundEffectProcessor(),
++    private val monitoredEqualizer: AudioProcessor? = null) : BaseAudioProcessor() {
+     init {
+         stages.forEach {
+             when (it) {
+@@ -33,6 +34,10 @@
+     private var streamFrames = 0L
+     internal var inputPositionUs: Long? = null
+     private var needsClockAnchor = true
++    private var spectrumSamplesLeft = 0
++    private var spectrumClipped = 0
++    private var spectrumPeak = 0f
++    private var spectrumPower = 0.0
+ 
+     override fun onConfigure(format: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+         bytesPerSample = when (format.encoding) {
+@@ -55,6 +60,7 @@
+     }
+ 
+     override fun onFlush(metadata: AudioProcessor.StreamMetadata) {
++        if (monitoredEqualizer != null) EchoDspSpectrumTap.session?.invalidate()
+         streamOffsetUs = metadata.positionOffsetUs
+         streamFrames = 0L
+         needsClockAnchor = true
+@@ -67,7 +73,14 @@
+         tailFramesRemaining = 0
+     }
+ 
+-    override fun onReset() { stages.forEach { it.reset() }; kernel.reset(); personal.reset(); soundEffects.close(); tailFramesRemaining = 0 }
++    override fun onReset() {
++        if (monitoredEqualizer != null) EchoDspSpectrumTap.session?.invalidate()
++        stages.forEach { it.reset() }
++        kernel.reset()
++        personal.reset()
++        soundEffects.close()
++        tailFramesRemaining = 0
++    }
+ 
+     override fun onQueueEndOfStream() {
+         val endUs = streamOffsetUs + streamFrames * 1_000_000L / inputAudioFormat.sampleRate.coerceAtLeast(1)
+@@ -107,7 +120,31 @@
+         val soundEffectActive = soundEffects.needsProcessing
+         personal.setTarget(settings, volume)
+         val personalActive = channels == 2 && personal.active
++        val spectrum = if (monitoredEqualizer != null) EchoDspSpectrumTap.session else null
++        val spectrumFrames = spectrum?.begin(inputAudioFormat.sampleRate, frames) ?: 0
++        spectrumSamplesLeft = spectrumFrames * channels
++        spectrumClipped = 0
++        spectrumPeak = 0f
++        spectrumPower = 0.0
+         if (!soundEffectActive && !personalActive && personal.neutral && settings.compressor == app.echo.android.model.playback.EchoCompressorMode.Off && !settings.limiterEnabled && !settings.crossfeedEnabled && replayGain == 0f && !volume.changesSamples && kernel.neutral && stages.none { it.isActive }) {
++            if (spectrumFrames > 0) {
++                val originalPosition = input.position()
++                val originalOrder = input.order()
++                input.order(order)
++                scratch.clear()
++                repeat(spectrumFrames * channels) {
++                    val sample = readSample(input)
++                    observeSpectrumSample(sample)
++                    scratch.putFloat(sample)
++                }
++                scratch.flip()
++                val tap = checkNotNull(spectrum)
++                tap.capture(scratch, channels, spectrumFrames, beforeEq = true)
++                tap.capture(scratch, channels, spectrumFrames, beforeEq = false)
++                tap.finish(spectrumFrames, 0, spectrumPeak, spectrumPower, spectrumFrames * channels)
++                input.position(originalPosition)
++                input.order(originalOrder)
++            }
+             val originalLimit = input.limit()
+             input.limit(input.position() + frames * channels * bytesPerSample)
+             output.put(input)
+@@ -120,12 +157,15 @@
+         repeat(frames * channels) { scratch.putFloat(readSample(input)) }
+         scratch.flip()
+         var samples = scratch
+         for (stage in stages) {
+             if (drainingTail && stage is EchoSmartTransitionMixer) continue
++            val observeEq = spectrumFrames > 0 && stage === monitoredEqualizer
++            if (observeEq) spectrum?.capture(samples, channels, spectrumFrames, beforeEq = true)
+             if (stage.isActive) {
+                 stage.queueInput(samples)
+                 samples = stage.output.order(ByteOrder.nativeOrder())
+             }
++            if (observeEq) spectrum?.capture(samples, channels, spectrumFrames, beforeEq = false)
+         }
+         val soundEffectProcessed = soundEffectActive && soundEffects.process(samples, frames)
+         if (personalActive) {
+@@ -139,6 +179,8 @@
+                 val value = samples.float
+                 writeSample(output, if (value.isFinite()) value else 0f)
+             }
++            if (spectrumFrames > 0) spectrum?.finish(spectrumFrames, spectrumClipped,
++                spectrumPeak, spectrumPower, spectrumFrames * channels - spectrumSamplesLeft)
+             output.flip()
+             return
+         }
+@@ -162,6 +204,8 @@
+                 repeat(channels) { writeSample(output, multichannelFrame[it] * factor) }
+             }
+         }
++        if (spectrumFrames > 0) spectrum?.finish(spectrumFrames, spectrumClipped,
++                spectrumPeak, spectrumPower, spectrumFrames * channels - spectrumSamplesLeft)
+         output.flip()
+     }
+ 
+@@ -194,6 +238,19 @@
+     }
+ 
++    private fun observeSpectrumSample(value: Float) {
++        if (!value.isFinite()) return
++        val magnitude = kotlin.math.abs(value)
++        if (magnitude > 1f) spectrumClipped++
++        spectrumPeak = maxOf(spectrumPeak, magnitude)
++        val audible = magnitude.coerceAtMost(1f).toDouble()
++        spectrumPower += audible * audible
++    }
++
+     private fun writeSample(output: ByteBuffer, value: Float) {
++        if (spectrumSamplesLeft > 0) {
++            spectrumSamplesLeft--
++            observeSpectrumSample(value)
++        }
+         val sample = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+         when {
+             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT -> output.putFloat(sample)
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+@@ -54,7 +54,10 @@
+         enableFloatOutput: Boolean,
+         enableAudioTrackPlaybackParams: Boolean,
+     ): AudioSink {
+-        val processor = EchoDspAudioProcessor(arrayOf(smartTransitionProcessor, equalizerProcessor, headphoneCorrectionProcessor, channelBalanceProcessor))
++        val processor = EchoDspAudioProcessor(
++            arrayOf(smartTransitionProcessor, equalizerProcessor, headphoneCorrectionProcessor, channelBalanceProcessor),
++            monitoredEqualizer = equalizerProcessor,
++        )
+         val usbProcessor = EchoUsbFormatAudioProcessor(context, audioPipelineState)
+         val sink = DefaultAudioSink.Builder(context)
+             // Custom DSP uses internal float buffers and preserves the negotiated output encoding.
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDspSpectrumTap.kt
+@@ -0,0 +1,91 @@
++package app.echo.android.playback
++
++import java.nio.ByteBuffer
++
++/** One bounded PCM window shared by the playback thread and the diagnostic reader. */
++object EchoDspSpectrumTap {
++    const val frameCount = 2048
++
++    @Volatile var session: Session? = null
++
++    class Session {
++        private val beforeLeft = FloatArray(frameCount)
++        private val beforeRight = FloatArray(frameCount)
++        private val afterLeft = FloatArray(frameCount)
++        private val afterRight = FloatArray(frameCount)
++        @Volatile private var ready = false
++        @Volatile private var generation = 0
++        private var windowGeneration = 0
++        private var offset = 0
++        private var sampleRate = 0
++        private var clipped = 0
++        private var peak = 0f
++        private var power = 0.0
++        private var samples = 0
++
++        fun begin(rate: Int, frames: Int): Int {
++            if (ready) return 0
++            if (offset == frameCount || windowGeneration != generation || sampleRate != rate) {
++                offset = 0
++                clipped = 0
++                peak = 0f
++                power = 0.0
++                samples = 0
++                windowGeneration = generation
++                sampleRate = rate
++            }
++            return minOf(frames, frameCount - offset)
++        }
++
++        fun capture(pcm: ByteBuffer, channels: Int, frames: Int, beforeEq: Boolean) {
++            val left = if (beforeEq) beforeLeft else afterLeft
++            val right = if (beforeEq) beforeRight else afterRight
++            var position = pcm.position()
++            for (frame in offset until offset + frames) {
++                left[frame] = pcm.getFloat(position)
++                right[frame] = if (channels == 1) left[frame] else pcm.getFloat(position + 4)
++                position += channels * 4
++            }
++        }
++
++        fun finish(frames: Int, clippedSamples: Int, samplePeak: Float = 0f,
++            sumSquares: Double = 0.0, measuredSamples: Int = 0) {
++            offset += frames
++            clipped += clippedSamples
++            peak = maxOf(peak, samplePeak)
++            power += sumSquares
++            samples += measuredSamples
++            if (offset == frameCount) ready = true
++        }
++
++        fun invalidate() {
++            generation++
++        }
++
++        fun take(): Window? {
++            if (!ready) return null
++            return try {
++                if (windowGeneration != generation) return null
++                val window = Window(
++                    sampleRate, clipped, beforeLeft.copyOf(), beforeRight.copyOf(),
++                    afterLeft.copyOf(), afterRight.copyOf(), peak,
++                    if (samples > 0) power / samples else 0.0,
++                )
++                window.takeIf { windowGeneration == generation }
++            } finally {
++                ready = false
++            }
++        }
++    }
++
++    data class Window(
++        val sampleRate: Int,
++        val clippedSamples: Int,
++        val beforeLeft: FloatArray,
++        val beforeRight: FloatArray,
++        val afterLeft: FloatArray,
++        val afterRight: FloatArray,
++        val peak: Float,
++        val meanSquare: Double,
++    )
++}

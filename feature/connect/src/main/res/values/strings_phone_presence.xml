@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="echo_link_phone_presence_title">Steam Now Playing</string>
-    <string name="echo_link_phone_presence_summary">Share the title and artist playing on your phone with Steam through your paired PC. Steam displays ECHO Link.</string>
-    <string name="echo_link_phone_presence_disconnected">Pair with ECHO on your PC to share what is playing on your phone.</string>
-    <string name="echo_link_phone_presence_unsupported">Update ECHO on your PC and pair with it.</string>
-</resources>

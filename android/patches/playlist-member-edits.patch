@@ -1,0 +1,181 @@
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
+@@ -35,6 +35,7 @@
+         offset: Int = 0,
+         countOnly: Boolean = false,
+         scope: LibraryTrackFilterSql? = null,
+         rankSearch: Boolean = false,
++        playlistId: String? = null,
+     ): SimpleSQLiteQuery {
+         require(!countOnly || (!idsOnly && limit == null && offset == 0))
+@@ -44,14 +45,15 @@
+         }
+         val useFts = matchQuery != null
+         val args = mutableListOf<Any>()
++        if (playlistId != null) args += playlistId
+         if (query.isNotBlank() && useFts) args += requireNotNull(matchQuery)
+         librarySearchTerms(query).forEach { term -> repeat(SearchFields.size) { args += term } }
+         args.addAll(filterSql.args)
+         if (!countOnly && query.isNotBlank() && sort == LibraryTrackSortMode.Title) {
+             repeat(if (rankSearch) 8 else 3) { args += query.trim().lowercase() }
+         }
+-        val sql = buildSql(query, useFts, sort, idsOnly, localSources, normalizedFilter, filterSql, countOnly, rankSearch) +
+-            windowSql(limit, offset)
++        val sql = buildSql(query, useFts, sort, idsOnly, localSources, normalizedFilter, filterSql, countOnly, rankSearch,
++            playlistMembers = playlistId != null) + windowSql(limit, offset)
+         return SimpleSQLiteQuery(sql, args.toTypedArray())
+     }
+ 
+@@ -80,9 +82,11 @@
+         filterSql: LibraryTrackFilterSql = filter.toSql(),
+         countOnly: Boolean = false,
+         rankSearch: Boolean = false,
++        playlistMembers: Boolean = false,
+     ): String = buildString {
+         append(when {
+             countOnly -> "SELECT COUNT(*)"
++            playlistMembers -> "SELECT member.rowid, library_tracks.id"
+             idsOnly -> "SELECT library_tracks.id"
+             else -> "SELECT library_tracks.*"
+         })
+@@ -95,7 +99,7 @@
+             append(" FROM library_tracks")
+         }
+         // Walk matching order indexes for unfiltered pages, instead of sorting the entire library.
+-        if (!countOnly && query.isBlank() && filterSql.clause.isEmpty()) {
++        if (!playlistMembers && !countOnly && query.isBlank() && filterSql.clause.isEmpty()) {
+             val index = when (sort) {
+                 LibraryTrackSortMode.Title, LibraryTrackSortMode.TitleDescending -> "index_library_tracks_title_id"
+                 LibraryTrackSortMode.Duration, LibraryTrackSortMode.DurationAscending -> "index_library_tracks_durationMs_title_id"
+@@ -104,6 +108,9 @@
+             }
+             index?.let { append(" INDEXED BY $it") }
+         }
++        if (playlistMembers) {
++            append(" JOIN library_playlist_tracks member ON member.trackId = library_tracks.id AND member.playlistId = ?")
++        }
+         if (!countOnly && (sort == LibraryTrackSortMode.FrequentlyPlayed || sort == LibraryTrackSortMode.RecentlyPlayed || sort == LibraryTrackSortMode.LeastPlayed)) {
+             append(" LEFT JOIN library_playback_stats ON library_tracks.id = library_playback_stats.trackId")
+         }
+@@ -111,6 +118,7 @@
+         append(if (localSources) LibraryScanPolicy.LocalSourceSql else LibraryScanPolicy.RemoteSourceSql)
+         append(" AND library_tracks.id NOT IN (SELECT trackId FROM library_hidden_tracks)")
+         if (localSources) append(" AND ").append(LibraryDuplicateSql.visible("library_tracks"))
++        if (playlistMembers) append(" AND (library_tracks.contentUri LIKE 'content:%' OR library_tracks.contentUri LIKE 'file:%')")
+         if (query.isNotBlank() && useFts) append(" AND library_tracks_fts MATCH ?")
+         librarySearchTerms(query).forEach {
+             append(" AND ")
+@@ -139,6 +147,7 @@
+         }
+         append(trackSortOrder(sort))
+         append(", library_tracks.id ASC")
++        if (playlistMembers) append(", member.position, member.rowid")
+     }
+ 
+     fun usesFtsMatchWithoutLeadingWildcardOr(sql: String): Boolean =
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistMemberBrowse.kt
+@@ -0,0 +1,14 @@
++package app.echo.android.data
++
++import androidx.sqlite.db.SimpleSQLiteQuery
++import app.echo.android.model.library.LibraryTrackFilter
++import app.echo.android.model.library.LibraryTrackSortMode
++
++/** Uses the normal scoped browse filters but pages playlist rows instead of distinct tracks. */
++fun playlistMemberBrowseQuery(
++    playlistId: String, query: String, sort: LibraryTrackSortMode, filter: LibraryTrackFilter,
++    limit: Int?, offset: Int, useFts: Boolean,
++): SimpleSQLiteQuery = LibraryTrackQueryBuilder.boundQuery(
++    query, if (useFts) substringFtsQuery(query) else null, sort,
++    limit = limit, offset = offset, filter = filter, countOnly = limit == null, playlistId = playlistId,
++)
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -471,9 +471,9 @@
+                 LibraryPlaylistRecord(
+                     id = current.id,
+                     name = current.name,
+-                    trackIds = (database.playlistDao().getPlaylistTrackIds(current.id) + trackIds).distinct(),
++                    trackIds = restorePlaylistOrder(trackIds, database.playlistDao().getPlaylistTrackIds(current.id)),
+                     artworkUri = current.artworkUri,
+-                    updatedAtEpochMs = System.currentTimeMillis(),
++                    updatedAtEpochMs = maxOf(System.currentTimeMillis(), current.updatedAtEpochMs + 1),
+                 )
+             } else {
+                 val created = createLocalPlaylist(playlist.name) ?: return@forEach
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistBackupOrder.kt
+@@ -0,0 +1,11 @@
++package app.echo.android.data
++
++/** Backup entries lead in their original order. Keep any extra local occurrences after them. */
++internal fun restorePlaylistOrder(backup: List<String>, local: List<String>): List<String> {
++    val remaining = backup.groupingBy { it }.eachCount().toMutableMap()
++    return backup + local.filter { trackId ->
++        val count = remaining[trackId] ?: 0
++        if (count > 0) remaining[trackId] = count - 1
++        count == 0
++    }
++}
+--- /dev/null
++++ b/core/data/src/test/java/app/echo/android/data/PlaylistBackupOrderTest.kt
+@@ -0,0 +1,21 @@
++package app.echo.android.data
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class PlaylistBackupOrderTest {
++    @Test
++    fun restoresOriginalOrderAndRepeatsToAnEmptyPlaylist() {
++        val backup = listOf("a", "b", "a", "c", "a")
++        assertEquals(backup, restorePlaylistOrder(backup, emptyList()))
++    }
++
++    @Test
++    fun restoringAgainKeepsExtraLocalEntriesWithoutAddingCopies() {
++        val backup = listOf("a", "b", "a")
++        val local = listOf("d", "a", "a", "c", "a", "b")
++        val restored = listOf("a", "b", "a", "d", "c", "a")
++        assertEquals(restored, restorePlaylistOrder(backup, local))
++        assertEquals(restored, restorePlaylistOrder(backup, restored))
++    }
++}
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+@@ -157,6 +157,23 @@
+         additions.size
+     } }
+ 
++    /** Restores readable file references in backup order, keeping additional local entries. */
++    suspend fun restore(name: String, rows: List<LibraryTrackEntity>) = withContext(Dispatchers.IO) {
++        validateFilePlaylistTracks(rows)
++        database.withTransaction {
++            val current = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id)
++                .firstOrNull { it.name.equals(name, ignoreCase = true) }
++            val restored = rows.distinctBy { it.contentUri }
++            if (current == null) {
++                createRows("files:${UUID.randomUUID()}", name, restored)
++            } else {
++                val restoredUris = restored.mapTo(hashSetOf()) { it.contentUri }
++                val ordered = restored + readOrdered(current.id).filter { it.contentUri !in restoredUris }
++                save(current.id, ordered)
++            }
++        }
++    }
++
+     suspend fun remove(id: String, trackId: String): Boolean = withContext(Dispatchers.IO) { database.withTransaction {
+         val current = read(id); val next = current.filterNot { it.id == trackId }
+         if (current.size == next.size) false else { save(id, next); true }
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
+@@ -21,7 +21,7 @@
+     return java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+ }
+ suspend fun EchoLibraryRepository.syncSnapshot(key: String): EchoSyncState = withContext(Dispatchers.IO) {
+-    require(key == "favorites" || key.startsWith("pc:") || key.startsWith("android:local:"))
++    require(key == "favorites" || key.startsWith("pc:") || key.startsWith("android:local:") || key.startsWith("ios:"))
+     val (row,tracks) = syncStateRows(key)
+     require(tracks.size <= 10000)
+     val state = EchoSyncState(key,row?.name.orEmpty(),key == "favorites" || row != null,

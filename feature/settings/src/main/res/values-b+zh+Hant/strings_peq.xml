@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="peq_neutral">中性 · 僅預覽</string>
-    <string name="peq_editor_detail">最多 32 段。選擇圖下的濾波段，再調整頻率、增益和 Q 值。</string>
-</resources>

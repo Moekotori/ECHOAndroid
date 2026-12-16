@@ -1,0 +1,544 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+index 2ed5757..54ef9d9 100644
+--- a/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/AudioFileTagRewriter.kt
+@@ -199,6 +199,27 @@ internal object AudioFileTagRewriter {
+         fields: AudioTagFields,
+     ): AudioTagRewriteStatus {
+         val parsed = parseId3(header, input) ?: return AudioTagRewriteStatus.InvalidSource
++        if (hasId3Footer(header) && !input.skipTagBytes(10)) return AudioTagRewriteStatus.InvalidSource
++        val gainEdits = fields.extraTagEdits.filterKeys {
++            it == "REPLAYGAIN_TRACK_GAIN" || it == "REPLAYGAIN_ALBUM_GAIN"
++        }
++        if (gainEdits.isNotEmpty()) {
++            val next = ByteArray(4)
++            val count = readFully(input, next)
++            if (isFlac(next, count)) {
++                // A leading ID3 tag takes precedence when reading. Store edited gains in the FLAC
++                // comments and remove their ID3 copies, including when clearing a gain.
++                val id3Fields = fields.copy(extraTagEdits = fields.extraTagEdits + gainEdits.mapValues { emptyList() })
++                output.write(buildId3Tag(parsed.majorVersion, parsed.frames, id3Fields))
++                val flacFields = fields.copy(
++                    editedFields = emptySet(), extraTagEdits = gainEdits, lyrics = null, artworkBytes = null,
++                )
++                return rewriteFlac(next, count, input, output, flacFields)
++            }
++            output.write(buildId3Tag(parsed.majorVersion, parsed.frames, fields))
++            copyMp3WithUpdatedLegacyTags(PrefixInputStream(next.copyOf(count.coerceAtLeast(0)), input), output, fields)
++            return AudioTagRewriteStatus.Written
++        }
+         output.write(buildId3Tag(parsed.majorVersion, parsed.frames, fields))
+         copyMp3WithUpdatedLegacyTags(input, output, fields)
+         return AudioTagRewriteStatus.Written
+@@ -683,6 +704,11 @@ internal object AudioFileTagRewriter {
+         return "%+.2f dB".format(java.util.Locale.US, hundredths)
+     }
+ 
++    internal fun trackGainEdit(fields: AudioTagFields, gainDb: Float): AudioTagFields = fields.copy(
++        editedFields = emptySet(),
++        extraTagEdits = mapOf("REPLAYGAIN_TRACK_GAIN" to listOf(formatReplayGainTag(gainDb))),
++    )
++
+     private fun textFrame(version: Int, id: String, value: String): Id3Frame {
+         val payload = if (version == 4) {
+             byteArrayOf(3) + value.toByteArray(StandardCharsets.UTF_8) + 0
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+index 79d1c10..f54bd25 100644
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -966,7 +966,7 @@ class EchoLibraryRepository(
+         val dao = database.trackDao()
+         val current = dao.getTrackById(trackId) ?: return EmbeddedTagWriteResult.Failed
+         val writer = tagWriter ?: return EmbeddedTagWriteResult.NotLocal
+-        val fields = writer.fieldsForWrite(current).copy(replayGainTrackGainDb = gainDb)
++        val fields = AudioFileTagRewriter.trackGainEdit(writer.fieldsForWrite(current), gainDb)
+         val fileWrite = writeEmbeddedTags(current, fields)
+         persistWrittenFileStats(dao, current, fileWrite)
+         return fileWrite
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
+index c6a3311..5f360b4 100644
+--- a/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedTagWriter.kt
+@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
+ 
+ class EmbeddedTagWriter(
+     context: Context,
++    private val withSourceReplacement: suspend (Uri, () -> Unit) -> Unit = { _, commit -> commit() },
+ ) {
+     private val appContext = context.applicationContext
+     private val resolver: ContentResolver = appContext.contentResolver
+@@ -98,7 +99,7 @@ class EmbeddedTagWriter(
+         return writeAccess(uri, track.source)
+     }
+ 
+-    private fun writeLocked(
++    private suspend fun writeLocked(
+         track: LibraryTrackEntity,
+         fields: AudioTagFields,
+     ): EmbeddedTagWriteResult {
+@@ -111,8 +112,10 @@ class EmbeddedTagWriter(
+         return try {
+             preflightLocked(track)?.let { return it }
+             if (recovery.pending) {
+-                restoreOriginal(uri, recovery)
+-                recovery.finish()
++                withSourceReplacement(uri) {
++                    restoreOriginal(uri, recovery)
++                    recovery.finish()
++                }
+                 preflightLocked(track, checkRecovery = false)?.let { return it }
+             }
+             copyUriToFile(uri, original)
+@@ -132,13 +135,16 @@ class EmbeddedTagWriter(
+                     if (!writtenTags.matchesWrittenTags(edits)) {
+                         EmbeddedTagWriteResult.Failed
+                     } else {
+-                        recovery.begin(original, ::syncDirectory)
+-                        val result = replaceEmbeddedTagsWithRestore(
+-                            replace = { replaceSource(uri, tagged) },
+-                            verify = { liveFileMatches(uri, tagged, edits) },
+-                            restore = { restoreOriginal(uri, recovery) },
+-                        )
+-                        if (result != EmbeddedTagReplaceStatus.BackupKept) recovery.finish()
++                        var result = EmbeddedTagReplaceStatus.BackupKept
++                        withSourceReplacement(uri) {
++                            recovery.begin(original, ::syncDirectory)
++                            result = replaceEmbeddedTagsWithRestore(
++                                replace = { replaceSource(uri, tagged) },
++                                verify = { liveFileMatches(uri, tagged, edits) },
++                                restore = { restoreOriginal(uri, recovery) },
++                            )
++                            if (result != EmbeddedTagReplaceStatus.BackupKept) recovery.finish()
++                        }
+                         when (result) {
+                             EmbeddedTagReplaceStatus.Replaced -> {
+                                 try {
+diff --git a/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt b/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
+index 334ffe9..924d4d0 100644
+--- a/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/AudioFileTagRewriterTest.kt
+@@ -9,6 +9,40 @@ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+ class AudioFileTagRewriterTest {
++    @Test
++    fun analyzedGainUsesTheSamePartialWriteAsManualEditing() {
++        val source = flacFile(
++            listOf("TITLE=Current title", "ARTIST=Current artist", "ALBUM=Current album"),
++            byteArrayOf(6, 7, 8),
++        )
++        val fields = AudioFileTagRewriter.trackGainEdit(SAMPLE_FIELDS, -5.25f)
++        val result = AudioFileTagRewriter.readFields(rewrite(source, fields, "audio/flac").inputStream())!!
++        assertEquals("Current title", result.title)
++        assertEquals("Current artist", result.artist)
++        assertEquals("Current album", result.album)
++        assertEquals(-5.25f, result.replayGainTrackGainDb)
++    }
++
++    @Test
++    fun prefixedFlacRewritesAndClearsGainInBothMetadataLocations() {
++        val source = id3File(4, listOf(
++            textFrameV24("TIT2", "ID3 title"),
++            textFrameV24("TXXX", "REPLAYGAIN_TRACK_GAIN\u0000-3.00 dB"),
++        ), flacFile(listOf("REPLAYGAIN_TRACK_GAIN=-8.00 dB", "REPLAYGAIN_ALBUM_GAIN=+2.50 dB"), byteArrayOf(1, 2, 3)))
++        val fields = AudioFileTagRewriter.trackGainEdit(SAMPLE_FIELDS, -6.0f)
++        val updated = rewrite(source, fields, "audio/flac")
++        val read = AudioFileTagRewriter.readFields(updated.inputStream(), includeExtraTags = true)!!
++        assertTrue(read.matchesWrittenTags(fields))
++        val cleared = fields.copy(extraTagEdits = mapOf("REPLAYGAIN_TRACK_GAIN" to emptyList()))
++        val after = AudioFileTagRewriter.readFields(
++            rewrite(updated, cleared, "audio/flac").inputStream(), includeExtraTags = true,
++        )!!
++        assertTrue(after.matchesWrittenTags(cleared))
++        assertNull(after.replayGainTrackGainDb)
++        assertEquals(2.5f, after.replayGainAlbumGainDb)
++        assertEquals("ID3 title", after.title)
++    }
++
+     @Test fun partialLyricsEditKeepsFlacFieldsAndMissingTags() {
+         val source = flacFile(listOf("TITLE=File title", "ALBUM=File album", "DATE=2025-03-16",
+             "TRACKNUMBER=3/12", "COMMENT=Keep me"), byteArrayOf(6, 7, 8))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixDecoder.kt b/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixDecoder.kt
+index b40de9a..b7c0301 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixDecoder.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixDecoder.kt
+@@ -20,6 +20,7 @@ internal class EchoAutoMixDecoder(
+     private val checkBudget: () -> Unit,
+ ) : Decoder {
+     private val extractor = MediaExtractor()
++    private var sourceRead: java.io.Closeable? = null
+     private var codec: MediaCodec? = null
+     private val trackSpec: TrackSpec
+     private val info = MediaCodec.BufferInfo()
+@@ -35,7 +36,9 @@ internal class EchoAutoMixDecoder(
+         try {
+             checkBudget()
+             require(EchoSmartTransitionPolicy.isLocalUri(uri, null))
+-            extractor.setDataSource(context.applicationContext, uri.toUri(), null)
++            val source = uri.toUri()
++            sourceRead = checkNotNull(EchoLocalAudioMutation.tryRead(source))
++            extractor.setDataSource(context.applicationContext, source, null)
+             val track = (0 until extractor.trackCount).first {
+                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+             }
+@@ -162,6 +165,8 @@ internal class EchoAutoMixDecoder(
+         }
+         codec = null
+         runCatching { extractor.release() }
++        sourceRead?.close()
++        sourceRead = null
+     }
+ 
+     private companion object {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoLocalAudioFileAccess.kt b/core/playback/src/main/java/app/echo/android/playback/EchoLocalAudioFileAccess.kt
+new file mode 100644
+index 0000000..7d2948b
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoLocalAudioFileAccess.kt
+@@ -0,0 +1,155 @@
++package app.echo.android.playback
++
++import android.net.Uri
++import androidx.media3.common.MediaItem
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSource
++import androidx.media3.datasource.DataSpec
++import java.io.Closeable
++import java.io.InterruptedIOException
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.locks.ReentrantLock
++import kotlin.concurrent.withLock
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.NonCancellable
++import kotlinx.coroutines.withContext
++
++internal class LocalAudioFileAccess {
++    private class Entry(var readers: Int = 0, var writing: Boolean = false)
++
++    private val lock = ReentrantLock()
++    private val changed = lock.newCondition()
++    private val entries = mutableMapOf<String, Entry>()
++
++    fun acquireRead(key: String, wait: Boolean): Closeable? = lock.withLock {
++        while (entries[key]?.writing == true) {
++            if (!wait) return null
++            try {
++                changed.await()
++            } catch (error: InterruptedException) {
++                throw InterruptedIOException("Audio source opening was interrupted").apply { initCause(error) }
++            }
++        }
++        val entry = entries.getOrPut(key, ::Entry)
++        entry.readers++
++        var closed = false
++        Closeable {
++            lock.withLock {
++                if (!closed) {
++                    closed = true
++                    entry.readers--
++                    removeIfIdle(key, entry)
++                    changed.signalAll()
++                }
++            }
++        }
++    }
++
++    fun reserveWrite(key: String): WriteReservation = lock.withLock {
++        val entry = entries.getOrPut(key, ::Entry)
++        check(!entry.writing)
++        entry.writing = true
++        WriteReservation(
++            hadReaders = entry.readers > 0,
++            waitForReaders = { timeoutMs ->
++                lock.withLock {
++                    var remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
++                    while (entry.readers != 0 && remaining > 0) remaining = changed.awaitNanos(remaining)
++                    entry.readers == 0
++                }
++            },
++            release = {
++                lock.withLock {
++                    entry.writing = false
++                    removeIfIdle(key, entry)
++                    changed.signalAll()
++                }
++            },
++        )
++    }
++
++    private fun removeIfIdle(key: String, entry: Entry) {
++        if (entry.readers == 0 && !entry.writing) entries.remove(key)
++    }
++
++    class WriteReservation(
++        val hadReaders: Boolean,
++        val waitForReaders: (Long) -> Boolean,
++        private val release: () -> Unit,
++    ) : Closeable {
++        override fun close() = release()
++    }
++}
++
++@androidx.annotation.OptIn(UnstableApi::class)
++object EchoLocalAudioMutation {
++    private val access = LocalAudioFileAccess()
++
++    suspend fun replace(uri: Uri, commit: () -> Unit) = withContext(Dispatchers.IO + NonCancellable) {
++        val key = requireNotNull(localKey(uri))
++        val reservation = access.reserveWrite(key)
++        var suspended: Pair<Player, MediaItem>? = null
++        try {
++            withContext(Dispatchers.Main.immediate) {
++                val player = EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer()
++                val item = player?.currentMediaItem
++                val nextUri = player?.let { bound ->
++                    val index = bound.nextMediaItemIndex
++                    if (index in 0 until bound.mediaItemCount) bound.getMediaItemAt(index).localConfiguration?.uri else null
++                }
++                if (player != null && item != null && player.playbackState != Player.STATE_IDLE &&
++                    (reservation.hadReaders || item.localConfiguration?.uri?.let(::localKey) == key ||
++                        nextUri?.let(::localKey) == key)
++                ) {
++                    if (player.playbackState != Player.STATE_ENDED) suspended = player to item
++                    player.stop()
++                }
++            }
++            check(reservation.waitForReaders(5_000)) { "The audio source did not close before tag replacement" }
++            commit()
++        } finally {
++            reservation.close()
++            withContext(Dispatchers.Main.immediate) {
++                suspended?.let { (player, item) ->
++                    if (player === EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer() &&
++                        player.playbackState == Player.STATE_IDLE && player.currentMediaItem == item
++                    ) player.prepare()
++                }
++            }
++        }
++    }
++
++    internal fun tryRead(uri: Uri): Closeable? {
++        val key = localKey(uri) ?: return null
++        return access.acquireRead(key, wait = false)
++    }
++
++    internal fun guard(factory: DataSource.Factory): DataSource.Factory = DataSource.Factory {
++        val source = factory.createDataSource()
++        object : DataSource by source {
++            private var activeRead: Closeable? = null
++
++            override fun open(dataSpec: DataSpec): Long {
++                val key = localKey(dataSpec.uri)
++                activeRead = key?.let { access.acquireRead(it, wait = true) }
++                // The Media3 caller closes the source even when open fails.
++                return source.open(dataSpec)
++            }
++
++            override fun close() {
++                try {
++                    source.close()
++                } finally {
++                    activeRead?.close()
++                    activeRead = null
++                }
++            }
++        }
++    }
++
++    private fun localKey(uri: Uri): String? = when (uri.scheme) {
++        "content", "file" -> uri.buildUpon().fragment(null).build().toString()
++        else -> null
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+index 19e59c9..4e8328c 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -3,6 +3,7 @@ package app.echo.android.playback
+ import app.echo.android.data.inspectLocalAudioTags
+ 
+ import android.content.Context
++import android.net.Uri
+ import androidx.core.net.toUri
+ import androidx.media3.common.C
+ import androidx.media3.common.MediaItem
+@@ -18,6 +19,7 @@ import app.echo.android.model.playback.EchoAudioErrorKind
+ import app.echo.android.model.playback.EchoLinkPlaybackUri
+ import app.echo.android.model.playback.EchoReplayGainTags
+ import java.io.FileInputStream
++import java.io.FilterInputStream
+ import java.io.InputStream
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.delay
+@@ -551,13 +553,40 @@ class EchoPlaybackEnginePolicy(
+         val jellyfinReady = EchoRemotePlaybackAuthRegistry.isJellyfinAuthReadyForUris(listOf(uri))
+         if (!canOpenReplayGainStream(uri, webDavReady, subsonicReady, jellyfinReady)) return null
+         return when (replayGainStreamKind(uri)) {
+-            ReplayGainStreamKind.LocalContent -> appContext.contentResolver.openInputStream(parsed)
+-            ReplayGainStreamKind.LocalFile -> parsed.path?.takeIf { it.isNotBlank() }?.let(::FileInputStream)
++            ReplayGainStreamKind.LocalContent -> openLocalReplayGainStream(parsed) {
++                appContext.contentResolver.openInputStream(parsed)
++            }
++            ReplayGainStreamKind.LocalFile -> openLocalReplayGainStream(parsed) {
++                parsed.path?.takeIf { it.isNotBlank() }?.let(::FileInputStream)
++            }
+             ReplayGainStreamKind.RemoteHttp -> openRemoteReplayGainStream(parsed)
+             null -> null
+         }
+     }
+ 
++    private fun openLocalReplayGainStream(uri: Uri, open: () -> InputStream?): InputStream? {
++        val sourceRead = EchoLocalAudioMutation.tryRead(uri) ?: return null
++        try {
++            val input = open()
++            if (input == null) {
++                sourceRead.close()
++                return null
++            }
++            return object : FilterInputStream(input) {
++                override fun close() {
++                    try {
++                        super.close()
++                    } finally {
++                        sourceRead.close()
++                    }
++                }
++            }
++        } catch (error: Exception) {
++            sourceRead.close()
++            throw error
++        }
++    }
++
+     private fun openRemoteReplayGainStream(uri: android.net.Uri): InputStream {
+         val dataSource = echoRemoteAuthDataSourceFactory(appContext).createDataSource()
+         val dataSpec = DataSpec.Builder()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRemotePlaybackAuth.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRemotePlaybackAuth.kt
+index f5b88aa..52a86d8 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRemotePlaybackAuth.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRemotePlaybackAuth.kt
+@@ -265,7 +265,7 @@ fun echoPlaybackDataSourceFactory(context: Context): DataSource.Factory =
+ @UnstableApi
+ fun echoRemoteAuthDataSourceFactory(context: Context): ResolvingDataSource.Factory =
+     ResolvingDataSource.Factory(
+-        EchoSmbAwareDataSourceFactory(DefaultDataSource.Factory(context)),
++        EchoLocalAudioMutation.guard(EchoSmbAwareDataSourceFactory(DefaultDataSource.Factory(context))),
+         echoRemoteAuthResolver(),
+     )
+ 
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+index ebc8533..d031779 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoReplayGainReader.kt
+@@ -21,8 +21,12 @@ object EchoReplayGainReader {
+                 val nextRead = input.readFully(next)
+                 if (isFlac(next, nextRead)) {
+                     id3.orElse(readFlacTags(input))
+-                } else if (readLocalTags != null && nextRead == 4 && next.decodeToString() == "RIFF") {
+-                    id3.orElse(readLocalTags())
++                } else if (readLocalTags != null && nextRead == 4) {
++                    when (next.decodeToString()) {
++                        "MAC " -> readLocalTags().orElse(id3)
++                        "RIFF", "RF64", "wvpk", "TTA1", "tBaK" -> id3.orElse(readLocalTags())
++                        else -> id3
++                    }
+                 } else {
+                     id3
+                 }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
+index e5e9988..0b93565 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
+@@ -115,8 +115,11 @@ internal class EchoSmartTransitionDecoder(context: Context) {
+         val extractor = MediaExtractor()
+         var codec: MediaCodec? = null
+         val startedAt = SystemClock.elapsedRealtime()
++        var sourceRead: java.io.Closeable? = null
+         try {
+-            extractor.setDataSource(appContext, uri.toUri(), null)
++            val source = uri.toUri()
++            sourceRead = EchoLocalAudioMutation.tryRead(source) ?: return false
++            extractor.setDataSource(appContext, source, null)
+             val track = (0 until extractor.trackCount).firstOrNull {
+                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
+             } ?: return false
+@@ -193,6 +196,7 @@ internal class EchoSmartTransitionDecoder(context: Context) {
+                 runCatching { active.release() }
+             }
+             runCatching { extractor.release() }
++            sourceRead?.close()
+         }
+     }
+ }
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+index fb58272..9aa69dc 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoReplayGainReaderTest.kt
+@@ -7,6 +7,23 @@ import org.junit.Assert.assertNull
+ import org.junit.Test
+ 
+ class EchoReplayGainReaderTest {
++    @Test
++    fun id3PrefixedApePrefersNativeGainAndFallsBackIndependently() {
++        val input = id3File(
++            listOf(txxxFrame("REPLAYGAIN_TRACK_GAIN", "-3.00 dB")),
++            "MAC ".toByteArray(),
++        )
++        val ape = EchoReplayGainReader.readTags(input.inputStream()) {
++            app.echo.android.model.playback.EchoReplayGainTags(-6.0f, 2.5f)
++        }
++        assertEquals(-6.0f, ape.trackGainDb)
++        assertEquals(2.5f, ape.albumGainDb)
++        val fallback = EchoReplayGainReader.readTags(input.inputStream()) {
++            app.echo.android.model.playback.EchoReplayGainTags(albumGainDb = 2.5f)
++        }
++        assertEquals(-3.0f, fallback.trackGainDb)
++    }
++
+     @Test
+     fun secondaryLocalContainersUseTheSameTagReaderAsTheEditor() {
+         val expected = app.echo.android.model.playback.EchoReplayGainTags(-7.25f, 2.5f)
+diff --git a/core/playback/src/test/java/app/echo/android/playback/LocalAudioFileAccessTest.kt b/core/playback/src/test/java/app/echo/android/playback/LocalAudioFileAccessTest.kt
+new file mode 100644
+index 0000000..d802e5f
+--- /dev/null
++++ b/core/playback/src/test/java/app/echo/android/playback/LocalAudioFileAccessTest.kt
+@@ -0,0 +1,37 @@
++package app.echo.android.playback
++
++import kotlin.concurrent.thread
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class LocalAudioFileAccessTest {
++    @Test
++    fun reservedWriteWaitsForAnOpenReaderAndPreventsNewReadsOfThatFile() {
++        val access = LocalAudioFileAccess()
++        val oldRead = requireNotNull(access.acquireRead("song", wait = false))
++        access.reserveWrite("song").use { write ->
++            assertTrue(write.hadReaders)
++            assertFalse(write.waitForReaders(0))
++            assertNull(access.acquireRead("song", wait = false))
++            requireNotNull(access.acquireRead("other", wait = false)).close()
++            oldRead.close()
++            assertTrue(write.waitForReaders(0))
++            assertNull(access.acquireRead("song", wait = false))
++        }
++        requireNotNull(access.acquireRead("song", wait = false)).close()
++    }
++
++    @Test
++    fun readerCanOpenAfterWriteReservationIsReleased() {
++        val access = LocalAudioFileAccess()
++        val write = access.reserveWrite("song")
++        val reader = thread(isDaemon = true) {
++            requireNotNull(access.acquireRead("song", wait = true)).close()
++        }
++        write.close()
++        reader.join(1_000)
++        assertFalse(reader.isAlive)
++    }
++}

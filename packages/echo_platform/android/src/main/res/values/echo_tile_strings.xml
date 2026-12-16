@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_tile_usb">ECHO USB exclusive</string>
+    <string name="echo_tile_sleep">ECHO sleep timer</string>
+    <string name="echo_tile_on">On</string>
+    <string name="echo_tile_usb_system">System output</string>
+    <string name="echo_tile_off">Off</string>
+    <string name="echo_tile_sleep_end">End of track</string>
+    <string name="echo_tile_sleep_remaining">%1$d min left</string>
+</resources>

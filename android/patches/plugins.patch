@@ -1,0 +1,500 @@
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginCapability.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginCapability.kt
+index f6ea70d..5e25688 100644
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginCapability.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginCapability.kt
+@@ -7,7 +7,12 @@ enum class PluginCapability(val wire: String) {
+     Network("network"),
+     Storage("storage"),
+     UiPage("ui.page"),
++    UiHome("ui.home"),
++    UiPlayer("ui.player"),
++    UiTheme("ui.theme"),
++    UiLyrics("ui.lyrics"),
+     LyricsProvider("lyrics.provider"),
++    SourceProvider("source.provider"),
+     ;
+ 
+     companion object {
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginEngine.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginEngine.kt
+index a603cef..63f007a 100644
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginEngine.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginEngine.kt
+@@ -27,6 +27,7 @@ class PluginEngine(
+     private val generations = mutableMapOf<String, Int>()
+     private val timerCounts = mutableMapOf<String, Int>()
+     private val timers = linkedMapOf<Int, OwnedTimer>()
++    private val preferences = mutableMapOf<String, Map<String, Any?>>()
+     private var nextTimer = 1
+     private val pendingPlayback = AtomicReference<PlaybackSnapshot?>(null)
+     private val lastPlayback = HashMap<String, PlaybackSnapshot>()
+@@ -49,8 +50,17 @@ class PluginEngine(
+     }
+ 
+     fun install(bytes: ByteArray, onDone: (PluginInstallResult) -> Unit) {
++        installPackage(bytes, onlyNew = false, onDone = onDone)
++    }
++
++    /** Link installs must never replace an existing installation or inherit its grants. */
++    fun installNew(bytes: ByteArray, onDone: (PluginInstallResult) -> Unit) {
++        installPackage(bytes, onlyNew = true, onDone = onDone)
++    }
++
++    private fun installPackage(bytes: ByteArray, onlyNew: Boolean, onDone: (PluginInstallResult) -> Unit) {
+         executor.execute {
+-            val result = runCatching { installHere(bytes) }.getOrElse {
++            val result = runCatching { installHere(bytes, onlyNew) }.getOrElse {
+                 PluginInstallResult.Rejected(PluginRejectReason.Io)
+             }
+             onDone(result)
+@@ -87,12 +97,22 @@ class PluginEngine(
+             if (plugins[id] == null && !File(root, id).exists()) return@execute
+             disable(id)
+             plugins.remove(id)
++            preferences.remove(id)
+             File(root, id).deleteRecursively()
+             persist()
+             publish()
+         }
+     }
+ 
++    /** Host-owned, schema-validated values. Retained across disable/enable. */
++    fun setPreferences(id: String, values: Map<String, Any?>) {
++        executor.execute {
++            if (plugins[id] == null) return@execute
++            preferences[id] = values.toMap()
++            sessions[id]?.callHook("onSettings", preferences[id])?.let { fail(id, it) }
++        }
++    }
++
+     fun openPage(id: String) {
+         executor.execute {
+             val session = sessions[id] ?: return@execute
+@@ -130,6 +150,56 @@ class PluginEngine(
+         timerExecutor.shutdownNow()
+     }
+ 
++    fun hasSource(id: String): Boolean =
++        snapshot.plugins.any { it.id == id && it.enabled && it.grants.allowsSource() }
++
++    fun searchSource(
++        id: String,
++        query: String,
++        page: Int,
++        onResult: (PluginSourcePage?) -> Unit,
++    ) = runSource(id, onResult) { session, result ->
++        if (query.length <= 256 && page in 1..PluginSourcePage.MaxPage) {
++            session.searchSource(query, page, result)
++        } else null
++    }
++
++    fun resolveSource(
++        id: String,
++        providerTrackId: String,
++        onResult: (PluginSourceStream?) -> Unit,
++    ) = runSource(id, onResult) { session, result ->
++        if (PluginSourceTrack.isValidId(providerTrackId)) session.resolveSource(providerTrackId, result) else null
++    }
++
++    fun browseSource(
++        id: String,
++        collectionId: String?,
++        page: Int,
++        onResult: (PluginSourcePage?) -> Unit,
++    ) = runSource(id, onResult) { session, result ->
++        if (page in 1..PluginSourcePage.MaxPage && (collectionId == null || PluginSourceTrack.isValidId(collectionId))) {
++            session.browseSource(collectionId, page, result)
++        } else null
++    }
++
++    private fun <T> runSource(
++        id: String,
++        onResult: (T?) -> Unit,
++        run: (PluginScriptSession, (T) -> Unit) -> ScriptFault?,
++    ): java.util.concurrent.Future<*> = executor.submit {
++        val session = sessions[id]
++        if (session == null || !hasSource(id)) {
++            onResult(null)
++            return@submit
++        }
++        var value: T? = null
++        val fault = run(session) { value = it }
++        if (fault?.code == "timeout") fail(id, fault)
++        // Providers can report a temporary failure by throwing. Keep them available for retry.
++        onResult(if (fault == null) value else null)
++    }
++
+     /** One bounded, explicitly requested lookup; cancellation prevents subsequent providers. */
+     fun searchLyrics(request: PluginLyricsRequest, onResult: (List<PluginLyricsCandidate>) -> Unit): java.util.concurrent.Future<*> = executor.submit {
+         val results = ArrayList<PluginLyricsCandidate>()
+@@ -163,7 +233,8 @@ class PluginEngine(
+         check(latch.await(20, TimeUnit.SECONDS)) { "plugin thread stalled" }
+     }
+ 
+-    private fun installHere(bytes: ByteArray): PluginInstallResult = when (val installed = installPluginPackage(root, bytes)) {
++    private fun installHere(bytes: ByteArray, onlyNew: Boolean): PluginInstallResult =
++        when (val installed = installPluginPackage(root, bytes, onlyNew = onlyNew)) {
+         is PackageInstall.Rejected -> PluginInstallResult.Rejected(installed.reason)
+         is PackageInstall.Ready -> {
+             val id = installed.manifest.id
+@@ -243,7 +314,9 @@ class PluginEngine(
+             return
+         }
+         sessions[id] = session
+-        val startup = session.callHook("onLoad") ?: session.callHook("onEnable")
++        val startup = session.callHook("onLoad")
++            ?: session.callHook("onSettings", preferences[id].orEmpty())
++            ?: session.callHook("onEnable")
+         if (startup != null) {
+             sessions.remove(id)
+             fail(id, startup)
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginPackage.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginPackage.kt
+index e9821d1..9fedb02 100644
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginPackage.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginPackage.kt
+@@ -15,7 +15,15 @@ internal sealed class PackageInstall {
+     class Rejected(val reason: PluginRejectReason) : PackageInstall()
+ }
+ 
+-internal fun installPluginPackage(root: File, bytes: ByteArray): PackageInstall {
++fun inspectPluginPackage(cacheDir: File, bytes: ByteArray): PluginManifest? =
++    (installPluginPackage(cacheDir, bytes, inspectOnly = true) as? PackageInstall.Ready)?.manifest
++
++internal fun installPluginPackage(
++    root: File,
++    bytes: ByteArray,
++    onlyNew: Boolean = false,
++    inspectOnly: Boolean = false,
++): PackageInstall {
+     if (bytes.isEmpty()) return PackageInstall.Rejected(PluginRejectReason.Unreadable)
+     if (bytes.size > PluginLimits.MaxZipBytes) return PackageInstall.Rejected(PluginRejectReason.TooLarge)
+     root.mkdirs()
+@@ -33,7 +41,9 @@ internal fun installPluginPackage(root: File, bytes: ByteArray): PackageInstall
+         if (!script.isFile || !scriptPath.startsWith(stagingPath)) {
+             return PackageInstall.Rejected(PluginRejectReason.MissingEntry)
+         }
++        if (inspectOnly) return PackageInstall.Ready(manifest)
+         val target = File(root, manifest.id)
++        if (onlyNew && target.exists()) return PackageInstall.Rejected(PluginRejectReason.AlreadyInstalled)
+         val savedStorage = File(target, "storage.json").takeIf { it.isFile }?.readBytes()
+         val backup = File(root, ".backup-${manifest.id}")
+         if (backup.exists() && !backup.deleteRecursively()) return PackageInstall.Rejected(PluginRejectReason.Io)
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginScriptSession.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginScriptSession.kt
+index e95753f..38c4d0c 100644
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginScriptSession.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginScriptSession.kt
+@@ -79,6 +79,42 @@ internal class PluginScriptSession(
+         function.call(Context.getCurrentContext(), scope, scope, emptyArray())
+     }
+ 
++    fun searchSource(query: String, page: Int, onResult: (PluginSourcePage) -> Unit): ScriptFault? =
++        sourceHook("onSourceSearch", mapOf("query" to query, "page" to page, "pageSize" to PluginSourcePage.Size)) {
++            readPluginSourcePage(it)?.let(onResult)
++        }
++
++    fun resolveSource(providerTrackId: String, onResult: (PluginSourceStream) -> Unit): ScriptFault? =
++        sourceHook("onSourceResolve", mapOf("providerTrackId" to providerTrackId)) {
++            readPluginSourceStream(it)?.let(onResult)
++        }
++
++    fun browseSource(collectionId: String?, page: Int, onResult: (PluginSourcePage) -> Unit): ScriptFault? =
++        sourceHook(
++            "onSourceBrowse",
++            mapOf("collectionId" to collectionId, "page" to page, "pageSize" to PluginSourcePage.Size),
++            fallback = if (collectionId == null) "onSourceSearch" to
++                mapOf("query" to "", "page" to page, "pageSize" to PluginSourcePage.Size) else null,
++        ) { readPluginSourcePage(it)?.let(onResult) }
++
++    private fun sourceHook(
++        name: String,
++        request: Map<String, Any?>,
++        fallback: Pair<String, Map<String, Any?>>? = null,
++        read: (Scriptable) -> Unit,
++    ): ScriptFault? = invoke {
++        if (!granted(PluginCapability.SourceProvider) || !granted(PluginCapability.Network)) return@invoke
++        val hook = ScriptableObject.getProperty(scope, name) as? Function
++        val (function, args) = if (hook != null) {
++            hook to request
++        } else {
++            val (alternate, alternateArgs) = fallback ?: return@invoke
++            (ScriptableObject.getProperty(scope, alternate) as? Function ?: return@invoke) to alternateArgs
++        }
++        val result = function.call(Context.getCurrentContext(), scope, scope, arrayOf(toJs(args)))
++        (result as? Scriptable)?.let(read)
++    }
++
+     internal fun debugEval(source: String): String = factory.call { context ->
+         arm(context)
+         try {
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginSnapshot.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginSnapshot.kt
+index cb86917..36275db 100644
+--- a/core/plugin/src/main/java/app/echo/android/plugin/PluginSnapshot.kt
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginSnapshot.kt
+@@ -32,5 +32,6 @@ enum class PluginRejectReason {
+     MissingManifest,
+     InvalidManifest,
+     MissingEntry,
++    AlreadyInstalled,
+     Io,
+ }
+diff --git a/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt b/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt
+new file mode 100644
+index 0000000..06e492b
+--- /dev/null
++++ b/core/plugin/src/main/java/app/echo/android/plugin/PluginSource.kt
+@@ -0,0 +1,92 @@
++package app.echo.android.plugin
++
++import org.mozilla.javascript.NativeArray
++import org.mozilla.javascript.Scriptable
++import org.mozilla.javascript.ScriptableObject
++
++internal fun Collection<PluginCapability>.allowsSource(): Boolean =
++    PluginCapability.SourceProvider in this && PluginCapability.Network in this
++
++data class PluginSourceTrack(
++    val id: String,
++    val title: String,
++    val artist: String,
++    val album: String,
++    val durationMs: Long,
++) {
++    companion object {
++        fun isValidId(id: String): Boolean =
++            id.isNotBlank() && id.length <= 256 && id.none(Char::isISOControl)
++    }
++}
++
++data class PluginSourceCollection(val id: String, val title: String, val kind: String, val subtitle: String)
++
++data class PluginSourcePage(
++    val tracks: List<PluginSourceTrack>,
++    val hasMore: Boolean,
++    val collections: List<PluginSourceCollection> = emptyList(),
++) {
++    companion object {
++        const val Size = 20
++        const val MaxPage = 1000
++    }
++}
++
++data class PluginSourceStream(
++    val url: String,
++    val mimeType: String?,
++    val artworkUrl: String? = null,
++    val lrc: String? = null,
++)
++
++internal fun readPluginSourcePage(value: Scriptable): PluginSourcePage? {
++    val tracks = value.property("tracks") as? NativeArray
++    val collections = value.property("collections") as? NativeArray
++    if (tracks == null && collections == null) return null
++    if ((tracks?.length ?: 0) + (collections?.length ?: 0) > PluginSourcePage.Size) return null
++    val seen = HashSet<String>()
++    val items = tracks.rows().mapNotNull { row ->
++        val id = row.id("providerTrackId") ?: return@mapNotNull null
++        val title = row.label("title").takeIf(String::isNotEmpty) ?: return@mapNotNull null
++        if (!seen.add(id)) return@mapNotNull null
++        val duration = (row.property("durationMs") as? Number)?.toLong() ?: 0L
++        PluginSourceTrack(id, title, row.label("artist"), row.label("album"), duration.coerceIn(0L, 86_400_000L))
++    }
++    seen.clear()
++    val groups = collections.rows().mapNotNull { row ->
++        val id = row.id("id") ?: return@mapNotNull null
++        val title = row.label("title").takeIf(String::isNotEmpty) ?: return@mapNotNull null
++        val kind = row.string("kind")?.takeIf { it in CollectionKinds } ?: return@mapNotNull null
++        if (!seen.add(id)) return@mapNotNull null
++        PluginSourceCollection(id, title, kind, row.label("subtitle"))
++    }
++    return PluginSourcePage(items, (items.isNotEmpty() || groups.isNotEmpty()) && value.property("hasMore") == true, groups)
++}
++
++internal fun readPluginSourceStream(value: Scriptable): PluginSourceStream? {
++    val url = value.string("url")?.let(PluginHttp::parseAllowed)?.toASCIIString() ?: return null
++    val mimeType = value.string("mimeType")?.lowercase()?.takeIf {
++        it == "application/x-mpegurl" || it == "application/vnd.apple.mpegurl" || AudioMime.matches(it)
++    }
++    val artworkUrl = value.string("artworkUrl")?.let(PluginHttp::parseAllowed)?.toASCIIString()
++    val lrc = value.string("lrc")?.takeIf {
++        it.length in 1..32_768 && it.isNotBlank() && it.lineSequence().all { line -> line.length <= 2_048 }
++    }
++    return PluginSourceStream(url, mimeType, artworkUrl, lrc)
++}
++
++private val AudioMime = Regex("audio/[a-z0-9.+-]{1,64}")
++private val CollectionKinds = setOf("folder", "album", "playlist", "artist")
++
++private fun NativeArray?.rows(): List<Scriptable> = if (this == null) emptyList() else
++    (0 until length.toInt()).mapNotNull { ScriptableObject.getProperty(this, it) as? Scriptable }
++
++private fun Scriptable.id(key: String): String? = string(key)?.takeIf { PluginSourceTrack.isValidId(it) }
++
++private fun Scriptable.property(key: String): Any? = ScriptableObject.getProperty(this, key)
++
++private fun Scriptable.string(key: String): String? = (property(key) as? CharSequence)?.toString()
++
++private fun Scriptable.label(key: String): String =
++    string(key).orEmpty().take(200).replace('\n', ' ').replace('\r', ' ').trim()
+diff --git a/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt b/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
+index f1db3aa..b6d5824 100644
+--- a/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
++++ b/core/plugin/src/test/java/app/echo/android/plugin/PluginEngineTest.kt
+@@ -4,6 +4,7 @@ import java.io.File
+ import java.util.concurrent.CopyOnWriteArrayList
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Rule
+ import org.junit.Test
+@@ -12,6 +13,124 @@ import org.junit.rules.TemporaryFolder
+ class PluginEngineTest {
+     @get:Rule val folder = TemporaryFolder()
+ 
++    @Test
++    fun sourcesRequireBothGrantsAndResolveOnlyASelectedTrack() {
++        withEngine(FakeServices()) { engine ->
++            val id = install(engine, pagePlugin("""
++                function onSourceSearch(request) {
++                    if (request.query === "fail") throw Error("temporarily unavailable");
++                    if (request.page === 2) return { tracks: [] };
++                    return { tracks: [
++                        { providerTrackId: "one", title: request.query, artist: "Artist", durationMs: 1234 },
++                        { providerTrackId: "one", title: "duplicate" },
++                        { providerTrackId: "invalid" }
++                    ], hasMore: true };
++                }
++                function onSourceResolve(request) {
++                    return { url: request.providerTrackId === "one"
++                        ? "https://example.test/audio?token=short-lived" : "file:///private/audio.mp3",
++                        mimeType: "audio/mpeg" };
++                }
++            """, listOf("source.provider", "network")))
++            fun search(query: String = "Song", page: Int = 1): PluginSourcePage? {
++                var result: PluginSourcePage? = null
++                engine.searchSource(id, query, page) { result = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++                return result
++            }
++            fun resolve(trackId: String): PluginSourceStream? {
++                var result: PluginSourceStream? = null
++                engine.resolveSource(id, trackId) { result = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++                return result
++            }
++            engine.setGrant(id, PluginCapability.SourceProvider, true)
++            engine.setEnabled(id, true)
++            assertNull(search())
++            assertNull(resolve("one"))
++            engine.setGrant(id, PluginCapability.Network, true)
++            var root: PluginSourcePage? = null
++            engine.browseSource(id, null, 2) { root = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++            assertEquals(PluginSourcePage(emptyList(), false), root)
++            assertEquals(PluginSourcePage(listOf(PluginSourceTrack("one", "Song", "Artist", "", 1234)), true), search())
++            assertEquals(PluginSourcePage(emptyList(), false), search(page = 2))
++            assertNull(search("fail"))
++            assertTrue(engine.snapshot.plugins.single().enabled)
++            assertEquals(PluginSourceStream("https://example.test/audio?token=short-lived", "audio/mpeg"), resolve("one"))
++            assertNull(resolve("invalid"))
++            engine.setGrant(id, PluginCapability.SourceProvider, false)
++            assertNull(search())
++            assertNull(resolve("one"))
++        }
++    }
++
++    @Test
++    fun sourceCollectionsAndOptionalMediaUseTheSameBoundedContract() {
++        withEngine(FakeServices()) { engine ->
++            val id = install(engine, pagePlugin("""
++                function onSourceSearch(request) { return { tracks: [{providerTrackId: "legacy", title: "Legacy"}] }; }
++                function onSourceBrowse(request) {
++                    if (request.collectionId === null) return {
++                        collections: [
++                            {id: "album-one", title: "Album One", kind: "album", subtitle: "Artist"},
++                            {id: "album-one", title: "Duplicate", kind: "album"},
++                            {id: "invalid", title: "Unknown type", kind: "custom"}
++                        ], hasMore: true
++                    };
++                    if (request.collectionId === "full") return {tracks: new Array(request.pageSize + 1), collections: []};
++                    return {tracks: [{providerTrackId: "track-one", title: "Track One"}]};
++                }
++                function onSourceResolve(request) {
++                    return {
++                        url: "https://example.test/audio",
++                        artworkUrl: request.providerTrackId === "track-one"
++                            ? "https://example.test/cover" : "content://private/cover",
++                        lrc: request.providerTrackId === "track-one" ? "[00:01.00]First line" : new Array(32770).join("x")
++                    };
++                }
++            """, listOf("source.provider", "network")))
++            engine.setGrant(id, PluginCapability.SourceProvider, true)
++            engine.setGrant(id, PluginCapability.Network, true)
++            engine.setEnabled(id, true)
++            fun browse(collection: String?): PluginSourcePage? {
++                var value: PluginSourcePage? = null
++                engine.browseSource(id, collection, 1) { value = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++                return value
++            }
++            fun resolve(track: String): PluginSourceStream? {
++                var value: PluginSourceStream? = null
++                engine.resolveSource(id, track) { value = it }.get(5, java.util.concurrent.TimeUnit.SECONDS)
++                return value
++            }
++            assertEquals(PluginSourcePage(emptyList(), true, listOf(
++                PluginSourceCollection("album-one", "Album One", "album", "Artist"),
++            )), browse(null))
++            assertEquals("track-one", browse("album-one")?.tracks?.single()?.id)
++            assertNull(browse("full"))
++            assertEquals(PluginSourceStream("https://example.test/audio", null,
++                "https://example.test/cover", "[00:01.00]First line"), resolve("track-one"))
++            assertEquals(PluginSourceStream("https://example.test/audio", null), resolve("invalid"))
++        }
++    }
++
++    @Test
++    fun preferencesArriveBeforeEnableAndSurviveToggle() {
++        withEngine(FakeServices()) { engine ->
++            val id = install(engine, pagePlugin("""
++                var value = "unset";
++                function onSettings(values) { value = values.heading || "empty"; }
++                function onEnable() { echo.log(value); }
++            """))
++            engine.setPreferences(id, mapOf("heading" to "first"))
++            engine.setEnabled(id, true)
++            engine.flushForTest()
++            assertEquals("first", engine.snapshot.plugins.single().logs.last())
++            engine.setEnabled(id, false)
++            engine.setPreferences(id, mapOf("heading" to "second"))
++            engine.setEnabled(id, true)
++            engine.flushForTest()
++            assertEquals("second", engine.snapshot.plugins.single().logs.last())
++        }
++    }
++
+     @Test
+     fun samplePageReadsPlaybackOnlyAfterTheGrant() {
+         val services = FakeServices()
+diff --git a/core/plugin/src/test/java/app/echo/android/plugin/PluginPackageTest.kt b/core/plugin/src/test/java/app/echo/android/plugin/PluginPackageTest.kt
+index 786bfff..b753a39 100644
+--- a/core/plugin/src/test/java/app/echo/android/plugin/PluginPackageTest.kt
++++ b/core/plugin/src/test/java/app/echo/android/plugin/PluginPackageTest.kt
+@@ -31,6 +31,22 @@ class PluginPackageTest {
+         assertFalse(File(folder.root, "evil.js").exists())
+     }
+ 
++    @Test
++    fun inspectionDoesNotInstallAndLinkInstallCannotReplace() {
++        val root = folder.newFolder("plugins")
++        val original = SamplePlugin.zipBytes()
++        val preview = requireNotNull(inspectPluginPackage(root, original))
++        assertEquals("echo.sample.hello", preview.id)
++        assertTrue(root.listFiles().orEmpty().isEmpty())
++        assertTrue(installPluginPackage(root, original, onlyNew = true) is PackageInstall.Ready)
++        val script = File(File(root, preview.id), "main.js")
++        val originalScript = script.readText()
++        val replacement = zip(listOf("echo-plugin.json" to SamplePlugin.Manifest.trimIndent(), "main.js" to "replacement"))
++        val result = installPluginPackage(root, replacement, onlyNew = true) as PackageInstall.Rejected
++        assertEquals(PluginRejectReason.AlreadyInstalled, result.reason)
++        assertEquals(originalScript, script.readText())
++    }
++
+     @Test
+     fun rejectsMissingScript() {
+         val root = folder.newFolder("plugins")

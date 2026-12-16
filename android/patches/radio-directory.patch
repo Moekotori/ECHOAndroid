@@ -1,0 +1,46 @@
+--- a/core/data/src/main/java/app/echo/android/data/RadioBrowserClient.kt
++++ b/core/data/src/main/java/app/echo/android/data/RadioBrowserClient.kt
+@@ -88,18 +88,24 @@
+     }
+ 
+     companion object {
++        // Radio Browser treats an empty countrycode as a filter and drops most tag results, so blank filters are omitted.
+         fun browseUrl(server: String, query: RadioDirectoryQuery): HttpUrl = server.trimEnd('/').toHttpUrl().newBuilder()
+             .addPathSegments(RadioBrowserPolicy.SearchPath)
+-            .addQueryParameter("name", query.name.trim().take(80))
+-            .addQueryParameter("countrycode", query.countryCode.trim().uppercase().takeIf { it.matches(Regex("[A-Z]{2}")) }.orEmpty())
+-            .addQueryParameter("language", query.language.trim().take(80))
+-            .addQueryParameter("tag", query.tag.trim().take(80))
++            .addFilter("name", query.name.trim().take(80))
++            .addFilter("countrycode", query.countryCode.trim().uppercase().takeIf { it.matches(Regex("[A-Z]{2}")) }.orEmpty())
++            .addFilter("language", query.language.trim().take(80))
++            .addFilter("tag", query.tag.trim().take(80))
++            // Substring tag matches pull in unrelated stations ("jazz" inside long tag lists), so match the tag exactly.
++            .addFilter("tagExact", if (query.tag.isBlank()) "" else "true")
+             .addQueryParameter("offset", (query.page.coerceIn(0, 1000) * 20).toString())
+             .addQueryParameter("limit", "21")
+             .addQueryParameter("hidebroken", "true")
+             .addQueryParameter("order", "clickcount")
+             .addQueryParameter("reverse", "true").build()
+ 
++        private fun HttpUrl.Builder.addFilter(name: String, value: String) =
++            if (value.isEmpty()) this else addQueryParameter(name, value)
++
+         fun searchUrl(server: String, query: String): HttpUrl {
+             val origin = server.trim().trimEnd('/').toHttpUrl()
+             return origin.newBuilder()
+--- a/core/data/src/main/java/app/echo/android/data/RadioBrowserPolicy.kt
++++ b/core/data/src/main/java/app/echo/android/data/RadioBrowserPolicy.kt
+@@ -1,10 +1,11 @@
+ package app.echo.android.data
+ 
+ object RadioBrowserPolicy {
++    // fi1 and at1 have been retired (TLS fails, absent from the SRV record); de2 still serves the API.
+     val Servers = listOf(
+         "https://de1.api.radio-browser.info",
++        "https://de2.api.radio-browser.info",
+         "https://fi1.api.radio-browser.info",
+-        "https://at1.api.radio-browser.info",
+     )
+     const val MaxServerAttempts = 2
+     const val MaxResults = 25

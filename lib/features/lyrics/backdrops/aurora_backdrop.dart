@@ -1,0 +1,324 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../design/colors.dart';
+import '../../../design/grain.dart';
+import '../../../design/motion.dart';
+import '../lyrics_backdrop.dart';
+import '../lyrics_surface.dart';
+import 'cover_palette.dart';
+
+/// 流光：从封面取四种颜色，按深浅分成深底、中调、亮调、光四层，在整个播放页后面
+/// 融成持续流动的网格渐变（类似 Apple Music）。
+///
+/// 由 `shaders/aurora_mesh.frag` 逐像素计算：六团色块游动、整片场慢慢摆转、两层坐标扭曲让交界像液体卷动，
+/// 混色后补回彩度（互补色交界不发灰），按柔和曲线压亮度保证白字可读。着色器加载失败时退回几团径向渐变。
+/// 播放时一眼能看出在流动（色块一圈约二十秒），暂停时减速到约五分之一；每换一句歌词轻轻胀一下。
+/// 换歌时颜色在一秒多里渐变过去。约 30 fps 重绘，关闭动画时只画静止的一帧；页面被盖住时 Ticker 随 TickerMode 停走。
+class AuroraBackdrop extends LyricsBackdrop {
+  const AuroraBackdrop();
+
+  /// 背景总是偏暗的彩色，控件统一用白色系，不随应用深浅色。
+  static const chrome = EchoColors(
+    brightness: Brightness.dark,
+    bg: Color(0xFF15111C),
+    surface: Color(0x24FFFFFF),
+    surfaceHigh: Color(0x33FFFFFF),
+    fg: Color(0xFFFFFFFF),
+    fg2: Color(0xB8FFFFFF),
+    fg3: Color(0x80FFFFFF),
+    line: Color(0x1FFFFFFF),
+    hair: Color(0x2EFFFFFF),
+    glass: Color(0x2EFFFFFF),
+    glassLine: Color(0x24FFFFFF),
+    dockShadow: Color(0x66000000),
+  );
+
+  @override
+  bool get coversPlayer => true;
+
+  @override
+  LyricsSurface surface(EchoColors colors, double hue) => LyricsSurface(
+    ink: const Color(0xFFFFFFFF),
+    dim: const Color(0xFFFFFFFF),
+    accent: HSLColor.fromAHSL(1, hue % 360, .9, .82).toColor(),
+    chrome: chrome,
+  );
+
+  @override
+  Widget build(BuildContext context, LyricsBackdropScene scene) =>
+      IgnorePointer(child: _AuroraField(scene: scene));
+}
+
+class _AuroraField extends StatefulWidget {
+  const _AuroraField({required this.scene});
+  final LyricsBackdropScene scene;
+
+  @override
+  State<_AuroraField> createState() => _AuroraFieldState();
+}
+
+class _AuroraFieldState extends State<_AuroraField>
+    with SingleTickerProviderStateMixin {
+  final _field = _Field();
+  late final Ticker _ticker = createTicker(_tick);
+  Duration _last = Duration.zero;
+  double _sincePaint = 0;
+
+  /// 0 停住，1 正常流速；跟随播放状态缓动，不突然停。
+  double _speed = 1;
+
+  /// 网格渐变着色器；加载完成前和加载失败时用径向渐变画。
+  ui.FragmentShader? _shader;
+
+  @override
+  void initState() {
+    super.initState();
+    Grain.ensure();
+    unawaited(
+      _MeshShader.program.then((program) {
+        if (!mounted || program == null) return;
+        setState(() => _shader = program.fragmentShader());
+      }),
+    );
+    _field.setColors(CoverPalette.fromHue(widget.scene.cover.hue), now: true);
+    _loadPalette();
+    widget.scene.line.addListener(_onLine);
+    _speed = widget.scene.playing ? 1 : 0;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (Motion.reduced(context)) {
+      if (_ticker.isActive) _ticker.stop();
+      _field.notify();
+    } else if (!_ticker.isActive) {
+      _ticker.start();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_AuroraField old) {
+    super.didUpdateWidget(old);
+    if (old.scene.line != widget.scene.line) {
+      old.scene.line.removeListener(_onLine);
+      widget.scene.line.addListener(_onLine);
+    }
+    if (old.scene.cover != widget.scene.cover) {
+      _setColors(CoverPalette.fromHue(widget.scene.cover.hue));
+      _loadPalette();
+    }
+  }
+
+  void _loadPalette() {
+    final cover = widget.scene.cover;
+    unawaited(
+      CoverPalette.of(cover).then((colors) {
+        if (!mounted || colors == null || widget.scene.cover != cover) return;
+        _setColors(colors);
+      }),
+    );
+  }
+
+  /// 动画时钟在走就渐变过去；关闭动画时时钟停着，直接换色并重画这一帧。
+  void _setColors(List<Color> colors) {
+    final still = !_ticker.isActive;
+    _field.setColors(colors, now: still);
+    if (still) _field.notify();
+  }
+
+  void _onLine() => _field.kick = 1;
+
+  void _tick(Duration elapsed) {
+    final dt = ((elapsed - _last).inMicroseconds / 1000).clamp(0.0, 64.0);
+    _last = elapsed;
+    final target = widget.scene.playing ? 1.0 : 0.0;
+    _speed += (target - _speed) * math.min(1, dt / 900);
+    // phase 以秒计、播放时快 1.25 倍；暂停时保留约五分之一的流速，背景不会像卡住。
+    _field
+      ..phase += dt / 1000 * 1.25 * (.2 + .8 * _speed)
+      ..kick = math.max(0, _field.kick - dt / 1100)
+      ..blend = math.min(1, _field.blend + dt / 1400);
+    _sincePaint += dt;
+    // 背景动得慢，30 fps 足够，省一半重绘。
+    if (_sincePaint >= 32) {
+      _sincePaint = 0;
+      _field.notify();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.scene.line.removeListener(_onLine);
+    _ticker.dispose();
+    _shader?.dispose();
+    _field.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shader = _shader;
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: shader == null
+            ? _AuroraPainter(_field)
+            : _MeshPainter(_field, shader),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+/// 着色器程序全应用只加载一次。
+abstract final class _MeshShader {
+  static final Future<ui.FragmentProgram?> program =
+      ui.FragmentProgram.fromAsset(
+        'shaders/aurora_mesh.frag',
+      ).then<ui.FragmentProgram?>((p) => p, onError: (Object _) => null);
+}
+
+/// 着色器版：一次 drawRect，逐像素在 GPU 上混色，不做模糊。
+class _MeshPainter extends CustomPainter {
+  _MeshPainter(this.field, this.shader) : super(repaint: field);
+  final _Field field;
+  final ui.FragmentShader shader;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final colors = field.colors;
+    if (colors.isEmpty || size.isEmpty) return;
+    shader
+      ..setFloat(0, size.width)
+      ..setFloat(1, size.height)
+      ..setFloat(2, field.phase)
+      ..setFloat(3, Curves.easeOut.transform(field.kick));
+    for (var i = 0; i < 4; i++) {
+      final c = colors[i % colors.length];
+      shader
+        ..setFloat(4 + i * 3, c.r)
+        ..setFloat(5 + i * 3, c.g)
+        ..setFloat(6 + i * 3, c.b);
+    }
+    canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_MeshPainter old) =>
+      old.field != field || old.shader != shader;
+}
+
+/// 背景的可变状态，画笔据此重绘。
+class _Field extends ChangeNotifier {
+  List<Color> _from = const [], _to = const [];
+  double phase = 0, kick = 0, blend = 1;
+
+  /// 颜色先排成由深到亮的四层，着色器按层安排位置；渐变时同一层对同一层过渡。
+  void setColors(List<Color> colors, {bool now = false}) {
+    final layered = CoverPalette.layered(colors);
+    _from = now || _to.isEmpty ? layered : this.colors;
+    _to = layered;
+    blend = now ? 1 : 0;
+  }
+
+  List<Color> get colors {
+    final t = Curves.easeInOut.transform(blend);
+    return [
+      for (var i = 0; i < _to.length; i++)
+        Color.lerp(_from[i % _from.length], _to[i], t)!,
+    ];
+  }
+
+  void notify() => notifyListeners();
+}
+
+/// 退路：几团径向渐变叠成的流光，着色器不可用时使用。
+class _AuroraPainter extends CustomPainter {
+  _AuroraPainter(this.field)
+    : super(repaint: Listenable.merge([field, Grain.image]));
+  final _Field field;
+
+  /// 每团光：基准位置（相对宽高）、半径（相对长边）、取第几层颜色（0 最深）、游动频率。
+  /// 亮的在上半页，深的沉在底部。
+  static const _blobs = [
+    (.12, .12, .62, 2, .9, 1.1),
+    (.92, .26, .56, 1, 1.2, .8),
+    (.22, .58, .60, 1, .7, 1.3),
+    (.84, .80, .58, 0, 1.05, .95),
+    (.40, .96, .50, 0, 1.3, .7),
+  ];
+
+  /// 亮色高光团，用滤色叠上去，给背景一点透光感。
+  static const _sheen = (.62, .40, .44, 3, 1.5, 1.15);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final colors = field.colors;
+    if (colors.isEmpty) return;
+    final side = size.longestSide;
+    // 径向渐变版按约半分钟一圈游动。
+    final ph = field.phase * .18;
+    final kick = Curves.easeOut.transform(field.kick);
+
+    // 底色：最深的一层再压暗，不留死黑。
+    canvas.drawRect(
+      rect,
+      Paint()..color = Color.lerp(colors[0], const Color(0xFF05040A), .45)!,
+    );
+
+    // 整片光斑绕中心极慢地转，再各自沿李萨如轨迹游动。
+    canvas
+      ..save()
+      ..translate(size.width / 2, size.height / 2)
+      ..rotate(math.sin(ph * .35) * .5)
+      ..translate(-size.width / 2, -size.height / 2);
+    for (var i = 0; i <= _blobs.length; i++) {
+      final sheen = i == _blobs.length;
+      final (bx, by, r, ci, fx, fy) = sheen ? _sheen : _blobs[i];
+      final c = colors[ci % colors.length];
+      final center = Offset(
+        size.width * (bx + .24 * math.sin(ph * fx + i * 1.7)),
+        size.height * (by + .16 * math.cos(ph * fy + i * 2.3)),
+      );
+      final radius =
+          side * r * (1 + .07 * kick) * (1 + .06 * math.sin(ph * 1.3 + i));
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..blendMode = sheen ? BlendMode.screen : BlendMode.srcOver
+          ..shader = RadialGradient(
+            colors: [
+              c.withValues(alpha: sheen ? .62 + .2 * kick : .95),
+              c.withValues(alpha: sheen ? .22 : .58),
+              c.withValues(alpha: 0),
+            ],
+            stops: const [0, .38, 1],
+          ).createShader(Rect.fromCircle(center: center, radius: radius)),
+      );
+    }
+    canvas.restore();
+
+    // 压暗：上浅下深，底部控件和歌词都要白字可读。
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x1A000000), Color(0x2E000000), Color(0x6B000000)],
+          stops: [0, .5, 1],
+        ).createShader(rect),
+    );
+    Grain.paint(canvas, rect, opacity: .1);
+  }
+
+  @override
+  bool shouldRepaint(_AuroraPainter old) => old.field != field;
+}

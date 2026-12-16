@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feature_library_albums_e68c2b">"专辑"</string>
+    <string name="feature_library_artists_1e19fb">"艺术家"</string>
+    <string name="feature_library_folders_cc514a">"文件夹"</string>
+    <string name="feature_library_genres_8c2a11">"曲风"</string>
+    <string name="feature_library_liked_c8ac9d">"喜欢"</string>
+    <string name="feature_library_liked_songs_8d6245">"喜欢的歌曲"</string>
+    <string name="feature_library_playlists_56bf76">"歌单"</string>
+    <string name="feature_library_smart_added">最近加入</string>
+    <string name="feature_library_smart_frequent">常听</string>
+    <string name="feature_library_smart_never">从未播放</string>
+    <string name="feature_library_smart_recent">最近在听</string>
+    <string name="feature_library_songs_107b60">"歌曲"</string>
+    <string name="feature_library_unknown_path_e282e8">"未知路径"</string>
+    <string name="library_track_count">%1$d 首</string>
+    <string name="radio_title">电台</string>
+    <string name="echo_shared_audio_restore_skipped">已跳过无法访问的分享音频。请从原应用重新打开。</string>
+</resources>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_widget_mini">ミニ</string>
+    <string name="echo_widget_cover">ジャケット</string>
+    <string name="echo_widget_control">再生操作</string>
+    <string name="echo_widget_standard">標準</string>
+    <string name="echo_widget_lyrics">歌詞</string>
+    <string name="echo_widget_large">大</string>
+    <string name="echo_widget_mini_desc">ジャケット、曲名、再生ボタンを1行に表示</string>
+    <string name="echo_widget_cover_desc">アルバムのジャケットと再生ボタンを表示</string>
+    <string name="echo_widget_control_desc">小さなジャケットと前の曲・再生・次の曲ボタンを表示</string>
+    <string name="echo_widget_standard_desc">ジャケット、音質、再生位置、再生操作を表示</string>
+    <string name="echo_widget_lyrics_desc">現在と次の歌詞を表示</string>
+    <string name="echo_widget_large_desc">すべての再生操作とキューの次の曲を表示</string>
+    <string name="echo_widget_idle_title">ECHO</string>
+    <string name="echo_widget_idle_subtitle">タップしてライブラリを開く</string>
+    <string name="echo_widget_this_phone">この端末</string>
+    <string name="echo_widget_no_history">再生履歴はありません</string>
+    <string name="echo_widget_up_next">次に再生</string>
+    <string name="echo_widget_remote_queue">%1$s の再生キュー</string>
+    <string name="echo_widget_lyrics_empty">曲を再生するとここに歌詞が表示されます</string>
+    <string name="echo_widget_lyrics_open">ECHO を開いて歌詞を読み込む</string>
+    <string name="echo_widget_lyrics_none">この曲の歌詞はありません</string>
+    <string name="echo_widget_play">再生</string>
+    <string name="echo_widget_pause">一時停止</string>
+    <string name="echo_widget_next">次の曲</string>
+    <string name="echo_widget_previous">前の曲</string>
+    <string name="echo_widget_favorite">お気に入り</string>
+    <string name="echo_widget_repeat">リピート</string>
+</resources>

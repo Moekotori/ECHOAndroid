@@ -1,0 +1,258 @@
+diff --git a/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp b/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
+index f8739df..513ca5c 100644
+--- a/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
++++ b/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
+@@ -60,6 +60,13 @@ struct Writer {
+     uint8_t feedback_ep;
+     int feedback_max;
+     int64_t feedback_retry_ns;
++    int64_t feedback_active_since_ns;
++    int64_t feedback_last_valid_ns;
++    int64_t feedback_mismatch_since_ns;
++    int64_t feedback_last_mismatch_ns;
++    int64_t feedback_mismatch_q16;
++    int feedback_mismatch_reports;
++    bool feedback_stale;
+     struct UrbSlot slots[URB_COUNT];
+     struct UrbSlot feedback_slots[FEEDBACK_URB_COUNT];
+     int64_t submitted_frames;
+@@ -110,10 +117,15 @@ static int is_fatal_urb_status(int status) {
+     return status == -ENODEV || status == -ESHUTDOWN || status == -ENOENT || status == -EPERM;
+ }
+ 
++static bool feedback_rate_matches(const Writer* writer, int64_t measured) {
++    // A one-sample allowance per microframe lets adjacent clock families
++    // (for example 44.1 vs 48 kHz) pass on high-speed endpoints.
++    const int64_t slack = writer->nominal_q16 / 50;
++    return measured > 0 && measured >= writer->nominal_q16 - slack && measured <= writer->nominal_q16 + slack;
++}
++
+ static bool feedback_fits(const Writer* writer, int64_t measured) {
+-    const int64_t slack = 1LL << 16;
+-    return measured > 0 && measured >= writer->nominal_q16 - slack &&
+-           measured <= writer->nominal_q16 + slack &&
++    return feedback_rate_matches(writer, measured) &&
+            measured * writer->service_interval <= ((int64_t)writer->max_frames_per_packet << 16);
+ }
+ 
+@@ -151,9 +163,58 @@ static int64_t normalize_feedback(Writer* writer, int64_t measured) {
+     return measured;
+ }
+ 
+-static void apply_feedback(Writer* writer, const uint8_t* data, int length) {
++static constexpr int64_t kFeedbackStaleNs = 1000000000LL;
++static constexpr int64_t kFeedbackMismatchNs = 750000000LL;
++static constexpr int kFeedbackMismatchReports = 4;
++
++static void reset_feedback_health(Writer* writer) {
++    writer->feedback_active_since_ns = 0;
++    writer->feedback_mismatch_reports = 0;
++    writer->feedback_stale = false;
++}
++
++static void observe_feedback_health(Writer* writer, int64_t now) {
++    if (writer->feedback_ep == 0 || !writer->metrics.active) return;
++    if (writer->feedback_active_since_ns == 0) writer->feedback_active_since_ns = now;
++    const int64_t valid_since = writer->feedback_last_valid_ns > writer->feedback_active_since_ns
++        ? writer->feedback_last_valid_ns : writer->feedback_active_since_ns;
++    if (!writer->feedback_stale && now - valid_since >= kFeedbackStaleNs) {
++        // A silent feedback endpoint can recover. Keep pacing at the last valid rate.
++        writer->feedback_stale = true;
++        writer->metrics.error(10, ETIMEDOUT);
++    }
++}
++
++static void note_feedback_mismatch(Writer* writer, int64_t raw, int64_t now) {
++    const int64_t rate = writer->feedback_scale_known ? shift_feedback(raw, writer->feedback_shift) : raw;
++    const int64_t plausible_slack = writer->nominal_q16 / 8;
++    if (!writer->metrics.active || rate < writer->nominal_q16 - plausible_slack ||
++            rate > writer->nominal_q16 + plausible_slack || feedback_rate_matches(writer, rate)) {
++        writer->feedback_mismatch_reports = 0;
++        return;
++    }
++    const int64_t cluster_slack = writer->nominal_q16 / 100;
++    if (writer->feedback_mismatch_reports == 0 || now - writer->feedback_last_mismatch_ns >= kFeedbackStaleNs ||
++            rate < writer->feedback_mismatch_q16 - cluster_slack ||
++            rate > writer->feedback_mismatch_q16 + cluster_slack) {
++        writer->feedback_mismatch_reports = 0;
++        writer->feedback_mismatch_since_ns = now;
++        writer->feedback_mismatch_q16 = rate;
++    }
++    writer->feedback_last_mismatch_ns = now;
++    ++writer->feedback_mismatch_reports;
++    if (writer->feedback_mismatch_reports >= kFeedbackMismatchReports &&
++            now - writer->feedback_mismatch_since_ns >= kFeedbackMismatchNs) {
++        writer->transfer_error = 1;
++        writer->metrics.error(11, ERANGE);
++    }
++}
++
++static void apply_feedback(Writer* writer, const uint8_t* data, int length, int64_t now = monotonic_ns()) {
++    if (length == 0) return; // An empty poll contains no rate report.
+     if (data == nullptr || length < 3) {
+         writer->feedback_shift_votes = 0;
++        writer->feedback_mismatch_reports = 0;
+         ++writer->metrics.invalid_feedback;
+         writer->metrics.error(7, EPROTO);
+         return;
+@@ -165,8 +226,12 @@ static void apply_feedback(Writer* writer, const uint8_t* data, int length) {
+         writer->feedback_shift_votes = 0;
+         ++writer->metrics.invalid_feedback;
+         writer->metrics.error(7, ERANGE);
++        note_feedback_mismatch(writer, raw, now);
+     } else if (measured > 0) {
+         writer->feedback_q16 = (writer->feedback_q16 * 3 + measured) / 4;
++        writer->feedback_last_valid_ns = now;
++        writer->feedback_stale = false;
++        writer->feedback_mismatch_reports = 0;
+     }
+ }
+ 
+@@ -263,21 +328,20 @@ static void reap(Writer* writer) {
+             if (writer->feedback_slots[i].urb == urb) {
+                 writer->feedback_slots[i].in_flight = 0;
+                 if (writer->metrics.discarding) break;
++                const int packet_status = urb->iso_frame_desc[0].status;
++                if (is_fatal_urb_status(urb->status) || is_fatal_urb_status(packet_status)) writer->fatal = 1;
++                if (writer->transfer_error) break;
+                 ++writer->metrics.feedback_urbs;
+                 if (urb->status != 0) writer->metrics.error(5, urb->status);
+-                if (urb->iso_frame_desc[0].status != 0 || urb->status != 0) {
++                if (packet_status != 0 || urb->status != 0) {
+                     ++writer->metrics.feedback_packet_errors;
+-                    writer->metrics.error(6, urb->iso_frame_desc[0].status != 0 ?
+-                        urb->iso_frame_desc[0].status : urb->status);
+-                }
+-                if (is_fatal_urb_status(urb->status)) {
+-                    writer->fatal = 1;
+-                    break;
++                    writer->metrics.error(6, packet_status != 0 ? packet_status : urb->status);
+                 }
+-                if (urb->status == 0 && urb->iso_frame_desc[0].status == 0) {
++                if (writer->fatal) break;
++                if (urb->status == 0 && packet_status == 0) {
+                     const unsigned int actual = urb->iso_frame_desc[0].actual_length;
+                     apply_feedback(writer, writer->feedback_slots[i].buffer,
+-                                   actual <= (unsigned int)writer->feedback_max ? (int)actual : 0);
++                                   actual <= (unsigned int)writer->feedback_max ? (int)actual : -1);
+                 } else {
+                     writer->feedback_shift_votes = 0;
+                 }
+@@ -288,8 +352,10 @@ static void reap(Writer* writer) {
+     }
+     if (writer->metrics.discarding || writer->fatal || writer->transfer_error) return;
+     const bool out_pending = writer->submitted_frames != writer->completed_frames;
+-    if (!out_pending && writer->feedback_retry_ns == 0) return;
++    const bool watch_feedback = writer->feedback_ep != 0 && writer->metrics.active;
++    if (!out_pending && writer->feedback_retry_ns == 0 && !watch_feedback) return;
+     const int64_t now = monotonic_ns();
++    if (watch_feedback) observe_feedback_health(writer, now);
+     if (writer->feedback_retry_ns != 0 && now >= writer->feedback_retry_ns) {
+         writer->feedback_retry_ns = 0;
+         for (int i = 0; i < FEEDBACK_URB_COUNT; ++i) {
+@@ -669,6 +735,8 @@ Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeFlush(JNIEnv*, jclass,
+     writer->feedback_scale_known = false;
+     writer->feedback_shift_votes = 0;
+     writer->feedback_retry_ns = 0;
++    writer->feedback_last_valid_ns = 0;
++    reset_feedback_health(writer);
+     writer->submitted_frames = 0;
+     writer->completed_frames = 0;
+     writer->audio_completed_frames = 0;
+@@ -710,7 +778,12 @@ extern "C" JNIEXPORT void JNICALL
+ Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeSetPlaybackActive(
+         JNIEnv*, jclass, jlong handle, jboolean active) {
+     auto* writer = reinterpret_cast<Writer*>(handle);
+-    if (writer != nullptr) writer->metrics.set_active(active);
++    if (writer == nullptr) return;
++    if (writer->metrics.active != active) {
++        reset_feedback_health(writer);
++        if (active && writer->feedback_ep != 0) writer->feedback_active_since_ns = monotonic_ns();
++    }
++    writer->metrics.set_active(active);
+ }
+ 
+ extern "C" JNIEXPORT void JNICALL
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbTransferSnapshot.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbTransferSnapshot.kt
+index 94df1ac..bbee29d 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbTransferSnapshot.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbTransferSnapshot.kt
+@@ -27,6 +27,7 @@ data class UsbTransferSnapshot(
+                 1 -> "submit"; 2 -> "reap"; 3 -> "audio-urb"; 4 -> "audio-packet"
+                 5 -> "feedback-urb"; 6 -> "feedback-packet"; 7 -> "feedback-value"
+                 8 -> "out-timeout"; 9 -> "cancel-timeout"
++                10 -> "feedback-stale"; 11 -> "feedback-clock-mismatch"
+                 else -> null
+             }
+             return UsbTransferSnapshot(values[0], values[1].takeIf { it >= 0 }, values[2],
+diff --git a/core/usb-audio/src/test/cpp/run_native_regressions.py b/core/usb-audio/src/test/cpp/run_native_regressions.py
+index 93bf219..15073d0 100644
+--- a/core/usb-audio/src/test/cpp/run_native_regressions.py
++++ b/core/usb-audio/src/test/cpp/run_native_regressions.py
+@@ -183,12 +183,22 @@ int main() {
+   const uint8_t per_service_interval[]={0,0,24,0};
+   apply_feedback(&f.w,per_service_interval,4);
+   assert(!f.w.feedback_scale_known);
++  apply_feedback(&f.w,per_service_interval,0); // Empty polls carry no evidence about units.
+   apply_feedback(&f.w,per_service_interval,4);
+   assert(f.w.feedback_scale_known && f.w.feedback_shift==-2 && next_packet_samples(&f.w)==24);
+   const uint8_t per_microframe[]={0,0,6,0};
+   apply_feedback(&f.w,per_microframe,4);
+   assert(f.w.metrics.invalid_feedback==1 && f.w.feedback_shift==-2);
+  }
++ {
++  Fixture f(44100,1);
++  const uint8_t previous_48000[]={0,0,6,0};
++  apply_feedback(&f.w,previous_48000,4);
++  assert(!f.w.feedback_scale_known && f.w.metrics.invalid_feedback==1);
++  const uint8_t current_44100[]={51,131,5,0};
++  apply_feedback(&f.w,current_44100,4);
++  assert(f.w.feedback_scale_known && f.w.feedback_q16==f.w.nominal_q16);
++ }
+  {
+   Fixture f(48000,1);
+   const uint8_t legacy_per_frame[]={0,0,12}; // 48 samples per frame in 10.14, on a HS bus.
+@@ -205,7 +215,7 @@ int main() {
+ }
+ '''
+ code = (preamble + (Path(__file__).resolve().parents[2] / 'main/cpp/usb_transfer_metrics.h').read_text().replace('#pragma once', '') + section('struct UrbSlot', 'static size_t urb_alloc_size') + stubs
+-        + section('static bool feedback_fits', 'static int submit_urb')
++        + section('static bool feedback_rate_matches', 'static int submit_urb')
+         + section('static int bus_packets_per_second', 'extern "C" JNIEXPORT jlong JNICALL')
+         + section('extern "C" JNIEXPORT jint JNICALL\nJava_app_echo_android_usbaudio_UsbIsochronousNative_nativeWrite',
+                   'extern "C" JNIEXPORT void JNICALL\nJava_app_echo_android_usbaudio_UsbIsochronousNative_nativePrime')
+diff --git a/core/usb-audio/src/test/cpp/run_transport_diagnostics.py b/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
+index d08cf5d..fa06000 100644
+--- a/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
++++ b/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
+@@ -177,6 +177,30 @@ int main() {
+  assert(writer->feedback_slots[0].feedback_submit_failures==FEEDBACK_RETRY_LIMIT+1);
+  stop(handle);
+ 
++ handle=create(0x81);assert(handle);writer=(Writer*)handle;
++ Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeSetPlaybackActive(&env,nullptr,handle,true);
++ const int64_t now=monotonic_ns();
++ const uint8_t expected_48000[]={0,0,6,0};
++ const uint8_t previous_44100[]={51,131,5,0};
++ apply_feedback(writer,expected_48000,4,now);
++ apply_feedback(writer,previous_44100,0,now+100000000);
++ observe_feedback_health(writer,now+kFeedbackStaleNs-1);
++ assert(snapshot(handle)[14]==0);
++ observe_feedback_health(writer,now+kFeedbackStaleNs+1);
++ assert(snapshot(handle)[14]==10 && writer->feedback_q16==writer->nominal_q16);
++ assert(!can_restart(handle) && write(handle,pcm)==192);
++ apply_feedback(writer,expected_48000,4,now+2*kFeedbackStaleNs+2);
++ assert(!writer->feedback_stale);
++ for(int i=0;i<kFeedbackMismatchReports-1;i++)
++  apply_feedback(writer,previous_44100,4,now+3*kFeedbackStaleNs+i*100000000LL);
++ assert(!can_restart(handle) && writer->feedback_q16==writer->nominal_q16);
++ apply_feedback(writer,expected_48000,4,now+3*kFeedbackStaleNs+300000000);
++ assert(writer->feedback_mismatch_reports==0);
++ for(int i=0;i<kFeedbackMismatchReports;i++)
++  apply_feedback(writer,previous_44100,4,now+4*kFeedbackStaleNs+i*250000000LL);
++ assert(can_restart(handle) && snapshot(handle)[14]==11 && write(handle,pcm)==-1);
++ stop(handle);
++
+  // Nominal 48 kHz fits exactly. Reject both an implausible rate and a rate
+  // that is plausible but exceeds this alternate setting's packet capacity.
+  handle=Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCreate(

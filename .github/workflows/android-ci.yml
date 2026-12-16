@@ -1,0 +1,77 @@
+name: Android CI
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+          pub-cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Android toolchain
+        run: sdkmanager 'platforms;android-37.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+
+      - name: Analyze Dart
+        run: flutter analyze --no-pub
+
+      - name: Run Flutter tests
+        run: flutter test --no-pub
+
+      - name: Build ARMv7 and ARM64 debug APKs
+        run: flutter build apk --debug --no-pub --split-per-abi --target-platform android-arm,android-arm64
+
+      - name: Check each APK has its Flutter engine and audio libraries
+        working-directory: build/app/outputs/flutter-apk
+        run: |
+          for abi in armeabi-v7a arm64-v8a; do
+            unzip -tq "app-${abi}-debug.apk" "lib/${abi}/libflutter.so" "lib/${abi}/libdartjni.so" \
+              "lib/${abi}/libecho_dsp.so" "lib/${abi}/libffmpegJNI.so" \
+              "lib/${abi}/libecho_usb_isoc.so"
+          done
+
+      - name: Upload ARMv7 debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: echo-android-armv7-debug
+          path: build/app/outputs/flutter-apk/app-armeabi-v7a-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+      - name: Upload ARM64 debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: echo-android-arm64-debug
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

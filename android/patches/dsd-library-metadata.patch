@@ -1,0 +1,719 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt b/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoDsdMetadata.kt
+@@ -7,6 +7,8 @@
+ internal data class EchoDsdScanInfo(
+     val durationMs: Long,
+     val sampleRateHz: Int,
++    val channelCount: Int,
++    val mimeType: String,
+     val tags: AudioTagFields? = null,
+     val compressed: Boolean = false,
+ )
+@@ -14,6 +16,13 @@
+ internal object EchoDsdMetadata {
+     fun isDsd(mimeType: String?, uriOrName: String?): Boolean =
+         LibraryPlaybackSupport.isDsd(mimeType, uriOrName)
++
++    const val DstMime = "audio/x-dff-dst"
++    const val WavPackMime = "audio/x-wavpack-dsd"
++    internal const val MaxSourceRateHz = 49_152_000
++
++    fun read(prefix: ByteArray, input: InputStream): EchoDsdScanInfo? =
++        read(PrefixBytes(prefix, prefix.size, input))
+ 
+     fun read(input: InputStream): EchoDsdScanInfo? {
+         val header = ByteArray(92)
+@@ -41,20 +50,23 @@
+         val channels = u32le(header, 52).toInt()
+         if (channels !in 1..6) return null
+         val dsdRateHz = u32le(header, 56).toInt()
+-        if (dsdRateHz < 8 || dsdRateHz % 8 != 0) return null
++        if (dsdRateHz !in 8000..MaxSourceRateHz || dsdRateHz % 8 != 0) return null
+         val bits = u32le(header, 60).toInt()
+         if (bits != 1 && bits != 8) return null
+         val sampleCount = u64le(header, 64)
+-        if (sampleCount <= 0L) return null
+-        val durationMs = (sampleCount * 1000L) / dsdRateHz
++        val fileSize = u64le(header, 12)
++        val dataChunkSize = u64le(header, 84)
++        if (sampleCount <= 0L || fourcc(header, 80) != "data" ||
++            fileSize < 92L || dataChunkSize !in 13L..(fileSize - 80L)) return null
++        val bytesPerChannel = (dataChunkSize - 12L) / channels
++        if ((sampleCount - 1L) / 8L >= bytesPerChannel) return null
++        val durationMs = sampleCount / dsdRateHz * 1000L + sampleCount % dsdRateHz * 1000L / dsdRateHz
+         val id3Offset = u64le(header, 20)
+-        var tags: AudioTagFields? = null
+-        if (id3Offset >= 92L) {
+-            if (skipExact(rest, id3Offset - 92L)) {
+-                tags = readLocalAudioTags(rest)
+-            }
+-        }
+-        return EchoDsdScanInfo(durationMs = durationMs, sampleRateHz = dsdRateHz, tags = tags)
++        val tags = if (id3Offset >= 80L + dataChunkSize && id3Offset <= fileSize - 10L &&
++            skipExact(rest, id3Offset - 92L)) {
++            readDsdId3(rest)
++        } else null
++        return EchoDsdScanInfo(durationMs, dsdRateHz, channels, "audio/dsf", tags)
+     }
+ 
+     private fun readDff(input: InputStream): EchoDsdScanInfo? {
+@@ -66,7 +78,9 @@
+         var dataSize = -1L
+         var compressed = false
+         var dstDurationMs: Long? = null
+-        var tags: AudioTagFields? = null
++        var id3Tags: AudioTagFields? = null
++        var propertyTags: AudioTagFields? = null
++        var informationTags: AudioTagFields? = null
+         var chunks = 0
+         while (chunks < 64 && remaining >= 12L) {
+             chunks++
+@@ -87,7 +101,7 @@
+                         if (prop.channels > 0) channels = prop.channels
+                         if (prop.dsdRateHz > 0) dsdRateHz = prop.dsdRateHz
+                         compressed = compressed || prop.compressed
+-                        tags = mergeAudioTags(preferred = tags, fallback = prop.tags)
++                        propertyTags = mergeAudioTags(propertyTags, prop.tags)
+                     }
+                 }
+                 "DSD " -> {
+@@ -106,12 +120,19 @@
+                     dstDurationMs = u32be(frameInfo, 12) * 1000L / frameRate
+                     if (!skipExact(input, padded - 18L)) return null
+                 }
+-                "ID3 " -> {
++                "DIIN" -> {
++                    if (size in 12L..MaxDffInformationBytes) {
++                        val payload = input.readExact(size.toInt()) ?: return null
++                        informationTags = mergeAudioTags(informationTags, readDffInformation(payload))
++                        if (!skipExact(input, padded - size)) return null
++                    } else if (!skipExact(input, padded)) return null
++                }
++                "ID3 ", "ID3\u0000" -> {
+                     if (size in 10L..64L * 1024 * 1024) {
+                         val slice = TagSliceInput(input, size)
+-                        tags = mergeAudioTags(
+-                            preferred = tags,
+-                            fallback = readLocalAudioTags(slice),
++                        id3Tags = mergeAudioTags(
++                            preferred = id3Tags,
++                            fallback = readDsdId3(slice),
+                         )
+                         if (!slice.skipTagBytes(slice.remaining)) return null
+                         if (padded > size && !skipExact(input, padded - size)) return null
+@@ -122,14 +143,48 @@
+                 else -> if (!skipExact(input, padded)) return null
+             }
+         }
+-        if (channels !in 1..6 || dsdRateHz < 8 || dsdRateHz % 8 != 0 || dataSize <= 0L) return null
++        if (channels !in 1..6 || dsdRateHz !in 8000..MaxSourceRateHz || dsdRateHz % 8 != 0 || dataSize <= 0L) return null
++        if (!compressed && dataSize % channels != 0L) return null
+         val durationMs = if (compressed) dstDurationMs ?: return null else ((dataSize / channels) * 8000L) / dsdRateHz
+         return EchoDsdScanInfo(
+             durationMs = durationMs,
+             sampleRateHz = dsdRateHz,
+-            tags = tags,
++            channelCount = channels,
++            mimeType = if (compressed) DstMime else "audio/dff",
++            tags = mergeAudioTags(mergeAudioTags(id3Tags, propertyTags), informationTags),
+             compressed = compressed,
+         )
++    }
++
++    private fun readDsdId3(input: InputStream): AudioTagFields? {
++        val signature = input.readExact(3) ?: return null
++        if (signature.decodeToString() != "ID3") return null
++        return readLocalAudioTags(PrefixBytes(signature, signature.size, input))
++    }
++
++    private const val MaxDffInformationBytes = 256L * 1024
++
++    private fun readDffInformation(data: ByteArray): AudioTagFields? {
++        var offset = 0
++        var title = ""
++        var artist = ""
++        while (offset + 12 <= data.size) {
++            val id = fourcc(data, offset)
++            val size = u64be(data, offset + 4)
++            val start = offset + 12
++            if (size !in 0L..(data.size - start).toLong()) break
++            if (id == "DITI" || id == "DIAR") {
++                if (size < 4) break
++                val length = u32be(data, start)
++                if (length in 1L..minOf(size - 4L, 16_384L)) {
++                    val text = decodeLegacyTagText(data.copyOfRange(start + 4, start + 4 + length.toInt()))
++                    if (id == "DITI") title = text.orEmpty() else artist = text.orEmpty()
++                }
++            }
++            offset = start + (size + (size and 1L)).toInt()
++        }
++        if (title.isBlank() && artist.isBlank()) return null
++        return AudioTagFields(title, artist, null, null, null, null, null)
+     }
+ 
+     private data class DffProp(
+@@ -157,7 +212,7 @@
+                 "CHNL" -> if (size >= 2L) channels = u16be(payload, start)
+                 "CMPR" -> if (size >= 4L) compressed = fourcc(payload, start) == "DST "
+                 "ID3 " -> if (size in 10L..payload.size.toLong()) {
+-                    tags = readLocalAudioTags(
++                    tags = readDsdId3(
+                         ByteArrayInputStream(payload.copyOfRange(start, start + size.toInt())),
+                     )
+                 }
+@@ -235,7 +290,7 @@
+         var offset = 0
+         while (offset < dst.size) {
+             val n = input.read(dst, offset, dst.size - offset)
+-            if (n < 0) return offset
++            if (n <= 0) return offset
+             offset += n
+         }
+         return offset
+@@ -249,7 +304,7 @@
+             var skipped = input.skip(left)
+             if (skipped <= 0L) {
+                 val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+-                if (read < 0) return false
++                if (read <= 0) return false
+                 skipped = read.toLong()
+             }
+             left -= skipped
+@@ -264,7 +319,7 @@
+         var offset = 0
+         while (offset < size) {
+             val n = read(out, offset, size - offset)
+-            if (n < 0) return null
++            if (n <= 0) return null
+             offset += n
+         }
+         return out
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioContainerMetadata.kt
+@@ -11,6 +11,7 @@
+     val sampleRateHz: Int?,
+     val tags: AudioTagFields? = null,
+     val mimeType: String? = null,
++    val dsdChannelCount: Int? = null,
+ )
+ 
+ /** Bounded header reads, independent of the device's MediaMetadataRetriever codecs. */
+@@ -19,7 +20,8 @@
+         val type = mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+         val extension = name.orEmpty().substringBefore('?').substringAfterLast('.').lowercase(Locale.ROOT)
+         return LibraryWavTagPolicy.isWavContainer(mime, name) || EchoApeMetadata.isApe(mime, name) ||
+-            isFlac(mime, name) || extension in HeaderExtensions ||
++            EchoDsdMetadata.isDsd(mime, name) || isFlac(mime, name) || extension in HeaderExtensions ||
++            type == EchoDsdMetadata.WavPackMime ||
+             type in setOf("audio/x-wavpack", "audio/wavpack", "audio/aiff", "audio/x-aiff", "audio/x-ms-wma", "audio/x-ms-asf",
+                 "audio/x-tta", "audio/tta", "audio/x-tak", "audio/tak", "audio/x-w64", "audio/w64",
+                 CafMime, AuMime, SoxMime)
+@@ -34,6 +36,7 @@
+         val header = input.tagBytes(12) ?: return null
+         val id = header.decodeToString(0, 4)
+         return when {
++            id == "DSD " || id == "FRM8" -> EchoDsdMetadata.read(header, input)?.let { LocalAudioContainerInfo(it.durationMs, it.sampleRateHz, it.tags, it.mimeType, it.channelCount) }
+             id in WaveSignatures && header.decodeToString(8, 12) == "WAVE" -> wave(header, input, large = id != "RIFF")
+             id == "FORM" && header.decodeToString(8, 12) in listOf("AIFF", "AIFC") -> aiff(header, input)
+             id == "caff" -> caf(header, input)
+@@ -239,17 +242,30 @@
+             if (size !in 0..HeaderBudget || le16(header, 8) !in 0x402..0x410) return null
+             val flags = le32(header, 24)
+             if (le32(header, 20) > 0) {
+-                // WavPack DSD has additional rate semantics; leave it to the backend.
+-                if (flags and 0x80000000L != 0L) return null
+-                var rate = Rates[((flags shr 23) and 15).toInt()]
+-                if (rate == 0) {
+-                    val data = input.tagBytes(size.toInt()) ?: return null
+-                    rate = customWavPackRate(data) ?: return null
+-                }
++                val dsd = flags and 0x80000000L != 0L
++                val baseRate = Rates[((flags shr 23) and 15).toInt()]
++                val metadata = if (dsd || baseRate == 0) {
++                    val bytes = input.tagBytes(size.toInt()) ?: return null
++                    readWavPackParameters(bytes)
++                } else null
++                val rate = metadata?.customRate ?: baseRate.takeIf { it > 0 } ?: return null
+                 val low = le32(header, 12)
+                 val total = low + (header[11].toLong() and 255) * 0xffffffffL
+                 val index = le32(header, 16) or ((header[10].toLong() and 255) shl 32)
+-                return LocalAudioContainerInfo(if (low == 0xffffffffL || index != 0L) 0 else total * 1000 / rate, rate)
++                val samples = if (low == 0xffffffffL || index != 0L) 0L else total
++                if (!dsd) return LocalAudioContainerInfo(samples * 1000 / rate, rate)
++
++                // WavPack stores DSD byte samples. Convert the stream clock to the 1-bit source clock.
++                val multiplier = metadata?.dsdMultiplier ?: return null
++                val byteRate = rate.toLong() * multiplier
++                val bitRate = (byteRate * 8L).takeIf { it in 8L..EchoDsdMetadata.MaxSourceRateHz.toLong() }
++                    ?.toInt() ?: return null
++                val channels = if (flags and 0x1800L == 0x1800L) {
++                    if (flags and 4L != 0L) 1 else 2
++                } else metadata.channels ?: return null
++                if (channels !in 1..8) return null
++                return LocalAudioContainerInfo(samples * 1000 / byteRate, bitRate,
++                    mimeType = EchoDsdMetadata.WavPackMime, dsdChannelCount = channels)
+             }
+             scanned += size + 32
+             if (scanned > HeaderBudget || !input.skipTagBytes(size)) return null
+@@ -259,8 +275,13 @@
+         return null
+     }
+ 
+-    private fun customWavPackRate(data: ByteArray): Int? {
++    private data class WavPackParameters(val customRate: Int?, val dsdMultiplier: Int?, val channels: Int?)
++
++    private fun readWavPackParameters(data: ByteArray): WavPackParameters? {
+         var at = 0
++        var rate: Int? = null
++        var multiplier: Int? = null
++        var channels: Int? = null
+         while (at + 2 <= data.size) {
+             val id = data[at++].toInt() and 255
+             var length = data[at++].toInt() and 255
+@@ -272,13 +293,23 @@
+             length *= 2
+             if (length > data.size - at) return null
+             val actual = length - if (id and 64 != 0) 1 else 0
+-            if (id and 63 == 0x27 && actual == 3) {
+-                return ((data[at].toInt() and 255) or ((data[at + 1].toInt() and 255) shl 8) or
+-                    ((data[at + 2].toInt() and 255) shl 16)).takeIf { it in 1..768000 }
++            if (actual < 0) return null
++            when (id and 63) {
++                0x27 -> if (actual == 3) {
++                    rate = ((data[at].toInt() and 255) or ((data[at + 1].toInt() and 255) shl 8) or
++                        ((data[at + 2].toInt() and 255) shl 16)).takeIf { it in 1..768000 }
++                }
++                0x0e -> if (actual >= 2) {
++                    multiplier = (data[at].toInt() and 31).takeIf { it <= 16 }?.let { 1 shl it }
++                }
++                0x0d -> if (actual in 2..7) {
++                    channels = data[at].toInt() and 255
++                    if (actual >= 6) channels = (channels or ((data[at + 2].toInt() and 15) shl 8)) + 1
++                }
+             }
+             at += length
+         }
+-        return null
++        return WavPackParameters(rate, multiplier, channels)
+     }
+ 
+     internal fun le16(b: ByteArray, at: Int): Int = (b[at].toInt() and 255) or ((b[at + 1].toInt() and 255) shl 8)
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+@@ -80,6 +80,7 @@
+     add("audio/x-tak", "tak")
+     add("audio/x-ms-wma", "wma", "asf")
+     add("audio/dsf", "dsf")
++    add("audio/dsd", "dsd")
+     add("audio/dff", "dff")
+     add("audio/x-matroska", "mka")
+     add("audio/webm", "weba")
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioTagReadPolicy.kt
+@@ -21,7 +21,7 @@
+         "audio/flac", "audio/x-flac", "application/flac", "application/x-flac",
+         "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/mp2", "audio/aac", "audio/aac-adts",
+         "audio/ogg", "application/ogg", "audio/vorbis", "audio/opus",
+-        "audio/ape", "audio/x-ape", "audio/x-monkeys-audio", "audio/x-wavpack", "audio/wavpack",
++        "audio/ape", "audio/x-ape", "audio/x-monkeys-audio", "audio/x-wavpack", "audio/wavpack", "audio/x-wavpack-dsd",
+         "audio/x-tta", "audio/tta", "audio/x-tak", "audio/tak",
+     )
+     private val FileTagExtensions = Mp4Extensions + listOf("flac", "fla", "ape", "wv", "tta", "tak", "mp3", "mp2", "aac", "adts", "wave", "ogg", "oga", "opus")
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -578,6 +578,7 @@
+             composer = metadata.composer,
+             musicRelationsJson = metadata.musicRelations.encoded(),
+             mimeType = metadata.verifiedMimeType ?: mimeType,
++            dsdChannelCount = metadata.dsdChannelCount,
+             sizeBytes = sizeBytes,
+             sampleRateHz = metadata.sampleRateHz,
+             dateModifiedSeconds = lastModifiedMs.toEpochSeconds(),
+@@ -606,31 +607,9 @@
+         val fileTags = mergeAudioTags(container?.tags, inspection?.tags)
+         val ape = inspection?.ape
+         val verifiedMimeType = container?.mimeType ?: inspection?.verifiedMimeType
+-        if (EchoDsdMetadata.isDsd(mimeType, displayName)) {
+-            val dsd = reads.optional({ contentResolver.openInputStream(uri) }, EchoDsdMetadata::read)
+-            if (dsd != null) {
+-                return DocumentAudioMetadata(
+-                    readSucceeded = !reads.failed,
+-                    title = dsd.tags?.title?.takeIf { it.isNotBlank() } ?: fileTags?.title,
+-                    artist = dsd.tags?.artist?.takeIf { it.isNotBlank() } ?: fileTags?.artist,
+-                    album = dsd.tags?.album ?: fileTags?.album,
+-                    albumArtist = dsd.tags?.albumArtist ?: fileTags?.albumArtist,
+-                    durationMs = dsd.durationMs.coerceAtLeast(0L),
+-                    trackNumber = dsd.tags?.trackNumber ?: fileTags?.trackNumber,
+-                    discNumber = dsd.tags?.discNumber ?: fileTags?.discNumber,
+-                    year = dsd.tags?.year ?: fileTags?.year,
+-                    rating = dsd.tags?.rating ?: fileTags?.rating,
+-                    genre = dsd.tags?.genre ?: fileTags?.genre,
+-                    composer = dsd.tags?.composer ?: fileTags?.composer,
+-                    musicRelations = (dsd.tags?.musicRelations ?: app.echo.android.model.library.EchoMusicRelationMetadata())
+-                        .withFallback(fileTags?.musicRelations ?: app.echo.android.model.library.EchoMusicRelationMetadata()),
+-                    sampleRateHz = if (readSampleRate) dsd.sampleRateHz.takeIf { it > 0 } else null,
+-                    artworkUri = persistArtwork(dsd.tags?.artworkBytes ?: fileTags?.artworkBytes),
+-                )
+-            }
+-        }
+         val headerDuration = container?.durationMs?.takeIf { it > 0 } ?: ape?.durationMs?.takeIf { it > 0 }
+         val headerRate = container?.sampleRateHz ?: ape?.sampleRateHz
++        val dsdChannels = container?.dsdChannelCount
+         fun fallbackMetadata(probePlatform: Boolean = true): DocumentAudioMetadata {
+             val stream = if (probePlatform && (headerDuration == null || (readSampleRate && headerRate == null))) {
+                 try {
+@@ -647,10 +626,12 @@
+             ).copy(
+                 verifiedMimeType = verifiedMimeType,
+                 durationMs = duration,
+-                sampleRateHz = if (readSampleRate) headerRate ?: stream?.sampleRateHz else null,
++                sampleRateHz = if (readSampleRate || dsdChannels != null) headerRate ?: stream?.sampleRateHz else null,
++                dsdChannelCount = dsdChannels,
+                 artworkUri = persistArtwork(fileTags?.artworkBytes),
+             )
+         }
++        if (dsdChannels != null) return fallbackMetadata(probePlatform = false)
+         if (headerDuration != null && (
+             ape != null || LocalAudioContainerMetadata.isFlac(mimeType, displayName) ||
+                 displayName.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("wv", "tta", "tak") ||
+@@ -774,6 +755,7 @@
+     internal data class DocumentAudioMetadata(
+         val readSucceeded: Boolean = true,
+         val verifiedMimeType: String? = null,
++        val dsdChannelCount: Int? = null,
+         val rating: Int? = null,
+         val title: String? = null,
+         val artist: String? = null,
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -884,6 +884,7 @@
+                     rating = metadata.rating ?: 0,
+                     artworkUri = metadata.artworkUri ?: entity.artworkUri,
+                     mimeType = metadata.verifiedMimeType ?: mimeType,
++                    dsdChannelCount = metadata.dsdChannelCount,
+                 ).withInspectedMp4Codec().withFingerprint()
+                 return if (metadata.readSucceeded) updated else updated.copy(
+                     fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,
+@@ -899,7 +900,9 @@
+                 val updated = entity.copy(
+                     mimeType = container.mimeType ?: mimeType,
+                     durationMs = container.durationMs.takeIf { it > 0 } ?: durationMs,
+-                    sampleRateHz = container.sampleRateHz.takeIf { readSampleRate } ?: entity.sampleRateHz,
++                    sampleRateHz = container.sampleRateHz.takeIf { readSampleRate || container.dsdChannelCount != null }
++                        ?: entity.sampleRateHz,
++                    dsdChannelCount = container.dsdChannelCount,
+                 ).withAudioTags(tags).copy(
+                     embeddedRating = tags?.rating ?: 0,
+                     artworkUri = persistLocalArtwork(tags?.artworkBytes) ?: entity.artworkUri,
+@@ -907,17 +910,6 @@
+                 return if (inspection?.tailReadFailed == true) updated.copy(
+                     fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint,
+                 ) else updated
+-            }
+-            if (EchoDsdMetadata.isDsd(mimeType, fileName) || EchoDsdMetadata.isDsd(mimeType, contentUri)) {
+-                val dsd = readScanMetadata(openMetadataInput(contentUri), EchoDsdMetadata::read)
+-                    ?: throw IOException("Cannot read DSD metadata")
+-                return entity.copy(
+-                    durationMs = dsd.durationMs.takeIf { it > 0L } ?: durationMs,
+-                    sampleRateHz = dsd.sampleRateHz.takeIf { it > 0 } ?: sampleRateHz,
+-                ).withAudioTags(dsd.tags).copy(
+-                    embeddedRating = dsd.tags?.rating ?: 0,
+-                    artworkUri = persistLocalArtwork(dsd.tags?.artworkBytes) ?: entity.artworkUri,
+-                ).withFingerprint()
+             }
+             val tagged = if (LocalAudioTagReadPolicy.prefersFileTags(mimeType, fileName ?: contentUri)) {
+                 val inspection = readScanMetadata(openMetadataInput(contentUri), ::inspectLocalAudioTags)
+@@ -978,11 +970,12 @@
+     internal fun isLocalFileTagBackfillComplete(): Boolean = localFileTagBackfillMarker().exists()
+ 
+     internal fun readExtendedScanMetadata(track: LibraryTrackEntity): LocalAudioContainerInfo? {
++        val sourceUri = CueSheetPolicy.playbackUri(track.contentUri)
+         val info = try {
+-            contentResolver.openInputStream(Uri.parse(track.contentUri))?.use(LocalAudioContainerMetadata::read)
++            contentResolver.openInputStream(Uri.parse(sourceUri))?.use(LocalAudioContainerMetadata::read)
+         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+         val tags = mergeAudioTags(info?.tags, if (LocalAudioTagReadPolicy.prefersFileTags(track.mimeType, track.fileName)) {
+-            readAudioTagsFromUri(track.contentUri, track.mimeType)
++            readAudioTagsFromUri(sourceUri, track.mimeType)
+         } else null)
+         if (info == null && tags == null) return null
+         return (info ?: LocalAudioContainerInfo(0L, null)).copy(tags = tags)
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
+@@ -71,4 +71,5 @@
+     @ColumnInfo(defaultValue = "NULL") val embeddedRating: Int? = null,
+     @ColumnInfo(defaultValue = "NULL") val localRating: Int? = null,
+     @ColumnInfo(defaultValue = "NULL") val remoteAlbumId: String? = null,
++    val dsdChannelCount: Int? = null,
+ )
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+@@ -34,7 +34,7 @@
+         LibraryHiddenBuiltinPlaylistEntity::class,
+     ],
+     views = [VisibleLibraryTrackView::class],
+-    version = 31,
++    version = 32,
+     exportSchema = true,
+ )
+ abstract class EchoLibraryDatabase : RoomDatabase() {
+@@ -92,9 +92,16 @@
+                         LibrarySubsonicCompatibilityMigration,
+                         LibraryUserMetadataMigration,
+                         LibraryCollectionPreferencesMigration,
++                        Migration31To32,
+                     )
+                     .build()
+                     .also { instance = it }
++            }
++        }
++
++        internal val Migration31To32 = object : Migration(31, 32) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("ALTER TABLE library_tracks ADD COLUMN dsdChannelCount INTEGER")
+             }
+         }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/ExtendedAudioMetadataBackfill.kt b/core/data/src/main/java/app/echo/android/data/ExtendedAudioMetadataBackfill.kt
+--- a/core/data/src/main/java/app/echo/android/data/ExtendedAudioMetadataBackfill.kt
++++ b/core/data/src/main/java/app/echo/android/data/ExtendedAudioMetadataBackfill.kt
+@@ -6,28 +6,30 @@
+ import kotlinx.coroutines.yield
+ import kotlin.coroutines.coroutineContext
+ 
+-/** One-time, paged repair. Earlier installations only need this revision’s APE changes. */
++/** Paged repair of existing local rows across revisions. */
+ internal suspend fun backfillExtendedAudioMetadata(
+     database: EchoLibraryDatabase,
+     directory: File,
+     read: (LibraryTrackEntity) -> LocalAudioContainerInfo?,
+     persistArtwork: (ByteArray?) -> String?,
+ ) {
+-    val marker = File(directory, "local-extended-audio-metadata-v3")
++    val marker = File(directory, "local-extended-dsd-metadata-v1")
+     if (marker.exists()) return
++    val existingExtendedMarker = File(directory, "local-extended-audio-metadata-v3")
++    val dsdOnly = existingExtendedMarker.exists()
+     val apeOnly = File(directory, "local-extended-audio-metadata-v2").exists()
+     val dao = database.trackDao()
+     var after = ""
+     var inspected = false
+     while (true) {
+         coroutineContext.ensureActive()
+-        val page = dao.getExtendedAudioBackfillPage(after, 16, apeOnly)
++        val page = dao.getExtendedAudioBackfillPage(after, 16, apeOnly, dsdOnly)
+         if (page.isEmpty()) break
+         inspected = true
+         val facts = page.mapNotNull { track ->
+             coroutineContext.ensureActive()
+-            read(track)?.let { info ->
+-                val artwork = persistArtwork(info.tags?.artworkBytes)
++            read(track)?.takeUnless { dsdOnly && it.dsdChannelCount == null }?.let { info ->
++                val artwork = if (track.canBackfillTags()) persistArtwork(info.tags?.artworkBytes) else null
+                 // Do not retain a page of cover images or lyrics while reading the next files.
+                 track.id to (info.copy(tags = info.tags?.copy(artworkBytes = null, lyrics = null)) to artwork)
+             }
+@@ -52,20 +54,34 @@
+     }
+     // Also repairs summaries after an interrupted prior pass whose rows were already saved.
+     if (inspected) dao.rebuildLibrarySummaries()
+-    runCatching { marker.writeText("1") }
++    runCatching {
++        if (!dsdOnly) existingExtendedMarker.writeText("1")
++        marker.writeText("1")
++    }
+ }
+ 
+ internal fun LibraryTrackEntity.withExtendedAudioMetadata(
+     info: LocalAudioContainerInfo,
+     persistArtwork: (ByteArray?) -> String?,
+ ): LibraryTrackEntity {
+-    if (clipStartMs != 0L || clipEndMs != 0L ||
+-        app.echo.android.model.library.CueSheetPolicy.isCueTrackId(id)) return this
+-    if (metadataEditedAtEpochMs != null) return info.mimeType?.let { copy(mimeType = it) } ?: this
+-    return withAudioTags(info.tags).copy(
++    // Technical facts do not replace edited tags or a CUE track's own title and length.
++    val source = copy(
+         mimeType = info.mimeType ?: mimeType,
++        sampleRateHz = info.sampleRateHz ?: sampleRateHz,
++        dsdChannelCount = info.dsdChannelCount ?: dsdChannelCount,
++    )
++    if (isClipped()) return if (info.dsdChannelCount != null) source else this
++    if (metadataEditedAtEpochMs != null) {
++        return if (info.dsdChannelCount != null) source
++        else info.mimeType?.let { copy(mimeType = it) } ?: this
++    }
++    return source.withAudioTags(info.tags).copy(
+         durationMs = info.durationMs.takeIf { it > 0 } ?: durationMs,
+-        sampleRateHz = info.sampleRateHz ?: sampleRateHz,
+         artworkUri = persistArtwork(info.tags?.artworkBytes) ?: artworkUri,
+     ).withScanMetadata(lastSeenScanRunId)
+ }
++
++private fun LibraryTrackEntity.canBackfillTags(): Boolean = metadataEditedAtEpochMs == null && !isClipped()
++
++private fun LibraryTrackEntity.isClipped(): Boolean =
++    clipStartMs != 0L || clipEndMs != 0L || app.echo.android.model.library.CueSheetPolicy.isCueTrackId(id)
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -1050,6 +1050,14 @@
+     @Query("""
+         SELECT * FROM library_tracks WHERE id > :afterId
+           AND source IN ('mediastore', 'saf')
++          AND (
++            (dsdChannelCount IS NULL AND (
++              lower(ifnull(fileName, '')) GLOB '*.dsf' OR lower(ifnull(fileName, '')) GLOB '*.dff'
++              OR lower(ifnull(fileName, '')) GLOB '*.dsd' OR lower(ifnull(fileName, '')) GLOB '*.wv'
++              OR lower(ifnull(mimeType, '')) IN ('audio/dsf', 'audio/x-dsf', 'audio/dff', 'audio/x-dff',
++                'audio/dsd', 'audio/x-dsd', 'audio/x-dff-dst', 'audio/wavpack', 'audio/x-wavpack', 'audio/x-wavpack-dsd')
++            ))
++            OR (:dsdOnly = 0
+           AND (metadataEditedAtEpochMs IS NULL OR (
+             lower(ifnull(fileName, '')) GLOB '*.ape' AND ifnull(mimeType, '') <> 'audio/ape'
+           ))
+@@ -1073,9 +1081,9 @@
+             OR lower(ifnull(fileName, '')) GLOB '*.tak'
+             OR lower(ifnull(fileName, '')) GLOB '*.w64'
+             OR (durationMs = 0 AND lower(ifnull(mimeType, '')) IN ('audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'))
+-          ) ORDER BY id LIMIT :limit
++          ))) ORDER BY id LIMIT :limit
+     """)
+-    suspend fun getExtendedAudioBackfillPage(afterId: String, limit: Int, apeOnly: Boolean): List<LibraryTrackEntity>
++    suspend fun getExtendedAudioBackfillPage(afterId: String, limit: Int, apeOnly: Boolean, dsdOnly: Boolean): List<LibraryTrackEntity>
+ 
+     @Query("SELECT * FROM library_tracks WHERE id IN (:ids)")
+     suspend fun getTracksByIds(ids: List<String>): List<LibraryTrackEntity>
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackFilterSql.kt
+@@ -94,7 +94,7 @@
+         LibraryFileFormat.M4a to listOf("m4a", "mp4", "m4b"), LibraryFileFormat.Aac to listOf("aac"),
+         LibraryFileFormat.Wav to listOf("wav", "wave"), LibraryFileFormat.Aiff to listOf("aif", "aiff", "aifc"),
+         LibraryFileFormat.Ogg to listOf("ogg", "oga"), LibraryFileFormat.Opus to listOf("opus"),
+-        LibraryFileFormat.Dsd to listOf("dsf", "dff"), LibraryFileFormat.Ape to listOf("ape"),
++        LibraryFileFormat.Dsd to listOf("dsf", "dff", "dsd"), LibraryFileFormat.Ape to listOf("ape"),
+         LibraryFileFormat.WavPack to listOf("wv"),
+         LibraryFileFormat.Alac to listOf("alac"),
+         LibraryFileFormat.Tak to listOf("tak"),
+@@ -130,7 +130,8 @@
+     val name = "lower(COALESCE(NULLIF(trim(library_tracks.fileName), ''), library_tracks.contentUri))"
+     val byLength = extensions.flatMap { (format, suffixes) -> suffixes.map { it to format } }.groupBy { it.first.length }
+     buildString {
+-        append("CASE WHEN lower(library_tracks.mimeType) IN ('audio/alac','audio/x-alac') THEN 'Alac' ELSE COALESCE(")
++        append("CASE WHEN lower(library_tracks.mimeType) IN ('audio/alac','audio/x-alac') THEN 'Alac' ")
++        append("WHEN lower(library_tracks.mimeType) IN ('audio/x-dff-dst','audio/x-wavpack-dsd') THEN 'Dsd' ELSE COALESCE(")
+         // One suffix extraction per extension length, instead of folding the filename for every format.
+         for ((length, suffixes) in byLength) {
+             append("CASE substr($name, -${length + 1}) ")
+diff --git a/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt b/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
+--- a/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/EchoDsdMetadataTest.kt
+@@ -5,6 +5,7 @@
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+@@ -57,6 +58,48 @@
+         assertTrue(EchoDsdMetadata.isDsd("audio/dsf", "a.flac"))
+         assertTrue(EchoDsdMetadata.isDsd("audio/mpeg", "album/track.dff"))
+         assertFalse(EchoDsdMetadata.isDsd("audio/flac", "song.flac"))
++    }
++
++    @Test
++    fun dsfHeaderProducesCatalogFormatAndRejectsImpossibleSampleCount() {
++        val source = dsf().also { u64le(2_822_400).copyInto(it, 64) }
++        assertNull(EchoDsdMetadata.read(ByteArrayInputStream(source)))
++        val info = LocalAudioContainerMetadata.read(ByteArrayInputStream(dsf(channels = 6, id3 = id3Title("Tagged DSF"))))!!
++        assertEquals("audio/dsf", info.mimeType)
++        assertEquals(6, info.dsdChannelCount)
++        assertEquals(2_822_400, info.sampleRateHz)
++        assertEquals("Tagged DSF", info.tags?.title)
++    }
++
++    @Test
++    fun dffId3TakesPriorityOverInformationTagsAndKeepsTheirFallback() {
++        val native = chunk("DIIN", chunk("DITI", u32be(9) + "DFF title".toByteArray()) +
++            chunk("DIAR", u32be(10) + "DFF artist".toByteArray()))
++        val body = dff(compressed = true).drop(12).toByteArray() + native + chunk("ID3 ", id3Title("ID3 title"))
++        val info = LocalAudioContainerMetadata.read(
++            ByteArrayInputStream("FRM8".toByteArray() + u64be(body.size.toLong()) + body),
++        )!!
++        assertEquals("audio/x-dff-dst", info.mimeType)
++        assertEquals("ID3 title", info.tags?.title)
++        assertEquals("DFF artist", info.tags?.artist)
++        assertEquals(2, info.dsdChannelCount)
++        assertEquals(853L, info.durationMs)
++    }
++
++    @Test
++    fun wavPackDsdUsesBitClockForDisplayAndByteClockForDuration() {
++        for ((exponent, samples) in listOf(3 to 352_800, 6 to 2_822_400)) {
++            val metadata = byteArrayOf(0x0e, 1, exponent.toByte(), 0)
++            val flags = 0x8000_0000.toInt() or (9 shl 23) or 0x1800
++            val header = "wvpk".toByteArray() + u32le(24 + metadata.size) +
++                byteArrayOf(0x10, 4, 0, 0) + u32le(samples) + u32le(0) +
++                u32le(4096) + u32le(flags) + u32le(0)
++            val info = LocalAudioContainerMetadata.read(ByteArrayInputStream(header + metadata))!!
++            assertEquals("audio/x-wavpack-dsd", info.mimeType)
++            assertEquals(samples * 8, info.sampleRateHz)
++            assertEquals(1000L, info.durationMs)
++            assertEquals(2, info.dsdChannelCount)
++        }
+     }
+ 
+     private fun dsf(
+diff --git a/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/31.json b/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json
+copy from core/data/schemas/app.echo.android.data.EchoLibraryDatabase/31.json
+copy to core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json
+--- a/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/31.json
++++ b/core/data/schemas/app.echo.android.data.EchoLibraryDatabase/32.json
+@@ -1,12 +1,12 @@
+ {
+   "formatVersion": 1,
+   "database": {
+-    "version": 31,
+-    "identityHash": "9fd68cbf42cb99debc2bdf99025340a7",
++    "version": 32,
++    "identityHash": "cc3672e8d260dfdd96f8fe5a3f894fba",
+     "entities": [
+       {
+         "tableName": "library_tracks",
+-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `contentUri` TEXT NOT NULL, `title` TEXT NOT NULL COLLATE NOCASE, `artist` TEXT NOT NULL, `album` TEXT, `albumArtist` TEXT, `artworkUri` TEXT, `durationMs` INTEGER NOT NULL, `trackNumber` INTEGER, `discNumber` INTEGER, `year` INTEGER, `mimeType` TEXT, `sizeBytes` INTEGER NOT NULL, `sampleRateHz` INTEGER, `dateModifiedSeconds` INTEGER NOT NULL, `source` TEXT NOT NULL, `relativePath` TEXT, `metadataEditedAtEpochMs` INTEGER, `lastSeenScanRunId` INTEGER NOT NULL, `fingerprint` TEXT, `normalizedTitle` TEXT, `normalizedArtist` TEXT, `normalizedAlbum` TEXT, `normalizedAlbumArtist` TEXT, `pinyinTitle` TEXT, `pinyinArtist` TEXT, `pinyinAlbum` TEXT, `albumKey` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `genre` TEXT, `genreKey` TEXT NOT NULL, `composer` TEXT, `composerKey` TEXT NOT NULL, `clipStartMs` INTEGER NOT NULL, `clipEndMs` INTEGER NOT NULL, `fileName` TEXT DEFAULT NULL, `musicRelationsJson` TEXT DEFAULT NULL, `rating` INTEGER NOT NULL DEFAULT 0, `embeddedRating` INTEGER DEFAULT NULL, `localRating` INTEGER DEFAULT NULL, `remoteAlbumId` TEXT DEFAULT NULL, PRIMARY KEY(`id`))",
++        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `contentUri` TEXT NOT NULL, `title` TEXT NOT NULL COLLATE NOCASE, `artist` TEXT NOT NULL, `album` TEXT, `albumArtist` TEXT, `artworkUri` TEXT, `durationMs` INTEGER NOT NULL, `trackNumber` INTEGER, `discNumber` INTEGER, `year` INTEGER, `mimeType` TEXT, `sizeBytes` INTEGER NOT NULL, `sampleRateHz` INTEGER, `dateModifiedSeconds` INTEGER NOT NULL, `source` TEXT NOT NULL, `relativePath` TEXT, `metadataEditedAtEpochMs` INTEGER, `lastSeenScanRunId` INTEGER NOT NULL, `fingerprint` TEXT, `normalizedTitle` TEXT, `normalizedArtist` TEXT, `normalizedAlbum` TEXT, `normalizedAlbumArtist` TEXT, `pinyinTitle` TEXT, `pinyinArtist` TEXT, `pinyinAlbum` TEXT, `albumKey` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `genre` TEXT, `genreKey` TEXT NOT NULL, `composer` TEXT, `composerKey` TEXT NOT NULL, `clipStartMs` INTEGER NOT NULL, `clipEndMs` INTEGER NOT NULL, `fileName` TEXT DEFAULT NULL, `musicRelationsJson` TEXT DEFAULT NULL, `rating` INTEGER NOT NULL DEFAULT 0, `embeddedRating` INTEGER DEFAULT NULL, `localRating` INTEGER DEFAULT NULL, `remoteAlbumId` TEXT DEFAULT NULL, `dsdChannelCount` INTEGER, PRIMARY KEY(`id`))",
+         "fields": [
+           {
+             "fieldPath": "id",
+@@ -234,6 +234,11 @@
+             "columnName": "remoteAlbumId",
+             "affinity": "TEXT",
+             "defaultValue": "NULL"
++          },
++          {
++            "fieldPath": "dsdChannelCount",
++            "columnName": "dsdChannelCount",
++            "affinity": "INTEGER"
+           }
+         ],
+         "primaryKey": {
+@@ -1856,7 +1861,7 @@
+     ],
+     "setupQueries": [
+       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9fd68cbf42cb99debc2bdf99025340a7')"
++      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'cc3672e8d260dfdd96f8fe5a3f894fba')"
+     ]
+   }
+ }
+\ No newline at end of file

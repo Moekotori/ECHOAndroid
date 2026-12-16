@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="echo_link_sharing_title">Echo Link</string>
+    <string name="echo_link_sharing_text">正在分享手機曲庫</string>
+    <string name="echo_link_sharing_stop">停止分享</string>
+    <string name="echo_open_audio_failed">無法開啟音訊檔案</string>
+    <string name="echo_share_audio">分享原檔案</string>
+
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="echo_widget_bg">#FF1A1A1F</color>
+    <color name="echo_widget_high">#FF26262C</color>
+    <color name="echo_widget_fg">#FFF4F4F6</color>
+    <color name="echo_widget_fg2">#FFA6A6AE</color>
+    <color name="echo_widget_fg3">#FF6E6E76</color>
+    <color name="echo_widget_line">#1AFFFFFF</color>
+    <color name="echo_widget_btn">#FFF4F4F6</color>
+    <color name="echo_widget_btn_fg">#FF111114</color>
+</resources>

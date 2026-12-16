@@ -1,0 +1,333 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+index 91b4295..5a1182e 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+@@ -178,20 +178,14 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+ 
+     private fun drain(endOfStream: Boolean = false) {
+         val current = session ?: return
+-        if (current.hasTransferError()) {
+-            val failedFormat = format!!
+-            fail(EchoBitPerfectState.TransportError)
+-            throw AudioSink.WriteException(-1, failedFormat, false)
+-        }
++        if (current.hasTransferError()) failTransfer(current)
+         if (!playing || pendingStart == pendingEnd) return
+         if (volume != 1f) initializationFailure(EchoBitPerfectState.VolumeChanged, format!!)
+         val result = current.writePcm(pending, pendingStart, pendingEnd - pendingStart, endOfStream)
+         val frameBytes = current.bytesPerSample * format!!.channelCount
+         if (current.isDisconnected() || result.bytesWritten < 0 || result.bytesWritten % frameBytes != 0 ||
+             (result.state != UsbExclusiveOutputState.Streaming && result.state != UsbExclusiveOutputState.Ready)) {
+-            val failedFormat = format!!
+-            fail(EchoBitPerfectState.TransportError)
+-            throw AudioSink.WriteException(-1, failedFormat, false)
++            failTransfer(current)
+         }
+         pendingStart += result.bytesWritten
+         submittedFrames += result.bytesWritten / frameBytes
+@@ -216,6 +210,13 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+         if (pendingStart == pendingEnd) { pendingStart = 0; pendingEnd = 0 }
+     }
+ 
++    private fun failTransfer(current: UsbExclusivePcmSession): Nothing {
++        val error = AudioSink.WriteException(-1, format!!, false)
++        current.restartableTransferFailure()?.let(error::initCause)
++        fail(EchoBitPerfectState.TransportError)
++        throw error
++    }
++
+     private fun completedFrames(): Long = session?.completedFrames()?.coerceAtMost(submittedFrames) ?: 0
+     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+         if (firstPts == C.TIME_UNSET) return CURRENT_POSITION_NOT_SET
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+index 1842b35..24b027b 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -3,6 +3,7 @@ package app.echo.android.playback
+ import app.echo.android.data.inspectLocalAudioTags
+ 
+ import android.content.Context
++import android.hardware.usb.UsbManager
+ import android.net.Uri
+ import androidx.core.net.toUri
+ import androidx.media3.common.C
+@@ -45,6 +46,7 @@ class EchoPlaybackEnginePolicy(
+     // clear the next transition's mute window or restore volume inside it.
+     private var usbTransitionGeneration: Int = 0
+     private var consecutiveErrorSkips: Int = 0
++    private val usbTransferRecovery = EchoUsbTransferRecovery()
+     private var previousTrackRecovery: PreviousTrackRecovery? = null
+     private var pluginRefreshKey: String? = null
+     @Volatile private var decoderRecovery: DecoderRecovery? = null
+@@ -82,6 +84,7 @@ class EchoPlaybackEnginePolicy(
+         if (attachedPlayer === player) return
+         attachedPlayer?.removeListener(this)
+         attachedPlayer = player
++        usbTransferRecovery.onItemChanged(null)
+         decoderRecovery = null
+         pluginRefreshKey = null
+         player.addListener(this)
+@@ -274,6 +277,7 @@ class EchoPlaybackEnginePolicy(
+ 
+     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+         val key = mediaItem?.recoveryKey()
++        usbTransferRecovery.onItemChanged(key)
+         if (key != pluginRefreshKey) pluginRefreshKey = null
+         if (key != decoderRecovery?.key) decoderRecovery = null
+         if (previousTrackRecovery?.entryId != mediaItem?.queueContext()?.entryId) {
+@@ -346,6 +350,12 @@ class EchoPlaybackEnginePolicy(
+             throwable = error,
+         )
+         val player = attachedPlayer ?: return
++        error.usbTransferFailure()?.let { failure ->
++            if (EchoPlaybackProcessRuntime.usbExclusiveEnabled && !tryUsbTransferRecovery(player, failure)) {
++                player.pause()
++            }
++            return
++        }
+         if (tryPluginStreamRefresh(player, error)) return
+         if (EchoPlaybackProcessRuntime.usbBitPerfectEnabled) {
+             player.pause()
+@@ -380,6 +390,18 @@ class EchoPlaybackEnginePolicy(
+         }
+     }
+ 
++    private fun tryUsbTransferRecovery(player: Player, failure: EchoUsbTransferException): Boolean {
++        if (!player.playWhenReady) return false
++        val key = player.currentMediaItem?.recoveryKey() ?: return false
++        val usb = usbAudioMonitor.status.value
++        if (usb.hostDeviceName != failure.deviceName || !usb.hostPermissionGranted) return false
++        val usbManager = appContext.getSystemService(UsbManager::class.java) ?: return false
++        val device = usbManager.deviceList[failure.deviceName] ?: return false
++        if (!usbManager.hasPermission(device) || !usbTransferRecovery.tryReserve(key)) return false
++        retryCurrentItem(player)
++        return true
++    }
++
+     private fun tryPluginStreamRefresh(player: Player, error: PlaybackException): Boolean {
+         if (error.playbackHttpStatus() !in setOf(401, 403, 410) &&
+             error.errorCode != PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED) return false
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
+index 60d1848..61c9d66 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
+@@ -208,6 +208,7 @@ internal class EchoUsbExclusiveAudioOutput(
+         }
+         val completed = session.completedFrames()
+         if (completed < 0) {
++            session.restartableTransferFailure()?.let { throw it }
+             throw IllegalStateException("USB PCM transport failed", AudioOutput.WriteException(-1, false))
+         }
+         return completed * 1_000_000L / sampleRateHz
+@@ -255,6 +256,8 @@ internal class EchoUsbExclusiveAudioOutput(
+         if (result.state == UsbExclusiveOutputState.OpenFailed || result.state == UsbExclusiveOutputState.Closed ||
+             result.state == UsbExclusiveOutputState.UnsupportedTransport ||
+             result.bytesWritten !in 0..packedBytes || result.bytesWritten % destFrameBytes != 0) {
++            // DefaultAudioSink rebuilds AudioOutput.WriteException without its cause.
++            session.restartableTransferFailure()?.let { throw it }
+             val canRetry = result.state == UsbExclusiveOutputState.OpenFailed && !session.hasTransferError()
+             throw AudioOutput.WriteException(-1, canRetry)
+         }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbTransferRecovery.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbTransferRecovery.kt
+new file mode 100644
+index 0000000..030d0ca
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbTransferRecovery.kt
+@@ -0,0 +1,27 @@
++package app.echo.android.playback
++
++import app.echo.android.usbaudio.UsbExclusivePcmSession
++
++internal class EchoUsbTransferException(val deviceName: String) :
++    IllegalStateException("USB isochronous transport interrupted")
++
++internal fun UsbExclusivePcmSession.restartableTransferFailure(): EchoUsbTransferException? =
++    restartableTransferDeviceName()?.let(::EchoUsbTransferException)
++
++internal fun Throwable.usbTransferFailure(): EchoUsbTransferException? =
++    generateSequence(this) { it.cause }.filterIsInstance<EchoUsbTransferException>().firstOrNull()
++
++/** READY can occur briefly during a failed reopen, so only a new queue item clears the attempt. */
++internal class EchoUsbTransferRecovery {
++    private var attemptedItem: String? = null
++
++    fun onItemChanged(item: String?) {
++        if (attemptedItem != item) attemptedItem = null
++    }
++
++    fun tryReserve(item: String): Boolean {
++        if (attemptedItem == item) return false
++        attemptedItem = item
++        return true
++    }
++}
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoUsbTransferRecoveryTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoUsbTransferRecoveryTest.kt
+new file mode 100644
+index 0000000..52147a0
+--- /dev/null
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoUsbTransferRecoveryTest.kt
+@@ -0,0 +1,26 @@
++package app.echo.android.playback
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertSame
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class EchoUsbTransferRecoveryTest {
++    @Test
++    fun repeatedFailureOfTheSameQueueItemDoesNotRetry() {
++        val recovery = EchoUsbTransferRecovery()
++        assertTrue(recovery.tryReserve("first-entry"))
++        recovery.onItemChanged("first-entry")
++        assertFalse(recovery.tryReserve("first-entry"))
++        recovery.onItemChanged("second-entry")
++        assertTrue(recovery.tryReserve("second-entry"))
++    }
++
++    @Test
++    fun wrappedTransportFailureRetainsItsDevice() {
++        val failure = EchoUsbTransferException("/dev/bus/usb/001/002")
++        assertSame(failure, IllegalStateException(RuntimeException(failure)).usbTransferFailure())
++        assertNull(IllegalStateException("audio decoder error").usbTransferFailure())
++    }
++}
+diff --git a/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp b/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
+index 85aa41f..f8739df 100644
+--- a/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
++++ b/core/usb-audio/src/main/cpp/echo_usb_isoc.cpp
+@@ -217,6 +217,7 @@ static void mark_completed(Writer* writer, UrbSlot* slot) {
+         for (int p = 0; p < slot->urb->number_of_packets; ++p) {
+             const auto& packet = slot->urb->iso_frame_desc[p];
+             if (packet.status != 0 || packet.actual_length != packet.length) {
++                if (is_fatal_urb_status(packet.status)) writer->fatal = 1;
+                 ++writer->metrics.audio_packet_errors;
+                 writer->metrics.error(4, packet.status != 0 ? packet.status : -EPROTO);
+                 failed = true;
+@@ -630,6 +631,12 @@ Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeHasTransferError(JNIEn
+     return writer->fatal || writer->transfer_error;
+ }
+ 
++extern "C" JNIEXPORT jboolean JNICALL
++Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCanRestartAfterTransferFailure(JNIEnv*, jclass, jlong handle) {
++    auto* writer = reinterpret_cast<Writer*>(handle);
++    return writer != nullptr && writer->transfer_error && !writer->fatal;
++}
++
+ extern "C" JNIEXPORT jlong JNICALL
+ Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCompletedFrames(JNIEnv*, jclass, jlong handle) {
+     auto* writer = reinterpret_cast<Writer*>(handle);
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
+index cd9db9b..2af972c 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
+@@ -136,6 +136,7 @@ class UsbExclusivePcmOutput(context: Context) {
+                 quirks = quirks,
+                 vendorId = device.vendorId,
+                 productId = device.productId,
++                deviceName = device.deviceName,
+                 openResult = UsbExclusiveOpenResult(
+                     state = UsbExclusiveOutputState.Ready,
+                     selectedFormat = selectedFormat,
+@@ -205,6 +206,7 @@ class UsbExclusivePcmSession internal constructor(
+     val quirks: UsbDeviceQuirkProfile = UsbDeviceQuirkProfile(),
+     val vendorId: Int? = null,
+     val productId: Int? = null,
++    private val deviceName: String? = null,
+     val openResult: UsbExclusiveOpenResult,
+ ) : AutoCloseable {
+     private val lock = Any()
+@@ -408,6 +410,13 @@ class UsbExclusivePcmSession internal constructor(
+         failed
+     }
+ 
++    /** Consult the native failure after a write or poll reports an error, before closing the session. */
++    fun restartableTransferDeviceName(): String? = synchronized(lock) {
++        deviceName?.takeIf {
++            !isDisconnected() && UsbIsochronousNative.canRestartAfterTransferFailure(nativeHandle)
++        }
++    }
++
+     fun queuedFrames(): Long = synchronized(lock) { UsbIsochronousNative.queuedFrames(nativeHandle) }
+ 
+     /** Returns -1 if a transport failure interrupted playout. */
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbIsochronousNative.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbIsochronousNative.kt
+index df1f6bb..b960228 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbIsochronousNative.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbIsochronousNative.kt
+@@ -44,6 +44,9 @@ internal object UsbIsochronousNative {
+ 
+     fun hasTransferError(handle: Long): Boolean = handle == 0L || nativeHasTransferError(handle)
+ 
++    fun canRestartAfterTransferFailure(handle: Long): Boolean =
++        handle != 0L && nativeCanRestartAfterTransferFailure(handle)
++
+     fun completedFrames(handle: Long): Long = if (handle == 0L) 0L else nativeCompletedFrames(handle)
+ 
+     fun queuedFrames(handle: Long): Long = if (handle == 0L) 0L else nativeQueuedFrames(handle)
+@@ -104,6 +107,9 @@ internal object UsbIsochronousNative {
+     @JvmStatic
+     private external fun nativeHasTransferError(handle: Long): Boolean
+ 
++    @JvmStatic
++    private external fun nativeCanRestartAfterTransferFailure(handle: Long): Boolean
++
+     @JvmStatic
+     private external fun nativeCompletedFrames(handle: Long): Long
+ 
+diff --git a/core/usb-audio/src/test/cpp/run_transport_diagnostics.py b/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
+index 63bc1cf..d08cf5d 100644
+--- a/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
++++ b/core/usb-audio/src/test/cpp/run_transport_diagnostics.py
+@@ -102,12 +102,16 @@ int main() {
+   Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeClose(&env,nullptr,handle);
+   assert(ioctls==calls); // The Java connection has already closed the fd.
+  };
++ auto can_restart=[&](jlong handle) {
++  return Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCanRestartAfterTransferFailure(&env,nullptr,handle);
++ };
+  auto write=[&](jlong handle,std::vector<jbyte>& data) {
+   return Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeWrite(
+    &env,nullptr,handle,&data,0,data.size(),false);
+  };
+  auto handle=create(0);assert(handle);
+  auto* writer=(Writer*)handle;
++ assert(!can_restart(handle));
+  Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeSetPlaybackActive(&env,nullptr,handle,true);
+  std::vector<jbyte> pcm(192,0x42);
+  assert(write(handle,pcm)==192);
+@@ -119,8 +123,10 @@ int main() {
+  assert(values[5]==1 && values[7]==1 && values[14]==4 && values[15]==-EPIPE);
+  assert(writer->audio_completed_frames==42);
+  assert(Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCompletedFrames(&env,nullptr,handle)==-1);
++ assert(can_restart(handle));
+  assert(write(handle,pcm)==-1 && submitted.empty());
+  Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeFlush(&env,nullptr,handle);
++ assert(!can_restart(handle));
+  reap(writer);assert(snapshot(handle)[10]==0); // EAGAIN is normal backpressure.
+  fail_reap=EIO;reap(writer);assert(snapshot(handle)[10]==1);
+  fail_submit=EIO;
+@@ -133,6 +139,14 @@ int main() {
+  assert(!writer->metrics.active); // Deliberate cancellation cannot become a fatal transport error.
+  stop(handle);
+ 
++ handle=create(0);assert(handle);writer=(Writer*)handle;
++ assert(write(handle,pcm)==192);
++ audio=writer->slots[0].urb;
++ complete(audio);audio->iso_frame_desc[0].status=-ENODEV;
++ reap(writer);
++ assert(!can_restart(handle) && write(handle,pcm)==WRITE_FATAL);
++ stop(handle);
++
+  handle=create(0x81);assert(handle);writer=(Writer*)handle;
+  auto* feedback=writer->feedback_slots[0].urb;
+  writer->feedback_slots[0].buffer[0]=0;writer->feedback_slots[0].buffer[1]=0;
+@@ -188,6 +202,7 @@ int main() {
+  writer->out_progress_ns-=201000000;
+  Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeSetPlaybackActive(&env,nullptr,handle,false);
+  assert(Java_app_echo_android_usbaudio_UsbIsochronousNative_nativeCompletedFrames(&env,nullptr,handle)==-1);
++ assert(can_restart(handle));
+  assert(write(handle,pcm)==-1 && snapshot(handle)[14]==8 && snapshot(handle)[15]==ETIMEDOUT);
+  stop(handle);
+ 

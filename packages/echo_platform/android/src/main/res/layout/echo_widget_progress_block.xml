@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 进度线和时间。播放中已播时间交给系统计时器逐秒走，暂停时换成固定文字。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <ProgressBar
+        android:id="@+id/ew_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:indeterminate="false"
+        android:max="1000"
+        android:maxHeight="3dp"
+        android:minHeight="3dp"
+        android:progressDrawable="@drawable/echo_widget_progress" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:orientation="horizontal">
+
+        <Chronometer
+            android:id="@+id/ew_elapsed"
+            style="@style/EchoWidgetTime"
+            android:textColor="@color/echo_widget_fg2"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/ew_elapsed_static"
+            style="@style/EchoWidgetTime"
+            android:text="0:00"
+            android:textColor="@color/echo_widget_fg2" />
+
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/ew_duration"
+            style="@style/EchoWidgetTime"
+            android:text="-" />
+    </LinearLayout>
+</LinearLayout>

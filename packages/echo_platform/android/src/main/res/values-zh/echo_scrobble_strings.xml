@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lastfm_auth_incomplete">Last.fm 授权未完成</string>
+    <string name="lastfm_auth_opened">Last.fm 授权页已打开，允许后回到 ECHOAndroid 完成授权</string>
+    <string name="lastfm_connect_failed">Last.fm 连接失败</string>
+    <string name="lastfm_connected">Last.fm 已连接：%1$s</string>
+    <string name="lastfm_connecting">Last.fm 正在连接</string>
+    <string name="lastfm_disconnected">Last.fm 未连接</string>
+    <string name="lastfm_disconnected_done">Last.fm 已断开</string>
+    <string name="lastfm_now_playing">Last.fm 正在显示：%1$s</string>
+    <string name="lastfm_now_playing_failed">Last.fm 当前播放未提交</string>
+    <string name="lastfm_scrobble_failed">Last.fm scrobble 失败</string>
+    <string name="lastfm_scrobbled">Last.fm 已记录：%1$s</string>
+    <string name="listenbrainz_connect_failed">ListenBrainz 连接失败</string>
+    <string name="listenbrainz_connected">ListenBrainz 已连接</string>
+    <string name="listenbrainz_connected_user">ListenBrainz 已连接：%1$s</string>
+    <string name="listenbrainz_connecting">ListenBrainz 正在连接</string>
+    <string name="listenbrainz_disconnected">ListenBrainz 未连接</string>
+    <string name="listenbrainz_disconnected_done">ListenBrainz 已断开</string>
+    <string name="listenbrainz_now_playing">ListenBrainz 正在显示：%1$s</string>
+    <string name="listenbrainz_now_playing_failed">ListenBrainz 当前播放未提交</string>
+    <string name="listenbrainz_recorded">ListenBrainz 已记录：%1$s</string>
+    <string name="listenbrainz_submit_failed">ListenBrainz 听歌记录未提交</string>
+    <string name="scrobble_pending">%1$s 条听歌记录待补报</string>
+</resources>

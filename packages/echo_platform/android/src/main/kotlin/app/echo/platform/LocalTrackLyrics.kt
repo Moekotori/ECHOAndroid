@@ -1,0 +1,327 @@
+package app.echo.platform
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.OpenableColumns
+import app.echo.android.data.LibraryTrackEntity
+import app.echo.android.lyrics.EchoLyricsSearchRequest
+import app.echo.android.lyrics.OnlineLyricsResolver
+import app.echo.android.lyrics.OnlineLyricsCachePolicy
+import app.echo.android.lyrics.EchoLyricsJson
+import app.echo.android.lyrics.EchoLyricsParser
+import app.echo.android.lyrics.ImportedLyricsStore
+import app.echo.android.lyrics.EchoLyricsTextDecoder
+import app.echo.android.lyrics.LocalLyricsSidecarReader
+import app.echo.android.lyrics.LyricsClipPolicy
+import app.echo.android.lyrics.LyricsSidecarDiscovery
+import app.echo.android.lyrics.LyricsSidecarNames
+import app.echo.android.model.library.CueSheetPolicy
+import app.echo.android.model.lyrics.EchoLyrics
+import app.echo.android.plugin.PluginLyricsCandidate
+import app.echo.android.plugin.PluginLyricsRequest
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+internal class LocalTrackLyrics(
+    private val context: Context,
+    private val readEmbedded: suspend (String) -> String?,
+) {
+    private val resolver = context.contentResolver
+    private val selections = ImportedLyricsStore(context.applicationContext)
+    private val calibration = context.getSharedPreferences("echo-lyric-calibration", Context.MODE_PRIVATE)
+
+    fun timingCalibration(id: String): Map<String, Long>? {
+        val fields = calibration.getString(id, null)?.split(',')?.mapNotNull(String::toLongOrNull) ?: return null
+        if (fields.size != 4) return null
+        return calibrationKeys.zip(fields).toMap()
+    }
+
+    suspend fun setTimingCalibration(id: String, values: Map<String, Any?>?) = withContext(Dispatchers.IO) {
+        val editor: SharedPreferences.Editor = calibration.edit()
+        if (values == null) {
+            editor.remove(id)
+        } else {
+            val times = calibrationKeys.map { requireNotNull((values[it] as? Number)?.toLong()) }
+            require(times[0] >= 0 && times[1] > times[0] && times[3] > times[2])
+            editor.putString(id, times.joinToString(","))
+        }
+        check(editor.commit()) { "Unable to save lyric calibration" }
+    }
+
+    private val calibrationKeys = listOf("lyricStart", "lyricEnd", "audioStart", "audioEnd")
+    @Volatile var sharedPriority: String = "embedded"
+
+    suspend fun selection(trackId: String): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        val saved = selections.readSaved(trackId, selected = true)
+        if (saved != null) {
+            return@withContext mapOf("name" to "Lyrics.json", "text" to EchoLyricsJson.encode(saved),
+                "preview" to saved.toChannel(), "lossy" to false)
+        }
+        selections.lyricsUriForTrack(trackId)?.let { uri ->
+            try {
+                readPicked(uri)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    suspend fun saveSelection(trackId: String, text: String, name: String?) = withContext(Dispatchers.IO) {
+        require(name == null || name.length <= 512)
+        val lyrics = parse(text, name)
+        if (lyrics.lines.none { it.text.isNotBlank() }) {
+            throw LibraryFailure("invalidLyrics", "The lyrics contain no text")
+        }
+        selections.save(trackId, lyrics, selected = true)
+        setTimingCalibration(trackId, null)
+    }
+
+    suspend fun clearSelection(trackId: String) = withContext(Dispatchers.IO) {
+        selections.unbindLyrics(trackId)
+        setTimingCalibration(trackId, null)
+    }
+
+    suspend fun setOffset(trackId: String, offsetMs: Long) {
+        require(offsetMs in -30000L..30000L)
+        selections.setLyricsOffset(trackId, offsetMs)
+    }
+
+    suspend fun search(
+        request: EchoLyricsSearchRequest,
+        searchPlugins: suspend (PluginLyricsRequest) -> List<PluginLyricsCandidate>,
+    ): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        val plugins = async {
+            val query = PluginLyricsRequest(request.title, request.artist, request.album.orEmpty(), request.durationMs)
+            val candidates = try {
+                searchPlugins(query)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            candidates.mapNotNull { candidate ->
+                val lyrics = try {
+                    EchoLyricsParser.parse(candidate.text, sourceLabel = candidate.providerName)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                lyrics?.takeIf { it.lines.any { line -> line.text.isNotBlank() } }?.asCandidate(
+                    candidate.title, candidate.artist, candidate.album, candidate.durationMs,
+                )
+            }
+        }
+        var failure: IOException? = null
+        val builtIn = try {
+            OnlineLyricsResolver.forManualSearch().searchManually(request) { job.ensureActive() }.map { candidate ->
+                candidate.lyrics.asCandidate(candidate.title, candidate.artist, candidate.album, candidate.durationMs)
+            }
+        } catch (error: IOException) {
+            failure = error
+            emptyList()
+        }
+        val results = builtIn + plugins.await()
+        if (results.isEmpty() && failure != null) {
+            throw LibraryFailure("lyricsNetworkUnavailable", "A lyrics source is unavailable")
+        }
+        results
+    }
+
+    suspend fun online(row: LibraryTrackEntity, allowNetwork: Boolean): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        val request = row.lyricsRequest()
+        readCached(row)?.let { return@withContext it.toChannel() }
+        if (!allowNetwork) return@withContext null
+        val lyrics = resolveOnline(request) ?: return@withContext null
+        val stamped = OnlineLyricsCachePolicy.stamp(lyrics, request)
+        // A full or unwritable cache must never suppress playback lyrics.
+        runCatching { selections.save(row.id, stamped, selected = false) }
+        lyrics.toChannel()
+    }
+
+    fun readCached(row: LibraryTrackEntity, touchLastAccess: Boolean = true): EchoLyrics? =
+        selections.readSaved(row.id, selected = false, touchLastAccess = touchLastAccess)
+            ?.takeIf { OnlineLyricsCachePolicy.matches(it, row.lyricsRequest()) }
+
+    suspend fun selectedForSharing(trackId: String): EchoLyrics? = withContext(Dispatchers.IO) {
+        selections.readSaved(trackId, selected = true, touchLastAccess = false)
+            ?.let { return@withContext it }
+        val imported = selection(trackId) ?: return@withContext null
+        val text = imported["text"] as? String ?: return@withContext null
+        try {
+            parse(text, imported["name"] as? String)
+        } catch (_: LibraryFailure) {
+            null
+        }
+    }
+
+    suspend fun onlineForMetadata(request: EchoLyricsSearchRequest): Map<String, Any?>? =
+        resolveOnline(request)?.toChannel()
+
+    private suspend fun resolveOnline(request: EchoLyricsSearchRequest): EchoLyrics? = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        OnlineLyricsResolver().loadForTrack(request) { job.ensureActive() }
+    }
+
+    suspend fun sources(row: LibraryTrackEntity): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        val audio = audioUri(row)
+        val (snapshot, files) = discover(row, audio) { job.ensureActive() }
+        var embeddedReadFailed = false
+        val embedded = try {
+            val text = readEmbedded(audio.toString())
+            text?.let {
+                document(it, "Embedded", null) { parsed ->
+                    LyricsClipPolicy.embedded(parsed, row.clipStartMs, row.clipEndMs)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            embeddedReadFailed = true
+            null
+        }
+        mapOf("embedded" to embedded, "embeddedReadFailed" to embeddedReadFailed,
+            "files" to files.values.toList(), "directoryComplete" to snapshot.complete)
+    }
+
+    suspend fun readSidecar(row: LibraryTrackEntity, path: String): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        val (snapshot, files) = discover(row, audioUri(row)) { job.ensureActive() }
+        val uri = snapshot.files[path]?.takeIf { path in files }
+            ?: throw LibraryFailure("lyricsFileMissing", "The lyrics file is no longer listed for this song")
+        readDocument(uri, path) { parsed ->
+            LyricsClipPolicy.sidecar(parsed, row.fileName, row.clipStartMs, row.clipEndMs)
+        }
+    }
+
+    suspend fun readPicked(uri: Uri): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Lyrics"
+        readDocument(uri, name)
+    }
+
+    suspend fun preview(text: String, fileName: String?): Map<String, Any?> = withContext(Dispatchers.Default) {
+        require(text.length <= MAX_LYRICS_BYTES && (fileName == null || fileName.length <= 512))
+        parse(text, fileName).toChannel()
+    }
+
+    private fun discover(
+        row: LibraryTrackEntity,
+        audio: Uri,
+        checkActive: () -> Unit,
+    ): Pair<LocalLyricsSidecarReader.Snapshot, Map<String, Map<String, Any?>>> {
+        val snapshot = try {
+            LocalLyricsSidecarReader(context, checkActive).list(row, audio)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LocalLyricsSidecarReader.Snapshot(emptyMap(), false)
+        }
+        val clipped = !LyricsClipPolicy.canMirrorToWholeFile(row.id, row.clipStartMs, row.clipEndMs)
+        val candidates = LyricsSidecarNames.candidates(row.fileName ?: audio.lastPathSegment, row.title, clipped)
+        val matched = LyricsSidecarDiscovery.discover(candidates, snapshot.files.keys, snapshot.complete)
+        val files = buildMap {
+            for (file in matched) {
+                put(file.primary, mapOf("path" to file.primary, "role" to "primary",
+                    "translationPath" to file.translation, "romanizationPath" to file.romanization))
+                file.translation?.let { putIfAbsent(it, mapOf("path" to it, "role" to "translation")) }
+                file.romanization?.let { putIfAbsent(it, mapOf("path" to it, "role" to "romanization")) }
+            }
+        }
+        return snapshot to files
+    }
+
+    private suspend fun readDocument(
+        uri: Uri,
+        name: String,
+        adapt: (EchoLyrics) -> EchoLyrics? = { it },
+    ): Map<String, Any?> {
+        val job = currentCoroutineContext()
+        val bytes = try {
+            resolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    job.ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count == 0 || out.size() + count > MAX_LYRICS_BYTES) {
+                        throw LibraryFailure("lyricsTooLarge", "The lyrics file exceeds 2 MiB")
+                    }
+                    out.write(buffer, 0, count)
+                }
+                out.toByteArray()
+            } ?: throw IOException("Could not open lyrics")
+        } catch (_: IOException) {
+            throw LibraryFailure("lyricsFileUnavailable", "The lyrics file could not be read")
+        }
+        val unpacked = try {
+            QrcFileDecoder.unpack(bytes, name, MAX_LYRICS_BYTES)
+        } catch (_: IllegalArgumentException) {
+            throw LibraryFailure("invalidLyrics", "The encrypted QRC lyrics could not be decoded")
+        } catch (_: IOException) {
+            throw LibraryFailure("invalidLyrics", "The encrypted QRC lyrics could not be decoded")
+        }
+        val decoded = EchoLyricsTextDecoder.decodeResult(unpacked)
+            ?: throw LibraryFailure("lyricsEncoding", "The lyrics file could not be decoded")
+        return document(decoded.text, name, decoded, adapt)
+    }
+
+    private fun document(
+        text: String,
+        name: String,
+        decoded: EchoLyricsTextDecoder.Result?,
+        adapt: (EchoLyrics) -> EchoLyrics?,
+    ): Map<String, Any?> {
+        val parsed = try { adapt(parse(text, name)) } catch (_: LibraryFailure) { null }
+        return mapOf("text" to text, "name" to name, "preview" to parsed?.toChannel(),
+            "encoding" to decoded?.charset, "lossy" to (decoded?.lossy == true))
+    }
+
+    private fun parse(text: String, name: String?): EchoLyrics = try {
+        EchoLyricsParser.parse(text, name)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        throw LibraryFailure("invalidLyrics", "The lyrics format could not be parsed")
+    }
+
+    private fun audioUri(row: LibraryTrackEntity) = Uri.parse(CueSheetPolicy.playbackUri(row.contentUri))
+
+    private companion object {
+        const val MAX_LYRICS_BYTES = 2 * 1024 * 1024
+    }
+}
+
+internal fun LibraryTrackEntity.lyricsRequest() =
+    EchoLyricsSearchRequest(title, artist, album, durationMs)
+
+private fun EchoLyrics.asCandidate(title: String, artist: String, album: String?, durationMs: Long) =
+    mapOf("name" to "Lyrics.json", "text" to EchoLyricsJson.encode(this), "preview" to toChannel(),
+        "lossy" to false, "title" to title, "artist" to artist, "album" to album,
+        "durationMs" to durationMs, "source" to sourceLabel)
+
+private fun EchoLyrics.toChannel(): Map<String, Any?> = mapOf(
+    "format" to format.name.replaceFirstChar(Char::lowercaseChar), "synced" to isSynced,
+    "offsetMs" to offsetMs, "metadata" to metadata,
+    "lines" to lines.map { line ->
+        mapOf("startMs" to line.startMs.takeIf { it >= 0 }, "endMs" to line.endMs, "text" to line.text,
+            "translation" to line.translation, "romanization" to line.romanization, "kana" to line.kana,
+            "speaker" to line.speaker, "speakerId" to line.speakerId, "background" to line.isBackground,
+            "words" to line.words.map { mapOf("startMs" to it.startMs, "endMs" to it.endMs, "text" to it.text) },
+            "alternateTexts" to line.alternateTexts.map {
+                mapOf("role" to it.role, "text" to it.text, "language" to it.language)
+            })
+    },
+)

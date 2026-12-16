@@ -1,0 +1,424 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:echo_link/echo_link.dart';
+import 'package:echo_mobile/features/connect/hub/device_link_directory.dart';
+import 'package:echo_mobile/features/connect/hub/hub_models.dart';
+import 'package:echo_mobile/features/connect/hub/link_directory.dart';
+import 'package:echo_mobile/features/connect/remote_controller.dart';
+import 'package:echo_mobile/features/connect/saved_link_devices.dart';
+import 'package:echo_mobile/features/settings/settings_controller.dart';
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+DiscoveredLinkDevice _found(
+  String name,
+  int port, {
+  bool direct = false,
+  bool bridge = false,
+}) => DiscoveredLinkDevice.fromPlatform({
+  'serviceName': name,
+  'host': '192.168.1.20',
+  'port': port,
+  'txt': {
+    'deviceId': name,
+    'direct': direct ? '1' : '0',
+    if (bridge) ...{
+      'role': 'bridge',
+      'library': '1',
+      'remoteControl': '0',
+      'apiPath': '/echo-link/peer/v1',
+    } else
+      'role': 'player',
+  },
+});
+
+/// 本机 HTTP 端点：`status` 为 null 时所有请求回 401。
+Future<HttpServer> _pc({
+  int? status = 200,
+  int? Function()? responseStatus,
+}) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((request) async {
+    await request.drain<void>();
+    request.response.headers.contentType = ContentType.json;
+    final result = responseStatus == null ? status : responseStatus();
+    if (result != 200) {
+      request.response.statusCode = result ?? 401;
+      request.response.write(jsonEncode({'error': 'unauthorized'}));
+    } else {
+      request.response.write(
+        jsonEncode({
+          'device': {'name': '书房 PC'},
+          'playback': {
+            'state': 'paused',
+            'positionMs': 1000,
+            'durationMs': 5000,
+            'track': {'title': 'One', 'artist': 'Two'},
+          },
+        }),
+      );
+    }
+    await request.response.close();
+  });
+  return server;
+}
+
+/// 内存里的配对凭据，代替 Keystore / 钥匙串。
+class _Credentials implements LinkCredentialStore {
+  final byOrigin = <String, LinkCredential>{};
+
+  @override
+  Future<LinkCredential?> load(Uri origin) async => byOrigin[origin.origin];
+
+  @override
+  Future<void> save(Uri origin, LinkCredential credential) async =>
+      byOrigin[origin.origin] = credential;
+
+  @override
+  Future<void> remove(Uri origin) async => byOrigin.remove(origin.origin);
+}
+
+/// 一个确定没有服务在听的本机端口。
+Future<int> _closedPort() async {
+  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}
+
+Future<void> _until(RemoteController remote, bool Function() ready) async {
+  if (ready()) return;
+  final done = Completer<void>();
+  void check() {
+    if (ready() && !done.isCompleted) done.complete();
+  }
+
+  remote.addListener(check);
+  try {
+    await done.future.timeout(const Duration(seconds: 5));
+  } finally {
+    remote.removeListener(check);
+  }
+}
+
+void main() {
+  test('发现结果按角色分为待配对、直连和只读曲库', () async {
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>();
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+      discover: () => feed.stream,
+    );
+    addTearDown(directory.dispose);
+    directory.rescan();
+    expect(directory.scanning, isTrue);
+    feed.add([
+      _found('New PC', 1),
+      _found('Open PC', 2, direct: true),
+      _found('Bridge', 3, direct: true, bridge: true),
+    ]);
+    await pumpEventQueue();
+    final byName = {for (final p in directory.peers) p.name: p};
+    expect(byName['New PC']!.state, PeerState.discovered);
+    expect(byName['Open PC']!.state, PeerState.available);
+    expect(byName['Bridge']!.libraryOnly, isTrue);
+    directory.pause();
+    expect(directory.scanning, isFalse);
+    await feed.close();
+  });
+
+  test('手动地址直连后成为已连接设备，断开后回到未连接', () async {
+    final server = await _pc();
+    addTearDown(() => server.close(force: true));
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+    );
+    addTearDown(directory.dispose);
+    final result = await directory.add('127.0.0.1:${server.port}');
+    expect(result, LinkAddResult.connected);
+    final connected = directory.connected!;
+    expect(connected.name, '书房 PC');
+    expect(connected.paired, isFalse);
+    expect(remote.connectedPlayback?.title, 'One');
+    directory.disconnect(connected.id);
+    expect(directory.connected, isNull);
+    expect(remote.hasSession, isFalse);
+  });
+
+  test('电脑连不上后设备卡不再显示旧会话为已连接', () async {
+    var status = 200;
+    final server = await _pc(responseStatus: () => status);
+    addTearDown(() => server.close(force: true));
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+    );
+    addTearDown(directory.dispose);
+    expect(
+      await directory.add('127.0.0.1:${server.port}'),
+      LinkAddResult.connected,
+    );
+    status = 503;
+    final failed = Completer<void>();
+    void listener() {
+      if (remote.hasError && !failed.isCompleted) failed.complete();
+    }
+
+    remote.addListener(listener);
+    addTearDown(() => remote.removeListener(listener));
+    remote.refresh();
+    await failed.future.timeout(const Duration(seconds: 2));
+    expect(directory.connected, isNull);
+    expect(directory.peers.single.state, PeerState.offline);
+  });
+
+  test('重启后按保存的地址直接续连，显式断开后不再续连', () async {
+    final server = await _pc();
+    addTearDown(() => server.close(force: true));
+    final settings = SettingsController();
+    addTearDown(settings.dispose);
+    final saved = SavedLinkDevices(settings);
+
+    // 每次「启动」是一组新的会话控制器和目录，只有设置跨重启保留。
+    (RemoteController, DeviceLinkDirectory) launch() {
+      final remote = RemoteController()..setForeground(false);
+      addTearDown(remote.dispose);
+      final directory = DeviceLinkDirectory(
+        remote: remote,
+        session: CompanionSession.new,
+        saved: saved,
+      );
+      addTearDown(directory.dispose);
+      return (remote, directory);
+    }
+
+    final (firstRemote, first) = launch();
+    first.restore();
+    expect(firstRemote.hasSession, isFalse, reason: '没有保存过设备时不连接');
+    expect(
+      await first.add('127.0.0.1:${server.port}'),
+      LinkAddResult.connected,
+    );
+    saved.remember(firstRemote.companion!);
+
+    // 没有局域网发现，也没有打开互联页。
+    final (secondRemote, second) = launch();
+    second.restore();
+    await _until(secondRemote, () => secondRemote.connectedDevice != null);
+    expect(second.connected?.name, '书房 PC');
+    expect(secondRemote.connectedPlayback?.title, 'One');
+
+    second.disconnect(second.connected!.id);
+    final (thirdRemote, third) = launch();
+    third.restore();
+    expect(thirdRemote.hasSession, isFalse);
+    expect(third.peers.single.state, PeerState.offline);
+  });
+
+  test('续连时电脑还没开：保持离线不要求配对，电脑上线后同一会话连上', () async {
+    var status = 503;
+    final server = await _pc(responseStatus: () => status);
+    addTearDown(() => server.close(force: true));
+    final origin = Uri.parse('http://127.0.0.1:${server.port}');
+    final settings = SettingsController(
+      initial: {
+        'linkSavedDevices': jsonEncode([
+          SavedLinkDevice(origin, '书房 PC', LinkRole.player, false).toJson(),
+        ]),
+      },
+    );
+    addTearDown(settings.dispose);
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>();
+    addTearDown(feed.close);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+      saved: SavedLinkDevices(settings),
+      discover: () => feed.stream,
+    );
+    addTearDown(directory.dispose);
+
+    directory.restore();
+    final session = remote.companion;
+    await _until(remote, () => remote.hasError);
+    expect(remote.requiresPairing, isFalse);
+    expect(directory.peers.single.state, PeerState.offline);
+
+    // 电脑启动后出现在局域网里，原会话立即重读。
+    status = 200;
+    directory.rescan();
+    feed.add([
+      DiscoveredLinkDevice.fromPlatform({
+        'serviceName': '书房 PC',
+        'host': '127.0.0.1',
+        'port': server.port,
+        'txt': {'direct': '1', 'role': 'player'},
+      }),
+    ]);
+    await _until(remote, () => remote.connectedDevice != null);
+    expect(remote.companion, same(session));
+    expect(directory.connected?.name, '书房 PC');
+  });
+
+  test('电脑要求授权时提示配对，过期配对链接单独报告', () async {
+    final server = await _pc(status: null);
+    addTearDown(() => server.close(force: true));
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+    );
+    addTearDown(directory.dispose);
+    expect(
+      await directory.add('127.0.0.1:${server.port}'),
+      LinkAddResult.needsPairing,
+    );
+    final link = Uri(
+      scheme: 'echo',
+      host: 'pair',
+      queryParameters: {
+        'host': '127.0.0.1',
+        'port': '${server.port}',
+        'pairingId': 'old',
+        'secret': 'expired',
+      },
+    );
+    expect(await directory.add(link.toString()), LinkAddResult.pairingRejected);
+    expect(await directory.add('::not an address'), LinkAddResult.invalid);
+  });
+
+  test('电脑换了 IP：启动续连失败后搜局域网，按设备 ID 找回并带着凭据搬到新地址', () async {
+    final server = await _pc();
+    addTearDown(() => server.close(force: true));
+    final oldOrigin = Uri.parse('http://127.0.0.1:${await _closedPort()}');
+    final newOrigin = Uri.parse('http://127.0.0.1:${server.port}');
+    final credentials = _Credentials();
+    const credential = LinkCredential(
+      token: 'secret',
+      authorization: LinkAuthorization.paired,
+      clientId: 'phone',
+    );
+    await credentials.save(oldOrigin, credential);
+    final settings = SettingsController(
+      initial: {
+        'linkSavedDevices': jsonEncode([
+          SavedLinkDevice(
+            oldOrigin,
+            '书房 PC',
+            LinkRole.player,
+            true,
+            deviceId: 'pc-1',
+          ).toJson(),
+        ]),
+        'linkAutoReconnect': true,
+      },
+    );
+    addTearDown(settings.dispose);
+    final saved = SavedLinkDevices(settings, credentials: credentials);
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>();
+    addTearDown(feed.close);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: (target) => CompanionSession(target, credentials: credentials),
+      saved: saved,
+      discover: () => feed.stream,
+    );
+    addTearDown(directory.dispose);
+
+    // 局域网里同一台电脑（同一设备 ID）出现在新端口上，需要授权。
+    feed.add([
+      DiscoveredLinkDevice.fromPlatform({
+        'serviceName': 'ECHO',
+        'host': '127.0.0.1',
+        'port': server.port,
+        'txt': {'deviceId': 'pc-1', 'direct': '0', 'role': 'player'},
+      }),
+    ]);
+    directory.restore();
+    expect(remote.companion?.target.origin, oldOrigin);
+    await _until(remote, () => remote.connectedDevice != null);
+
+    expect(remote.companion?.target.origin, newOrigin);
+    expect(saved.entries.single.origin, newOrigin);
+    expect(saved.entries.single.deviceId, 'pc-1');
+    expect(credentials.byOrigin.keys, [newOrigin.origin]);
+    expect(credentials.byOrigin[newOrigin.origin]?.token, 'secret');
+    // 设备列表里只有一行，不会多出一台「待配对」的同名电脑。
+    expect(directory.peers.single.state, PeerState.connected);
+  });
+
+  test('已保存的电脑换了地址时并进原来那一行，点一下即连，无需重新配对', () async {
+    final server = await _pc();
+    addTearDown(() => server.close(force: true));
+    final oldOrigin = Uri.parse('http://127.0.0.1:${await _closedPort()}');
+    final credentials = _Credentials();
+    await credentials.save(
+      oldOrigin,
+      const LinkCredential(
+        token: 'secret',
+        authorization: LinkAuthorization.paired,
+      ),
+    );
+    final settings = SettingsController(
+      initial: {
+        'linkSavedDevices': jsonEncode([
+          SavedLinkDevice(
+            oldOrigin,
+            '书房 PC',
+            LinkRole.player,
+            true,
+            deviceId: 'pc-1',
+          ).toJson(),
+        ]),
+        // 上次显式断开过：不自动连，但列表里仍可一点即连。
+        'linkAutoReconnect': false,
+      },
+    );
+    addTearDown(settings.dispose);
+    final saved = SavedLinkDevices(settings, credentials: credentials);
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>();
+    addTearDown(feed.close);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: (target) => CompanionSession(target, credentials: credentials),
+      saved: saved,
+      discover: () => feed.stream,
+    );
+    addTearDown(directory.dispose);
+
+    directory.rescan();
+    feed.add([
+      DiscoveredLinkDevice.fromPlatform({
+        'serviceName': 'ECHO',
+        'host': '127.0.0.1',
+        'port': server.port,
+        'txt': {'deviceId': 'pc-1', 'direct': '0', 'role': 'player'},
+      }),
+    ]);
+    await pumpEventQueue();
+    expect(remote.hasSession, isFalse);
+    final row = directory.peers.single;
+    expect(row.state, PeerState.available);
+    expect(row.paired, isTrue);
+    expect(row.address, '127.0.0.1:${server.port}');
+
+    expect(await directory.connect(row.id), LinkAddResult.connected);
+    expect(saved.entries.single.origin.port, server.port);
+  });
+}

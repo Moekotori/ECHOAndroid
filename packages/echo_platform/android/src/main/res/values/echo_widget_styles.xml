@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 次要按键：图标灰色，热区 42 dp。 -->
+    <style name="EchoWidgetButton">
+        <item name="android:layout_width">42dp</item>
+        <item name="android:layout_height">42dp</item>
+        <item name="android:padding">10dp</item>
+        <item name="android:tint">@color/echo_widget_fg2</item>
+    </style>
+
+    <!-- 音质小标签：等宽数字。 -->
+    <style name="EchoWidgetTag">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/echo_widget_tag_bg</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:letterSpacing">0.02</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">5dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingEnd">5dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:textColor">@color/echo_widget_fg2</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+
+    <!-- 时间：等宽数字，走秒时不跳动。 -->
+    <style name="EchoWidgetTime">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/echo_widget_fg3</item>
+        <item name="android:textSize">10.5sp</item>
+    </style>
+</resources>

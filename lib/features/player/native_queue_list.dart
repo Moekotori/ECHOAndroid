@@ -1,0 +1,536 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../design/empty_state.dart';
+import '../../design/colors.dart';
+import '../../design/cover_art.dart';
+import '../../design/presence.dart';
+import '../../design/pressable.dart';
+import '../../design/search_field.dart';
+import '../../design/swap.dart';
+import '../../design/swipe_remove.dart';
+import '../../l10n/localization.dart';
+import '../../design/motion.dart';
+import 'player_controller.dart';
+import 'queue_motion.dart';
+import 'queue_row.dart';
+import 'smart_radio_controls.dart';
+import '../library/track.dart' show formatDuration;
+import '../library/track_search.dart';
+import '../../design/echo_dialog.dart';
+
+/// Only reads the full native timeline when the queue is visible.
+class NativeQueueList extends StatefulWidget {
+  const NativeQueueList({super.key, required this.player});
+  final PlayerController player;
+
+  @override
+  State<NativeQueueList> createState() => _NativeQueueListState();
+}
+
+class _NativeQueueListState extends State<NativeQueueList> {
+  static const _queue = LocalPlaybackQueue();
+  LocalQueueSnapshot? _snapshot;
+  int? _observedRevision;
+  int _request = 0;
+  bool _busy = false;
+  bool _loadFailed = false;
+  String? _message;
+  List<String> _terms = const [];
+  List<int>? _matches;
+  List<String>? _text;
+
+  /// 正在收起、收完才提交移除的那一行（快照里的下标）。
+  int? _leaving;
+
+  /// 每次编辑结束加一：移除失败、快照没变时，滑出去的行也能复位。
+  int _edits = 0;
+
+  final _search = TextEditingController();
+
+  /// 第一次拿到队列时建立：打开就停在当前曲目，上面露出上两首。
+  ScrollController? _scroll;
+
+  /// 上一次看到的当前曲目；换歌时列表从它顺滑跟到新的。
+  int? _current;
+
+  static double _offsetOf(int index) =>
+      math.max(0, index - 2) * QueueRow.height;
+
+  void _filter() {
+    final tracks = _snapshot?.tracks;
+    if (_terms.isEmpty || tracks == null) {
+      _matches = null;
+      return;
+    }
+    final keys = _text ??= [
+      for (final row in tracks)
+        '${row.title}\n${row.artist}\n${row.album}'.toLowerCase(),
+    ];
+    _matches = [
+      for (var i = 0; i < keys.length; i++)
+        if (_terms.every(keys[i].contains)) i,
+    ];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.player.addListener(_changed);
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_changed);
+    _search.dispose();
+    _scroll?.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    final revision = widget.player.nativeState.queueRevision;
+    if (_observedRevision != revision) {
+      _observedRevision = revision;
+      unawaited(_load());
+    }
+    final from = _current;
+    final to = widget.player.nativeState.queueIndex;
+    _current = to;
+    setState(() {});
+    final scroll = _scroll;
+    if (scroll == null || from == to || _matches != null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      followQueueCurrent(
+        scroll,
+        from: from,
+        to: to,
+        offsetOf: _offsetOf,
+        duration: Motion.of(context, const Duration(milliseconds: 420)),
+      );
+    });
+  }
+
+  Future<void> _load() async {
+    final request = ++_request;
+    try {
+      final snapshot = await _queue.snapshot();
+      if (mounted && request == _request) {
+        setState(() {
+          // 收起途中队列被别处改动：旧下标已不可信，放弃这次移除。
+          if (_leaving != null && snapshot.revision != _snapshot?.revision) {
+            _leaving = null;
+          }
+          _snapshot = snapshot;
+          if (_loadFailed) _message = null;
+          _loadFailed = false;
+          _text = null;
+          _filter();
+        });
+      }
+    } on Exception {
+      if (mounted && request == _request) {
+        setState(() {
+          _loadFailed = true;
+          _message = context.l10n.libraryActionFailed;
+        });
+      }
+    }
+  }
+
+  Future<void> _edit(LocalQueueAction action, {int? index, int? destination}) =>
+      _changeQueue(
+        (revision) => _queue.edit(
+          action,
+          revision,
+          index: index,
+          destination: destination,
+        ),
+      );
+
+  Future<void> _changeQueue(Future<void> Function(int revision) change) async {
+    final snapshot = _snapshot;
+    if (_busy || snapshot == null) return;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await change(snapshot.revision);
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(
+          () => _message = error.code == 'queueChanged'
+              ? context.l10n.queueChanged
+              : context.l10n.libraryActionFailed,
+        );
+      }
+    } on Exception {
+      if (mounted) {
+        setState(() => _message = context.l10n.libraryActionFailed);
+      }
+    } finally {
+      await _load();
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _leaving = null;
+          _edits++;
+        });
+      }
+    }
+  }
+
+  /// 先把这一行收起，收完再提交；提交后整表按新版本重建，不会再跳一下。
+  void _remove(int index) {
+    if (_busy || _leaving != null) return;
+    setState(() {
+      _leaving = index;
+      _message = null;
+    });
+  }
+
+  Future<void> _confirmClear() async {
+    final revision = _snapshot?.revision;
+    final l10n = context.l10n;
+    final confirmed = await showEchoDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.clearQueue),
+        content: Text(l10n.clearQueueKeepsCurrent),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10n.clearQueue),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    if (revision != _snapshot?.revision) {
+      setState(() => _message = l10n.queueChanged);
+      return;
+    }
+    await _edit(LocalQueueAction.clear);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final c = EchoColors.of(context);
+    final tracks = _snapshot?.tracks ?? const <LocalQueueTrack>[];
+    final current = widget.player.nativeState.queueIndex;
+    final smartState = widget.player.nativeState;
+    if (tracks.isNotEmpty) {
+      _scroll ??= ScrollController(
+        initialScrollOffset: _offsetOf(current ?? 0),
+      );
+    }
+    final stale =
+        _snapshot?.revision != widget.player.nativeState.queueRevision;
+    final locked = stale || _busy || _loadFailed || _leaving != null;
+    final pending = tracks.indexed.any(
+      (row) => row.$1 != current && row.$2.nextUp,
+    );
+    bool canStep(int from, int to) =>
+        current != null &&
+        to >= 0 &&
+        to < tracks.length &&
+        from != current &&
+        to != current &&
+        (from < current) == (to < current) &&
+        tracks[from].nextUp == tracks[to].nextUp;
+    return Column(
+      children: [
+        Swap(
+          resize: true,
+          alignment: Alignment.topCenter,
+          child: switch (_message) {
+            final message? => ListTile(
+              key: ValueKey(message),
+              title: Text(message),
+              trailing: _loadFailed
+                  ? TextButton(
+                      onPressed: () {
+                        setState(() => _message = null);
+                        unawaited(_load());
+                      },
+                      child: Text(l10n.retry),
+                    )
+                  : null,
+            ),
+            null => const SizedBox(
+              key: ValueKey('none'),
+              width: double.infinity,
+            ),
+          },
+        ),
+        BusyBar(busy: _snapshot == null && _message == null),
+        if (widget.player.playMode == PlayMode.smartRadio) ...[
+          SmartRadioControls(
+            strategy: smartState.smartRadioStrategy,
+            locked: _busy,
+          ),
+          Semantics(
+            label: smartState.smartRadioLoading
+                ? l10n.smartRadioSelecting
+                : null,
+            liveRegion: smartState.smartRadioLoading,
+            child: BusyBar(busy: smartState.smartRadioLoading),
+          ),
+        ],
+        Swap(
+          resize: true,
+          child: _snapshot != null && tracks.isEmpty
+              ? EchoEmptyState(
+                  key: const ValueKey('empty'),
+                  icon: Icons.queue_music_rounded,
+                  title: l10n.emptyQueueTitle,
+                  detail: l10n.emptyQueueDetail,
+                )
+              : const SizedBox.shrink(key: ValueKey('rows')),
+        ),
+        if (tracks.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: EchoSearchField(
+                    controller: _search,
+                    hint: l10n.search,
+                    onChanged: (value) => setState(() {
+                      _terms = searchTerms(value);
+                      _filter();
+                    }),
+                  ),
+                ),
+                if (tracks.length > 1 && _terms.isEmpty)
+                  Pressable(
+                    scale: .94,
+                    semanticLabel: l10n.clearQueue,
+                    onTap: locked ? null : _confirmClear,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                      child: Text(
+                        l10n.clearQueue,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: locked ? c.fg3 : c.fg2,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Swap(
+            resize: true,
+            alignment: Alignment.topCenter,
+            child: _matches?.isEmpty == true
+                ? EchoEmptyState(
+                    key: const ValueKey('none'),
+                    icon: Icons.search_rounded,
+                    title: l10n.searchNoResultsTitle(_search.text.trim()),
+                    detail: l10n.searchNoResultsDetail,
+                  )
+                : const SizedBox(key: ValueKey('some'), width: double.infinity),
+          ),
+          Expanded(
+            child: ReorderableListView.builder(
+              scrollController: _scroll,
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.only(bottom: 24),
+              itemCount: _matches?.length ?? tracks.length,
+              onReorderItem: (from, to) {
+                if (!pending && !locked && _matches == null && from != to) {
+                  unawaited(
+                    _edit(LocalQueueAction.move, index: from, destination: to),
+                  );
+                }
+              },
+              itemBuilder: (context, position) {
+                final index = _matches?[position] ?? position;
+                final item = tracks[index];
+                final playing = index == current;
+                final entryId = item.entryId;
+                final canRate =
+                    widget.player.playMode == PlayMode.smartRadio &&
+                    entryId != null &&
+                    current != null &&
+                    index == current + 1 &&
+                    item.smartRadioReasons.isNotEmpty;
+                final title = item.title.isEmpty
+                    ? l10n.unknownTrack
+                    : item.title;
+                return Presence(
+                  key: ValueKey((_snapshot!.revision, index)),
+                  visible: _leaving != index,
+                  onHidden: () =>
+                      unawaited(_edit(LocalQueueAction.remove, index: index)),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // 左滑移除与行尾按钮同路：先收起，收完再提交。
+                      SwipeRemove(
+                        id: (_snapshot!.revision, index, _edits),
+                        label: l10n.removeFromPlayQueue,
+                        enabled: !locked && !playing,
+                        onRemove: () async {
+                          if (_busy || _leaving != null) return false;
+                          _remove(index);
+                          return true;
+                        },
+                        child: Semantics(
+                          customSemanticsActions: locked || playing
+                              ? null
+                              : {
+                                  CustomSemanticsAction(
+                                    label: l10n.removeFromPlayQueue,
+                                  ): () =>
+                                      _remove(index),
+                                },
+                          child: QueueRow(
+                            cover: CoverArt(
+                              item.id.hashCode,
+                              localTrackId: item.hasArtwork ? item.id : null,
+                            ),
+                            title: title,
+                            subtitle: item.nextUp && !playing
+                                ? l10n.playNext
+                                : [
+                                    if (item.artist.isNotEmpty) item.artist,
+                                    for (final reason in item.smartRadioReasons)
+                                      smartRadioReason(l10n, reason),
+                                  ].join(' · '),
+                            duration: item.duration > Duration.zero
+                                ? formatDuration(item.duration)
+                                : null,
+                            place: current == null || index > current
+                                ? QueuePlace.upcoming
+                                : playing
+                                ? QueuePlace.current
+                                : QueuePlace.past,
+                            playing: widget.player.playing,
+                            onTap: locked || playing
+                                ? null
+                                : () => _edit(
+                                    LocalQueueAction.play,
+                                    index: index,
+                                  ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (canRate) ...[
+                                  IconButton(
+                                    tooltip: l10n.addToQueue,
+                                    icon: const Icon(
+                                      Icons.playlist_add_rounded,
+                                      size: 20,
+                                    ),
+                                    onPressed: locked
+                                        ? null
+                                        : () => _changeQueue(
+                                            (revision) => smartRadioFeedback(
+                                              index: index,
+                                              revision: revision,
+                                              entryId: entryId,
+                                              keep: true,
+                                            ),
+                                          ),
+                                  ),
+                                  IconButton(
+                                    tooltip: l10n.smartRadioReplace,
+                                    icon: const Icon(
+                                      Icons.skip_next_rounded,
+                                      size: 20,
+                                    ),
+                                    onPressed: locked
+                                        ? null
+                                        : () => _changeQueue(
+                                            (revision) => smartRadioFeedback(
+                                              index: index,
+                                              revision: revision,
+                                              entryId: entryId,
+                                              keep: false,
+                                            ),
+                                          ),
+                                  ),
+                                ],
+                                if (pending && !locked && _matches == null)
+                                  for (final step in [-1, 1])
+                                    if (canStep(index, index + step))
+                                      Pressable(
+                                        scale: .85,
+                                        semanticLabel: step < 0
+                                            ? l10n.linkQueueMoveUp
+                                            : l10n.linkQueueMoveDown,
+                                        onTap: () => _edit(
+                                          LocalQueueAction.move,
+                                          index: index,
+                                          destination: index + step,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(8),
+                                          child: Icon(
+                                            step < 0
+                                                ? Icons.arrow_upward_rounded
+                                                : Icons.arrow_downward_rounded,
+                                            size: 19,
+                                            color: c.fg3,
+                                          ),
+                                        ),
+                                      ),
+                                if (!pending &&
+                                    !canRate &&
+                                    !playing &&
+                                    tracks.length > 1 &&
+                                    !locked &&
+                                    _matches == null)
+                                  ReorderableDragStartListener(
+                                    index: index,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Icon(
+                                        Icons.drag_handle_rounded,
+                                        size: 20,
+                                        color: c.fg3,
+                                        semanticLabel: l10n.reorderPlayQueue,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      QueueNextLabel(
+                        label: l10n.upNext,
+                        open: playing && _matches == null,
+                        player: widget.player,
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

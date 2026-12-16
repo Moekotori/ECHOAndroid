@@ -1,0 +1,11 @@
+export 'src/catalog.dart';
+export 'src/client.dart';
+export 'src/connection.dart';
+export 'src/dsp.dart';
+export 'src/collection_sync.dart' show LinkCollectionSync;
+export 'src/events.dart' show LinkPlaybackEvent;
+export 'src/phone_library.dart';
+export 'src/playback.dart';
+export 'src/song_files.dart';
+export 'src/transfers.dart';
+export 'src/transport.dart' show LinkException;

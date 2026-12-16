@@ -1,0 +1,199 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioFileTypes.kt
+@@ -21,6 +21,23 @@
+ 
+     fun resolvedMimeType(name: String, mimeType: String?): String? =
+         mimeType.normalizedMediaMime()?.takeIf { it.isAudioMime() } ?: mimeTypeForFileName(name)
++
++    internal fun mixedContainerAudioMimeType(name: String, mimeType: String?): String? {
++        if (isCueSheet(name, mimeType)) return null
++        return when (mimeType.normalizedMediaMime()) {
++            "video/mp4", "video/quicktime", "application/mp4" -> "audio/mp4"
++            "video/webm" -> "audio/webm"
++            "video/x-matroska" -> "audio/x-matroska"
++            null, "", "application/octet-stream", "application/x-matroska" ->
++                when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
++                    "mp4", "mov", "m4v" -> "audio/mp4"
++                    "webm" -> "audio/webm"
++                    "mkv" -> "audio/x-matroska"
++                    else -> null
++                }
++            else -> null
++        }
++    }
+ 
+     /**
+      * Some providers leave even WAV/FLAC in MediaStore.Files without an audio
+diff --git a/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt b/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt
+--- a/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt
++++ b/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt
+@@ -1,4 +1,8 @@
+ package app.echo.android.data
++
++import android.content.ContentResolver
++import android.net.Uri
++import androidx.annotation.WorkerThread
+ 
+ /** Use the scanner's format policy when a file provider reports an opaque binary MIME. */
+ fun isSupportedIncomingAudioFile(fileName: String, mimeType: String?): Boolean =
+@@ -6,3 +10,13 @@
+ 
+ fun incomingAudioMimeType(fileName: String, mimeType: String?): String? =
+     LocalAudioFileTypes.resolvedMimeType(fileName, mimeType)
++
++/** Reopenable local files with mixed containers need an audio track and no video tracks. */
++@WorkerThread
++fun resolveIncomingAudioFileMimeType(
++    resolver: ContentResolver, uri: Uri, fileName: String, mimeType: String?,
++): String? {
++    if (isSupportedIncomingAudioFile(fileName, mimeType)) return incomingAudioMimeType(fileName, mimeType)
++    val mixed = LocalAudioFileTypes.mixedContainerAudioMimeType(fileName, mimeType) ?: return null
++    return mixed.takeIf { containsOnlyAudioTracks(resolver, uri) }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt b/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
+@@ -32,12 +32,32 @@
+ 
+ internal data class LocalAudioStreamInfo(val sampleRateHz: Int?, val durationMs: Long?)
+ 
+-internal fun readLocalAudioStreamInfo(asset: AssetFileDescriptor): LocalAudioStreamInfo? {
+-    val extractor = MediaExtractor()
+-    try {
+-        // SAF providers can expose a slice of a larger file.
+-        if (asset.declaredLength < 0) extractor.setDataSource(asset.fileDescriptor)
+-        else extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.declaredLength)
++internal fun containsOnlyAudioTracks(resolver: ContentResolver, uri: Uri): Boolean {
++    if (uri.scheme !in setOf("content", "file")) return false
++    return try {
++        resolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
++            withMediaExtractor(asset) { extractor ->
++                val count = extractor.trackCount
++                if (count !in 1..32) return@withMediaExtractor false
++                var foundAudio = false
++                for (index in 0 until count) {
++                    val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
++                        ?: return@withMediaExtractor false
++                    if (mime.startsWith("video/")) return@withMediaExtractor false
++                    if (mime.startsWith("audio/")) foundAudio = true
++                }
++                foundAudio
++            }
++        } ?: false
++    } catch (cancelled: CancellationException) {
++        throw cancelled
++    } catch (_: Exception) {
++        false
++    }
++}
++
++internal fun readLocalAudioStreamInfo(asset: AssetFileDescriptor): LocalAudioStreamInfo? =
++    withMediaExtractor(asset) { extractor ->
+         var firstAudio: LocalAudioStreamInfo? = null
+         for (index in 0 until extractor.trackCount.coerceAtMost(16)) {
+             val track = extractor.getTrackFormat(index)
+@@ -49,10 +69,19 @@
+                 (track.getLong(MediaFormat.KEY_DURATION) / 1000).takeIf { it > 0 }
+             } else null
+             val info = LocalAudioStreamInfo(rate, duration)
+-            if (rate != null) return info
++            if (rate != null) return@withMediaExtractor info
+             if (firstAudio == null) firstAudio = info
+         }
+-        return firstAudio
++        firstAudio
++    }
++
++private inline fun <T> withMediaExtractor(asset: AssetFileDescriptor, read: (MediaExtractor) -> T): T? {
++    val extractor = MediaExtractor()
++    try {
++        // SAF providers can expose a slice of a larger file.
++        if (asset.declaredLength < 0) extractor.setDataSource(asset.fileDescriptor)
++        else extractor.setDataSource(asset.fileDescriptor, asset.startOffset, asset.declaredLength)
++        return read(extractor)
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (_: Exception) {
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -121,7 +121,9 @@
+             }
+             if (cueFiles.isEmpty()) return emptyList()
+             val names = CueAudioNameIndex(children.filter {
+-                isSupportedAudio(it.name, it.mimeType) || CueSheetPolicy.isCdImageName(it.name)
++                LocalAudioFileTypes.isSupported(it.name, it.mimeType) ||
++                    LocalAudioFileTypes.mixedContainerAudioMimeType(it.name, it.mimeType) != null ||
++                    CueSheetPolicy.isCdImageName(it.name)
+             }.map { it.name })
+             val found = ArrayList<LocatedCue>()
+             for (cue in cueFiles) {
+@@ -186,14 +188,15 @@
+                 if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                 if (LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)) continue
+                 val isCdImage = CueSheetPolicy.isCdImageName(child.name)
+-                if (!isCdImage && !isSupportedAudio(child.name, child.mimeType)) continue
+                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
++                val audioMime = if (isCdImage) CueSheetPolicy.CdImageMime else
++                    resolveIncomingAudioFileMimeType(contentResolver, childUri, child.name, child.mimeType) ?: continue
+                 val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
+                 audioRows += DocumentAudioRow(
+                     documentId = child.documentId,
+                     documentUri = childUri,
+                     displayName = child.name,
+-                    mimeType = if (isCdImage) CueSheetPolicy.CdImageMime else resolvedAudioMimeType(child.name, child.mimeType),
++                    mimeType = audioMime,
+                     sizeBytes = child.sizeBytes,
+                     lastModifiedMs = child.lastModifiedMs,
+                     relativePath = childRelative,
+@@ -829,11 +832,6 @@
+             .joinToString("/"),
+     ) ?: prefix
+ 
+-private fun isSupportedAudio(name: String, mimeType: String?): Boolean =
+-    LocalAudioFileTypes.isSupported(name, mimeType)
+-
+-private fun resolvedAudioMimeType(name: String, mimeType: String?): String? =
+-    LocalAudioFileTypes.resolvedMimeType(name, mimeType)
+ 
+ private fun String.removeAudioExtension(): String =
+     substringBeforeLast('.', missingDelimiterValue = this)
+diff --git a/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt b/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistTrackReader.kt
+@@ -15,7 +15,7 @@
+             if (it.moveToFirst()) { name = it.getString(0).orEmpty(); size = if (it.isNull(1)) 0L else it.getLong(1) }
+         }
+         val mime = resolver.getType(uri)
+-        if (!isSupportedIncomingAudioFile(name, mime)) return null
++        val audioMime = resolveIncomingAudioFileMimeType(resolver, uri, name, mime) ?: return null
+         val input = resolver.openInputStream(uri) ?: return null
+         val inspection = input.use { stream ->
+             try { inspectLocalAudioTags(stream) }
+@@ -36,7 +36,7 @@
+                 ape?.durationMs?.takeIf { it > 0 }
+                     ?: metadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
+                 tags?.trackNumber, tags?.discNumber, tags?.year,
+-                inspection?.verifiedMimeType ?: incomingAudioMimeType(name, mime), size,
++                inspection?.verifiedMimeType ?: audioMime, size,
+                 sampleRateHz = ape?.sampleRateHz, dateModifiedSeconds = 0, source = LibrarySource.FilePlaylist.id,
+                 fileName = name.take(512), rating = tags?.rating ?: 0, embeddedRating = tags?.rating)
+         } finally { reader.release() }
+diff --git a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+@@ -130,9 +130,11 @@
+                     coroutineContext.ensureActive(); require(++visitedEntries <= 20_000)
+                     val id = cursor.getString(0); val name = cursor.getString(1).orEmpty(); val mime = cursor.getString(2)
+                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) { require(pending.size + visited.size < 2_000); pending.add(id) }
+-                    else if (isSupportedIncomingAudioFile(name, mime)) {
++                    else {
++                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
++                        if (resolveIncomingAudioFileMimeType(resolver, uri, name, mime) == null) continue
+                         require(result.size < MaxEntries) { "Too many audio files" }
+-                        result += id to DocumentsContract.buildDocumentUriUsingTree(tree, id)
++                        result += id to uri
+                     }
+                 }
+             } ?: error("Folder permission is unavailable")

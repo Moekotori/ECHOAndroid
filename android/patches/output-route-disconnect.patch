@@ -1,0 +1,221 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoAudioRoutePlaybackController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoAudioRoutePlaybackController.kt
+index c81bcc5..3f5d1b4 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoAudioRoutePlaybackController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoAudioRoutePlaybackController.kt
+@@ -13,6 +13,8 @@ import app.echo.android.model.playback.EchoOutputDeviceKind
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.launch
+ 
+ @UnstableApi
+@@ -23,8 +25,10 @@ class EchoAudioRoutePlaybackController(
+     private val canInteractWithAudio: () -> Boolean = { true },
+ ) {
+     private val appContext = context.applicationContext
++    private val runtime = EchoPlaybackProcessRuntime
+     private var started = false
+-    private var previousKind = EchoOutputDeviceKind.System
++    private var previousRoute = EchoOutputRoute()
++    private var previousExclusive = false
+     private var pausedByDisconnect = false
+     private var acting = false
+     private var routeJob: Job? = null
+@@ -33,7 +37,9 @@ class EchoAudioRoutePlaybackController(
+     private val noisyReceiver = object : BroadcastReceiver() {
+         override fun onReceive(context: Context?, intent: Intent?) {
+             if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+-            val options = EchoPlaybackProcessRuntime.audioRoutePlaybackOptions()
++            // This broadcast describes the Android mixer route. Exclusive USB uses USB Host.
++            if (runtime.usbExclusiveEnabled) return
++            val options = runtime.audioRoutePlaybackOptions()
+             if (EchoAudioRoutePlaybackPolicy.shouldPauseForBecomingNoisy(options, player.playWhenReady)) {
+                 pauseForDisconnect()
+             }
+@@ -51,9 +57,10 @@ class EchoAudioRoutePlaybackController(
+     fun start() {
+         if (started) return
+         started = true
+-        previousKind = EchoOutputDeviceKind.fromId(
+-            EchoPlaybackProcessRuntime.outputRouteMonitor(appContext).route.value.kind,
+-        )
++        val routes = runtime.outputRouteMonitor(appContext).route
++        val usb = runtime.usbAudioMonitor(appContext).status
++        previousExclusive = usb.value.exclusiveEnabled
++        previousRoute = EchoOutputRoutePolicy.playbackRoute(routes.value, usb.value)
+         player.addListener(listener)
+         ContextCompat.registerReceiver(
+             appContext,
+@@ -62,9 +69,9 @@ class EchoAudioRoutePlaybackController(
+             ContextCompat.RECEIVER_NOT_EXPORTED,
+         )
+         routeJob = scope.launch {
+-            EchoPlaybackProcessRuntime.outputRouteMonitor(appContext).route.collect { route ->
+-                onRouteKind(EchoOutputDeviceKind.fromId(route.kind))
+-            }
++            combine(routes, usb) { systemRoute, usbStatus ->
++                EchoOutputRoutePolicy.playbackRoute(systemRoute, usbStatus) to usbStatus.exclusiveEnabled
++            }.distinctUntilChanged().collect { (route, exclusive) -> onRouteChanged(route, exclusive) }
+         }
+     }
+ 
+@@ -80,12 +87,21 @@ class EchoAudioRoutePlaybackController(
+         pausedByDisconnect = false
+     }
+ 
+-    private fun onRouteKind(current: EchoOutputDeviceKind) {
+-        val previous = previousKind
++    private fun onRouteChanged(route: EchoOutputRoute, exclusive: Boolean) {
++        if (exclusive != runtime.usbExclusiveEnabled) return
++        val prior = previousRoute
++        previousRoute = route
++        if (previousExclusive != exclusive) {
++            previousExclusive = exclusive
++            pausedByDisconnect = false
++            resumeJob?.cancel()
++            return
++        }
++        val previous = EchoOutputDeviceKind.fromId(prior.kind)
++        val current = EchoOutputDeviceKind.fromId(route.kind)
+         if (current == previous) return
+-        previousKind = current
+-        val options = EchoPlaybackProcessRuntime.audioRoutePlaybackOptions()
+-        if (EchoAudioRoutePlaybackPolicy.shouldPauseForRouteLoss(options, player.playWhenReady, previous, current)) {
++        val options = runtime.audioRoutePlaybackOptions()
++        if (EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, player.playWhenReady, prior, current)) {
+             resumeJob?.cancel()
+             pauseForDisconnect()
+             return
+@@ -120,6 +136,11 @@ class EchoAudioRoutePlaybackController(
+         resumeJob = scope.launch {
+             delay(RESUME_DEBOUNCE_MS)
+             if (!pausedByDisconnect || !canResume() || !canInteractWithAudio()) return@launch
++            if (!runtime.audioRoutePlaybackOptions().resumeOnReconnect ||
++                runtime.usbExclusiveEnabled != previousExclusive) return@launch
++            if (previousExclusive && !EchoOutputRoutePolicy.isUsbHostReady(
++                    runtime.usbAudioMonitor(appContext).status.value,
++                )) return@launch
+             acting = true
+             pausedByDisconnect = false
+             if (player.playbackState == Player.STATE_IDLE) player.prepare()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoOutputRoutePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoOutputRoutePolicy.kt
+index 1689125..77a59ea 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoOutputRoutePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoOutputRoutePolicy.kt
+@@ -1,6 +1,8 @@
+ package app.echo.android.playback
+ 
+ import android.media.AudioDeviceInfo
++import app.echo.android.model.playback.EchoAudioRoutePlaybackOptions
++import app.echo.android.model.playback.EchoAudioRoutePlaybackPolicy
+ import app.echo.android.model.playback.EchoOutputDeviceKind
+ 
+ data class EchoOutputDeviceCandidate(
+@@ -41,9 +43,31 @@ object EchoOutputRoutePolicy {
+         AudioDeviceInfo.TYPE_USB_DEVICE,
+         AudioDeviceInfo.TYPE_USB_ACCESSORY,
+         -> EchoOutputDeviceKind.Usb
++        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> EchoOutputDeviceKind.System
+         else -> EchoOutputDeviceKind.Other
+     }
+ 
++    internal fun isUsbHostReady(usb: EchoUsbAudioStatus): Boolean =
++        usb.connected && usb.hostDeviceName != null && usb.hostPermissionGranted
++
++    internal fun playbackRoute(systemRoute: EchoOutputRoute, usb: EchoUsbAudioStatus): EchoOutputRoute {
++        if (!usb.exclusiveEnabled) return systemRoute
++        if (!isUsbHostReady(usb)) return EchoOutputRoute()
++        return EchoOutputRoute(kind = EchoOutputDeviceKind.Usb.id, verified = true)
++    }
++
++    internal fun shouldPauseForRouteLoss(
++        options: EchoAudioRoutePlaybackOptions,
++        playWhenReady: Boolean,
++        previous: EchoOutputRoute,
++        current: EchoOutputDeviceKind,
++    ): Boolean {
++        val previousKind = EchoOutputDeviceKind.fromId(previous.kind)
++        // Before AudioTrack starts, Android may only expose a list of available devices.
++        if (!previous.verified) return false
++        return EchoAudioRoutePlaybackPolicy.shouldPauseForRouteLoss(options, playWhenReady, previousKind, current)
++    }
++
+     fun pickDevice(
+         devices: List<EchoOutputDeviceCandidate>,
+         preferUsb: Boolean = false,
+@@ -63,8 +87,7 @@ object EchoOutputRoutePolicy {
+                 EchoOutputDeviceKind.System -> 5
+             }
+         }
+-        return ranked.firstOrNull { kind(it.type) != EchoOutputDeviceKind.Speaker }
+-            ?: ranked.first()
++        return ranked.first()
+     }
+ 
+     fun routeLabel(kind: EchoOutputDeviceKind, deviceName: String?, bluetoothCodec: String?): String {
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoOutputRoutePolicyTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoOutputRoutePolicyTest.kt
+index 84b8e66..9433f52 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoOutputRoutePolicyTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoOutputRoutePolicyTest.kt
+@@ -1,15 +1,59 @@
+ package app.echo.android.playback
+ 
+ import android.media.AudioDeviceInfo
++import app.echo.android.model.playback.EchoAudioRoutePlaybackOptions
++import app.echo.android.model.playback.EchoAudioRoutePlaybackPolicy
+ import app.echo.android.model.playback.EchoOutputDeviceKind
+ import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
+ import org.junit.Assert.assertNull
+ import org.junit.Test
+ 
+ class EchoOutputRoutePolicyTest {
++    @Test
++    fun startupCandidatesDoNotPauseButRoutedHeadphonesDo() {
++        val options = EchoAudioRoutePlaybackOptions()
++        val speaker = EchoOutputDeviceKind.Speaker
++        val headphones = EchoOutputRoute(kind = EchoOutputDeviceKind.Wired.id)
++        val usb = EchoOutputRoute(kind = EchoOutputDeviceKind.Usb.id)
++        assertFalse(EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, true,
++            EchoOutputRoute(kind = EchoOutputDeviceKind.Other.id), speaker))
++        assertFalse(EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, true, headphones, speaker))
++        assertFalse(EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, true, usb, speaker))
++        assertTrue(EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, true, headphones.copy(verified = true), speaker))
++    }
++
++    @Test
++    fun exclusiveUsbFollowsHostInsteadOfMixer() {
++        val mixerUsb = EchoOutputRoute(kind = EchoOutputDeviceKind.Usb.id, verified = true)
++        val bluetooth = EchoOutputRoute(kind = EchoOutputDeviceKind.Bluetooth.id, verified = true)
++        val authorized = EchoUsbAudioStatus(exclusiveEnabled = true, connected = true,
++            hostDeviceName = "/dev/bus/usb/001/002", hostPermissionGranted = true)
++        val active = EchoOutputRoutePolicy.playbackRoute(mixerUsb, authorized)
++        assertEquals(active, EchoOutputRoutePolicy.playbackRoute(bluetooth, authorized))
++        assertTrue(active.verified)
++
++        val options = EchoAudioRoutePlaybackOptions(resumeOnReconnect = true)
++        val detached = EchoOutputRoutePolicy.playbackRoute(bluetooth, EchoUsbAudioStatus(exclusiveEnabled = true))
++        val androidStillShowsUsb = EchoOutputRoutePolicy.playbackRoute(mixerUsb, authorized.copy(hostDeviceName = null))
++        val awaitingPermission = EchoOutputRoutePolicy.playbackRoute(mixerUsb,
++            authorized.copy(hostPermissionGranted = false, hostPermissionPending = true))
++        assertEquals(detached, androidStillShowsUsb)
++        assertEquals(detached, awaitingPermission)
++        val detachedKind = EchoOutputDeviceKind.fromId(detached.kind)
++        assertTrue(EchoOutputRoutePolicy.shouldPauseForRouteLoss(options, true, active, detachedKind))
++        assertFalse(EchoAudioRoutePlaybackPolicy.shouldResumeForRouteGain(options, true, detachedKind,
++            EchoOutputDeviceKind.fromId(awaitingPermission.kind), true))
++        assertTrue(EchoAudioRoutePlaybackPolicy.shouldResumeForRouteGain(options, true, detachedKind,
++            EchoOutputDeviceKind.fromId(active.kind), true))
++        assertEquals(bluetooth, EchoOutputRoutePolicy.playbackRoute(bluetooth, authorized.copy(exclusiveEnabled = false)))
++    }
++
+     @Test
+     fun classifiesCommonDeviceTypes() {
+         assertEquals(EchoOutputDeviceKind.Speaker, EchoOutputRoutePolicy.kind(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
++        assertEquals(EchoOutputDeviceKind.System, EchoOutputRoutePolicy.kind(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+         assertEquals(EchoOutputDeviceKind.Wired, EchoOutputRoutePolicy.kind(AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+         assertEquals(EchoOutputDeviceKind.Bluetooth, EchoOutputRoutePolicy.kind(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+         assertEquals(EchoOutputDeviceKind.Usb, EchoOutputRoutePolicy.kind(AudioDeviceInfo.TYPE_USB_DEVICE))

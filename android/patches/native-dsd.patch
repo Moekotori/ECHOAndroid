@@ -1,0 +1,928 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+index b3e1f49..fe46a91 100644
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoUsbOutputOptions.kt
+@@ -21,6 +21,14 @@ enum class EchoUsbVolumeMode(val id: String) {
+ data class EchoUsbVolumeDiagnostics(val requested: String, val effective: String, val checked: Boolean,
+     val readbackVerified: Boolean, val hardwareDb: Float?, val handoff: Boolean, val reason: String?, val sessionClosed: Boolean = false)
+ 
++enum class EchoUsbDsdMode(val id: String) {
++    Native("native"), Dop("dop"), Pcm("pcm");
++
++    companion object {
++        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: Dop
++    }
++}
++
+ /** Zero means follow the source; strict playback overrides format and digital volume. */
+ data class EchoUsbOutputOptions(
+     val sampleRateHz: Int = 0,
+@@ -37,6 +45,7 @@ data class EchoUsbOutputOptions(
+     val deviceVolumeSteps: Map<String, Int> = emptyMap(),
+     /** Pause keep-alive overrides by USB VID:PID; missing devices use the saved default. */
+     val keepAliveByDevice: Map<String, Boolean> = emptyMap(),
++    val dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Dop,
+ ) {
+     val effectiveVolumeStep: Int get() = volumeStep?.coerceIn(0, 300) ?: EchoUsbFineVolume.fromPercent(volumePercent)
+     val volumeGain: Float get() = volumeStep?.let(EchoUsbFineVolume::gain) ?: (volumePercent.coerceIn(0, 100) / 100f)
+@@ -63,7 +72,7 @@ data class EchoUsbOutputOptions(
+     fun needsRebuild(previous: EchoUsbOutputOptions, strict: Boolean): Boolean =
+         bufferMode != previous.bufferMode || keepAliveOnPause != previous.keepAliveOnPause ||
+             keepAliveByDevice != previous.keepAliveByDevice ||
+-            (strict && dopDeviceLimits != previous.dopDeviceLimits) ||
++            (strict && (dsdMode != previous.dsdMode || dopDeviceLimits != previous.dopDeviceLimits)) ||
+             (!strict && (sampleRateHz != previous.sampleRateHz || bitDepth != previous.bitDepth ||
+                 channelCount != previous.channelCount))
+ 
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+index 181b237..7847099 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioRenderer.kt
+@@ -19,10 +19,12 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
+ import androidx.media3.exoplayer.audio.AudioSink
+ import androidx.media3.exoplayer.audio.DecoderAudioRenderer
+ import app.echo.android.model.playback.EchoBitPerfectState
++import app.echo.android.model.playback.EchoUsbDsdMode
+ import app.echo.android.usbaudio.UsbAudioDeviceSnapshot
+ import app.echo.android.usbaudio.UsbDopPolicy
+ import app.echo.android.usbaudio.UsbPcmFormatSelector
+ import app.echo.android.usbaudio.UsbPcmFormatSpec
++import app.echo.android.usbaudio.UsbNativeDsd
+ 
+ @UnstableApi
+ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRendererEventListener,
+@@ -41,8 +43,7 @@ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRend
+         EchoPlaybackProcessRuntime.bitPerfectStatus = EchoBitPerfectSnapshot()
+         if (format.cryptoType != C.CRYPTO_TYPE_NONE) unsupported()
+         if (EchoDsdMime.isDecoderMime(format.sampleMimeType)) {
+-            if (EchoDsdDop.sampleRateHz(format.sampleRate) == null || format.channelCount !in 1..2) unsupported()
+-            return EchoDsdDopDecoder(format)
++            return EchoDsdUsbDecoder(format, nativeDsd = EchoPlaybackProcessRuntime.usbOutputOptions.dsdMode == EchoUsbDsdMode.Native)
+         }
+         return when (format.sampleMimeType) {
+             MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC -> FfmpegAudioDecoder(format, 4, 4,
+@@ -57,11 +58,14 @@ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRend
+     }
+ 
+     override fun getOutputFormat(decoder: Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, FfmpegDecoderException>): Format {
+-        if (decoder is EchoDsdDopDecoder) {
+-            sink.sourcePrecision(EchoDsdDop.SourceBits, dsdDop = true)
++        if (decoder is EchoDsdUsbDecoder) {
++            sink.sourcePrecision(
++                if (decoder.nativeDsd) 1 else EchoDsdDop.SourceBits,
++                if (decoder.nativeDsd) EchoUsbDsdMode.Native else EchoUsbDsdMode.Dop,
++            )
+             return Format.Builder()
+                 .setSampleMimeType(MimeTypes.AUDIO_RAW)
+-                .setPcmEncoding(C.ENCODING_PCM_24BIT)
++                .setPcmEncoding(if (decoder.nativeDsd) C.ENCODING_PCM_32BIT_BIG_ENDIAN else C.ENCODING_PCM_24BIT)
+                 .setSampleRate(decoder.outputSampleRateHz)
+                 .setChannelCount(decoder.channelCount)
+                 .setCustomData(input.customData)
+@@ -81,7 +85,7 @@ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRend
+ 
+     private fun unsupported(): Nothing {
+         EchoPlaybackProcessRuntime.bitPerfectStatus = EchoBitPerfectSnapshot(EchoBitPerfectState.UnsupportedSource)
+-        throw FfmpegDecoderException("Strict USB supports unencrypted 16/24-bit WAV PCM, FLAC, ALAC, or DSD DoP")
++        throw FfmpegDecoderException("Strict USB supports unencrypted 16/24-bit WAV PCM, FLAC, ALAC, or DSD")
+     }
+ }
+ 
+@@ -89,6 +93,7 @@ internal class EchoBitPerfectAudioRenderer(handler: Handler, listener: AudioRend
+ internal fun Format.canUseStrictUsb(
+     device: UsbAudioDeviceSnapshot = UsbAudioDeviceSnapshot(),
+     dopLimits: Map<String, Int> = emptyMap(),
++    dsdMode: EchoUsbDsdMode = EchoUsbDsdMode.Dop,
+ ): Boolean {
+     val source = (customData as? EchoCueFormat)?.source ?: this
+     if (source.cryptoType != C.CRYPTO_TYPE_NONE || encoderDelay != 0 || encoderPadding != 0) return false
+@@ -96,7 +101,12 @@ internal fun Format.canUseStrictUsb(
+     val rate: Int
+     val bits: Int
+     if (EchoDsdMime.isDecoderMime(source.sampleMimeType)) {
+-        rate = EchoDsdDop.sampleRateHz(source.sampleRate) ?: return false
++        if (dsdMode == EchoUsbDsdMode.Pcm) return false
++        val nativeDsd = dsdMode == EchoUsbDsdMode.Native
++        rate = dsdUsbSampleRate(source.sampleRate, nativeDsd) ?: return false
++        if (nativeDsd) return device.permissionGranted && UsbNativeDsd.chooseFormat(
++            device.descriptor, UsbPcmFormatSpec(rate, source.channelCount, UsbNativeDsd.BitsPerWord),
++        ) != null
+         val vendor = device.vendorId ?: return false
+         val product = device.productId ?: return false
+         if (!UsbDopPolicy.permits(dopLimits, vendor, product, rate)) return false
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+index 7128dc6..6255859 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoBitPerfectAudioSink.kt
+@@ -11,7 +11,10 @@ import androidx.media3.exoplayer.audio.AudioOffloadSupport
+ import androidx.media3.exoplayer.audio.DefaultAudioSink
+ import androidx.media3.exoplayer.audio.ForwardingAudioSink
+ import app.echo.android.model.playback.EchoBitPerfectState
++import app.echo.android.model.playback.EchoUsbDsdMode
+ import app.echo.android.usbaudio.UsbBitPerfectPacker
++import app.echo.android.usbaudio.UsbDsdWordOrder
++import app.echo.android.usbaudio.UsbNativeDsd
+ import app.echo.android.usbaudio.UsbExclusivePcmOutput
+ import app.echo.android.usbaudio.UsbExclusivePcmSession
+ import app.echo.android.usbaudio.UsbExclusiveOutputState
+@@ -28,8 +31,8 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+     private var nextFormat: Format? = null
+     private var sourceBits = 0
+     private var nextSourceBits = 0
+-    private var dsdDop = false
+-    private var nextDsdDop = false
++    private var dsdMode: EchoUsbDsdMode? = null
++    private var nextDsdMode: EchoUsbDsdMode? = null
+     private var dopMarkerA = true
+     private var playing = false
+     private var volume = 1f
+@@ -41,9 +44,9 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+     private var pendingStart = 0
+     private var pendingEnd = 0
+ 
+-    fun sourcePrecision(bits: Int, dsdDop: Boolean = false) {
++    fun sourcePrecision(bits: Int, dsdMode: EchoUsbDsdMode? = null) {
+         nextSourceBits = bits
+-        nextDsdDop = dsdDop
++        nextDsdMode = dsdMode
+     }
+ 
+     override fun setListener(listener: AudioSink.Listener) {
+@@ -59,10 +62,13 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+     override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport = AudioOffloadSupport.DEFAULT_UNSUPPORTED
+ 
+     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+-        if (!supportsFormat(inputFormat) || nextSourceBits !in listOf(16, 24) || inputFormat.channelCount !in 1..2 ||
++        val precisionSupported = if (nextDsdMode == EchoUsbDsdMode.Native)
++            nextSourceBits == 1 && inputFormat.pcmEncoding == C.ENCODING_PCM_32BIT_BIG_ENDIAN
++        else nextSourceBits in listOf(16, 24)
++        if (!supportsFormat(inputFormat) || !precisionSupported || inputFormat.channelCount !in 1..2 ||
+             inputFormat.sampleRate <= 0 || outputChannels != null || inputFormat.encoderDelay != 0 || inputFormat.encoderPadding != 0) {
+             fail(EchoBitPerfectState.UnsupportedSource)
+-            throw AudioSink.ConfigurationException("Strict USB requires 16/24-bit lossless PCM, mono/stereo", inputFormat)
++            throw AudioSink.ConfigurationException("Strict USB requires supported lossless PCM or DSD, mono/stereo", inputFormat)
+         }
+         nextFormat = inputFormat
+     }
+@@ -77,18 +83,20 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+         if (volume != 1f) initializationFailure(EchoBitPerfectState.VolumeChanged, wanted)
+         if (session != null && (wanted.sampleRate != format?.sampleRate ||
+             wanted.channelCount != format?.channelCount || wanted.pcmEncoding != format?.pcmEncoding ||
+-            nextSourceBits != sourceBits || nextDsdDop != dsdDop)) {
++            nextSourceBits != sourceBits || nextDsdMode != dsdMode)) {
+             drain(endOfStream = true)
+             if (hasPendingData()) return false
+             closeSession()
+         }
+         if (session == null) {
+             val options = EchoPlaybackProcessRuntime.usbOutputOptions
+-            val opened = output.open(UsbPcmFormatSpec(wanted.sampleRate, wanted.channelCount, nextSourceBits), bitPerfect = true,
++            val nativeDsd = nextDsdMode == EchoUsbDsdMode.Native
++            val usbBits = if (nativeDsd) UsbNativeDsd.BitsPerWord else nextSourceBits
++            val opened = output.open(UsbPcmFormatSpec(wanted.sampleRate, wanted.channelCount, usbBits), bitPerfect = true,
+                 transferCount = options.bufferMode.transferCount,
+                 keepAliveOnPause = options.keepAliveOnPause,
+-                dopDeviceLimits = options.dopDeviceLimits.takeIf { nextDsdDop },
+-                keepAliveByDevice = options.keepAliveByDevice)
++                dopDeviceLimits = options.dopDeviceLimits.takeIf { nextDsdMode == EchoUsbDsdMode.Dop },
++                keepAliveByDevice = options.keepAliveByDevice, nativeDsd = nativeDsd)
+             if (!opened.openResult.isReady) {
+                 val state = when {
+                     opened.openResult.state == UsbExclusiveOutputState.DopConfigurationRequired -> EchoBitPerfectState.DopConfigurationRequired
+@@ -108,7 +116,7 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+             ))
+             format = wanted
+             sourceBits = nextSourceBits
+-            dsdDop = nextDsdDop
++            dsdMode = nextDsdMode
+             firstPts = C.TIME_UNSET
+             submittedFrames = 0
+             ended = false
+@@ -132,12 +140,18 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+             initializationFailure(EchoBitPerfectState.UnsupportedSource, current)
+         }
+         try {
+-            val outputBytes = session!!.bytesPerSample
+-            val written = if (dsdDop) UsbBitPerfectPacker.packDop(buffer,
+-                session!!.bitResolution!!, outputBytes, pending, current.channelCount, pendingEnd, dopMarkerA)
+-            else UsbBitPerfectPacker.pack(buffer, bytes, sourceBits, isBigEndian(current.pcmEncoding),
+-                session!!.bitResolution!!, outputBytes, pending, current.channelCount, pendingEnd)
+-            if (dsdDop && (written / (outputBytes * current.channelCount)) % 2 != 0) dopMarkerA = !dopMarkerA
++            val opened = session!!
++            val outputBytes = opened.bytesPerSample
++            val written = when (dsdMode) {
++                EchoUsbDsdMode.Native -> packNativeDsd(buffer, current.channelCount, requireNotNull(opened.nativeDsdWordOrder))
++                EchoUsbDsdMode.Dop -> UsbBitPerfectPacker.packDop(buffer, opened.bitResolution!!,
++                    outputBytes, pending, current.channelCount, pendingEnd, dopMarkerA)
++                else -> UsbBitPerfectPacker.pack(buffer, bytes, sourceBits, isBigEndian(current.pcmEncoding),
++                    opened.bitResolution!!, outputBytes, pending, current.channelCount, pendingEnd)
++            }
++            if (dsdMode == EchoUsbDsdMode.Dop && (written / (outputBytes * current.channelCount)) % 2 != 0) {
++                dopMarkerA = !dopMarkerA
++            }
+             pendingEnd += written
+         } catch (error: IllegalArgumentException) {
+             initializationFailure(EchoBitPerfectState.UnsupportedSource, current)
+@@ -146,6 +160,22 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+         return !buffer.hasRemaining()
+     }
+ 
++    private fun packNativeDsd(source: ByteBuffer, channels: Int, order: UsbDsdWordOrder): Int {
++        val frameBytes = 4 * channels
++        val count = minOf(source.remaining(), pending.size - pendingEnd) / frameBytes * frameBytes
++        if (order == UsbDsdWordOrder.BigEndian) {
++            source.get(pending, pendingEnd, count)
++        } else {
++            var out = pendingEnd
++            repeat(count / 4) {
++                val start = source.position()
++                for (byte in 3 downTo 0) pending[out++] = source.get(start + byte)
++                source.position(start + 4)
++            }
++        }
++        return count
++    }
++
+     private fun drain(endOfStream: Boolean = false) {
+         val current = session ?: return
+         if (current.hasTransferError()) {
+@@ -168,10 +198,15 @@ internal class EchoBitPerfectAudioSink(context: Context) : ForwardingAudioSink(D
+         if (result.bytesWritten > 0 && EchoPlaybackProcessRuntime.bitPerfectStatus.state != EchoBitPerfectState.Direct) {
+             EchoPlaybackProcessRuntime.setUsbExclusiveSinkStatus(EchoUsbExclusiveSinkStatus(
+                 true, "isochronous", format!!.sampleRate, current.bitResolution,
+-                if (dsdDop) "Strict DSD DoP" else "Strict integer PCM",
++                when (dsdMode) {
++                    EchoUsbDsdMode.Native -> "USB Native DSD"
++                    EchoUsbDsdMode.Dop -> "Strict DSD DoP"
++                    else -> "Strict integer PCM"
++                },
+                 current.capacityFrames(),
+                 transferEvidence = current::transportEvidence,
+                 compatibilityRules = current.compatibilityEvidence(),
++                dsdMode = dsdMode,
+             ))
+             EchoPlaybackProcessRuntime.bitPerfectStatus = EchoBitPerfectSnapshot(
+                 EchoBitPerfectState.Direct, sourceBits, pcmBytes(format!!.pcmEncoding) * 8,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoDsdDopStreamPacker.kt b/core/playback/src/main/java/app/echo/android/playback/EchoDsdDopStreamPacker.kt
+deleted file mode 100644
+index db6d98d..0000000
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoDsdDopStreamPacker.kt
++++ /dev/null
+@@ -1,67 +0,0 @@
+-package app.echo.android.playback
+-
+-/** Carries at most one normalized DSD byte per channel; padding is only allowed at EOS. */
+-internal class EchoDsdDopStreamPacker(private val channels: Int, private val rateHz: Int) {
+-    private val tail = ByteArray(channels)
+-    private var carried = false
+-    private var markerA = true
+-    private var tailTimeUs = 0L
+-    var outputTimeUs = 0L
+-        private set
+-
+-    init { require(channels in 1..2 && rateHz > 0) }
+-
+-    fun reset() { carried = false; markerA = true; tailTimeUs = 0L }
+-
+-    fun pack(source: ByteArray, length: Int, planar: Boolean, lsbf: Boolean,
+-        timeUs: Long, destination: ByteArray): Int {
+-        require(length in 0..source.size && length % channels == 0)
+-        val perChannel = length / channels
+-        val total = perChannel + if (carried) 1 else 0
+-        val frames = total / 2
+-        require(destination.size >= frames * channels * 3)
+-        outputTimeUs = if (carried) tailTimeUs else timeUs
+-        var out = 0
+-        repeat(frames) { frame ->
+-            val marker = if (markerA) EchoDsdDop.MarkerA else EchoDsdDop.MarkerB
+-            repeat(channels) { channel ->
+-                val first = byteAt(source, perChannel, channel, frame * 2, planar, lsbf)
+-                val second = byteAt(source, perChannel, channel, frame * 2 + 1, planar, lsbf)
+-                destination[out++] = second
+-                destination[out++] = first
+-                destination[out++] = marker
+-            }
+-            markerA = !markerA
+-        }
+-        if (total % 2 != 0) {
+-            repeat(channels) { channel ->
+-                tail[channel] = byteAt(source, perChannel, channel, total - 1, planar, lsbf)
+-            }
+-            if (perChannel > 0) tailTimeUs = timeUs + (perChannel - 1L) * 1_000_000L / (rateHz * 2L)
+-        }
+-        carried = total % 2 != 0
+-        return out
+-    }
+-
+-    fun finish(destination: ByteArray): Int {
+-        if (!carried) return 0
+-        require(destination.size >= channels * 3)
+-        outputTimeUs = tailTimeUs
+-        repeat(channels) { channel ->
+-            destination[channel * 3] = 0x69
+-            destination[channel * 3 + 1] = tail[channel]
+-            destination[channel * 3 + 2] = if (markerA) EchoDsdDop.MarkerA else EchoDsdDop.MarkerB
+-        }
+-        carried = false
+-        markerA = !markerA
+-        return channels * 3
+-    }
+-
+-    private fun byteAt(source: ByteArray, perChannel: Int, channel: Int, index: Int,
+-        planar: Boolean, lsbf: Boolean): Byte {
+-        if (carried && index == 0) return tail[channel]
+-        val sourceIndex = index - if (carried) 1 else 0
+-        val value = source[if (planar) channel * perChannel + sourceIndex else sourceIndex * channels + channel]
+-        return if (lsbf) EchoDsdDop.reverseBits(value) else value
+-    }
+-}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoDsdDopDecoder.kt b/core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbDecoder.kt
+similarity index 75%
+rename from core/playback/src/main/java/app/echo/android/playback/EchoDsdDopDecoder.kt
+rename to core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbDecoder.kt
+index 09b6c48..1117471 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoDsdDopDecoder.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbDecoder.kt
+@@ -11,28 +11,28 @@ import androidx.media3.decoder.ffmpeg.FfmpegDecoderException
+ 
+ /** Uses SimpleDecoder's bounded background worker, including a tail-drain input before EOS. */
+ @UnstableApi
+-internal class EchoDsdDopDecoder(format: Format) :
++internal class EchoDsdUsbDecoder(format: Format, val nativeDsd: Boolean = false) :
+     Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, FfmpegDecoderException> {
+     val channelCount = format.channelCount
+-    val outputSampleRateHz = EchoDsdDop.sampleRateHz(format.sampleRate)
+-        ?: throw FfmpegDecoderException("Strict USB DoP supports DSD64, DSD128, DSD256 and DSD512 only")
+-    private val worker: DopWorker
++    val outputSampleRateHz = dsdUsbSampleRate(format.sampleRate, nativeDsd)
++        ?: throw FfmpegDecoderException("Strict USB DSD supports DSD64, DSD128, DSD256 and DSD512 only")
++    private val worker: DsdWorker
+     private var eosPending = false
+     private var eosTimeUs = 0L
+ 
+     init {
+-        if (channelCount !in 1..2) throw FfmpegDecoderException("Strict USB DoP supports mono or stereo DSD")
+-        worker = DopWorker(format, outputSampleRateHz)
++        if (channelCount !in 1..2) throw FfmpegDecoderException("Strict USB DSD supports mono or stereo DSD")
++        worker = DsdWorker(format, outputSampleRateHz, nativeDsd)
+     }
+ 
+-    override fun getName() = "EchoDsdDop"
++    override fun getName() = "EchoDsdUsb"
+     override fun setOutputStartTimeUs(outputStartTimeUs: Long) = worker.setOutputStartTimeUs(outputStartTimeUs)
+     override fun dequeueInputBuffer(): DecoderInputBuffer? = if (eosPending) null else worker.dequeueInputBuffer()
+     override fun queueInputBuffer(inputBuffer: DecoderInputBuffer) {
+         if (inputBuffer.isEndOfStream) {
+             eosTimeUs = inputBuffer.timeUs
+             inputBuffer.clearFlag(C.BUFFER_FLAG_END_OF_STREAM)
+-            (inputBuffer as DopInput).finish = true
++            (inputBuffer as DsdInput).finish = true
+             eosPending = true
+         }
+         worker.queueInputBuffer(inputBuffer)
+@@ -53,14 +53,14 @@ internal class EchoDsdDopDecoder(format: Format) :
+ }
+ 
+ @UnstableApi
+-private class DopInput : DecoderInputBuffer(BUFFER_REPLACEMENT_MODE_DIRECT) {
++private class DsdInput : DecoderInputBuffer(BUFFER_REPLACEMENT_MODE_DIRECT) {
+     var finish = false
+     override fun clear() { super.clear(); finish = false }
+ }
+ 
+ @UnstableApi
+ @Suppress("UNCHECKED_CAST")
+-private class DopWorker(format: Format, outputRateHz: Int) :
++private class DsdWorker(format: Format, outputRateHz: Int, nativeDsd: Boolean) :
+     SimpleDecoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, FfmpegDecoderException>(
+         arrayOfNulls<DecoderInputBuffer>(4) as Array<DecoderInputBuffer>,
+         arrayOfNulls<SimpleDecoderOutputBuffer>(4) as Array<SimpleDecoderOutputBuffer>,
+@@ -68,25 +68,25 @@ private class DopWorker(format: Format, outputRateHz: Int) :
+     private val channels = format.channelCount
+     private val planar = EchoDsdDop.isPlanar(format.sampleMimeType)
+     private val lsbf = EchoDsdDop.isLsbf(format.sampleMimeType)
+-    private val packer = EchoDsdDopStreamPacker(channels, outputRateHz)
++    private val packer = EchoDsdUsbStreamPacker(channels, outputRateHz, nativeDsd)
+     private var scratch = ByteArray(0)
+-    private var packed = ByteArray(channels * 3)
++    private var packed = ByteArray(channels * packer.wordBytes)
+ 
+     init { setInitialInputBufferSize(format.maxInputSize.takeIf { it > 0 } ?: 8192) }
+-    override fun getName() = "EchoDsdDopWorker"
+-    override fun createInputBuffer(): DecoderInputBuffer = DopInput()
++    override fun getName() = "EchoDsdDsdWorker"
++    override fun createInputBuffer(): DecoderInputBuffer = DsdInput()
+     override fun createOutputBuffer() = SimpleDecoderOutputBuffer { releaseOutputBuffer(it) }
+-    override fun createUnexpectedDecodeException(error: Throwable) = FfmpegDecoderException("DSD DoP pack failed", error)
++    override fun createUnexpectedDecodeException(error: Throwable) = FfmpegDecoderException("DSD USB pack failed", error)
+     override fun decode(inputBuffer: DecoderInputBuffer, outputBuffer: SimpleDecoderOutputBuffer,
+         reset: Boolean): FfmpegDecoderException? {
+         if (reset) packer.reset()
+-        val written = if ((inputBuffer as DopInput).finish) packer.finish(packed) else {
++        val written = if ((inputBuffer as DsdInput).finish) packer.finish(packed) else {
+             val data = inputBuffer.data ?: return FfmpegDecoderException("Missing DSD")
+             val length = data.remaining()
+             if (length % channels != 0) return FfmpegDecoderException("Incomplete DSD channel frame")
+             if (scratch.size < length) scratch = ByteArray(length)
+             data.get(scratch, 0, length)
+-            val outSize = maxOf(channels * 3, EchoDsdDop.outputSize(length, channels))
++            val outSize = packer.bufferSize(length)
+             if (packed.size < outSize) packed = ByteArray(outSize)
+             packer.pack(scratch, length, planar, lsbf, inputBuffer.timeUs, packed)
+         }
+@@ -95,3 +95,6 @@ private class DopWorker(format: Format, outputRateHz: Int) :
+         return null
+     }
+ }
++
++internal fun dsdUsbSampleRate(decoderPcmRateHz: Int, nativeDsd: Boolean): Int? =
++    EchoDsdDop.sampleRateHz(decoderPcmRateHz)?.let { if (nativeDsd) it / 2 else it }
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbStreamPacker.kt b/core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbStreamPacker.kt
+new file mode 100644
+index 0000000..e7774d2
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoDsdUsbStreamPacker.kt
+@@ -0,0 +1,93 @@
++package app.echo.android.playback
++
++/** Normalizes DSF/DFF to MSB-first bytes and carries incomplete channel words across packets. */
++internal class EchoDsdUsbStreamPacker(
++    private val channels: Int,
++    private val rateHz: Int,
++    private val nativeDsd: Boolean = false,
++) {
++    private val payloadBytes = if (nativeDsd) 4 else 2
++    val wordBytes = if (nativeDsd) 4 else 3
++    private val tail = ByteArray(channels * payloadBytes)
++    private var carried = 0
++    private var markerA = true
++    private var tailTimeUs = 0L
++    var outputTimeUs = 0L
++        private set
++
++    init { require(channels in 1..2 && rateHz > 0) }
++
++    fun reset() { carried = 0; markerA = true; tailTimeUs = 0L }
++
++    fun bufferSize(length: Int): Int =
++        maxOf(1, (length / channels + carried) / payloadBytes) * channels * wordBytes
++
++    fun pack(source: ByteArray, length: Int, planar: Boolean, lsbf: Boolean,
++        timeUs: Long, destination: ByteArray): Int {
++        require(length in 0..source.size && length % channels == 0)
++        val perChannel = length / channels
++        val total = perChannel + carried
++        val frames = total / payloadBytes
++        require(destination.size >= frames * channels * wordBytes)
++        outputTimeUs = if (carried > 0) tailTimeUs else timeUs
++        var out = 0
++        repeat(frames) { frame ->
++            val marker = if (markerA) EchoDsdDop.MarkerA else EchoDsdDop.MarkerB
++            repeat(channels) { channel ->
++                val start = frame * payloadBytes
++                if (nativeDsd) {
++                    repeat(payloadBytes) { byte ->
++                        destination[out++] = byteAt(source, perChannel, channel, start + byte, planar, lsbf)
++                    }
++                } else {
++                    destination[out++] = byteAt(source, perChannel, channel, start + 1, planar, lsbf)
++                    destination[out++] = byteAt(source, perChannel, channel, start, planar, lsbf)
++                    destination[out++] = marker
++                }
++            }
++            markerA = !markerA
++        }
++        val remaining = total % payloadBytes
++        val tailStart = frames * payloadBytes
++        repeat(channels) { channel ->
++            repeat(remaining) { byte ->
++                tail[channel * payloadBytes + byte] =
++                    byteAt(source, perChannel, channel, tailStart + byte, planar, lsbf)
++            }
++        }
++        if (remaining > 0 && tailStart >= carried) {
++            tailTimeUs = timeUs + (tailStart - carried) * 1_000_000L / (rateHz * payloadBytes.toLong())
++        }
++        carried = remaining
++        return out
++    }
++
++    fun finish(destination: ByteArray): Int {
++        if (carried == 0) return 0
++        require(destination.size >= channels * wordBytes)
++        outputTimeUs = tailTimeUs
++        repeat(channels) { channel ->
++            val start = channel * wordBytes
++            if (nativeDsd) {
++                repeat(payloadBytes) { byte ->
++                    destination[start + byte] = if (byte < carried) tail[channel * payloadBytes + byte] else 0x69
++                }
++            } else {
++                destination[start] = 0x69
++                destination[start + 1] = tail[channel * payloadBytes]
++                destination[start + 2] = if (markerA) EchoDsdDop.MarkerA else EchoDsdDop.MarkerB
++            }
++        }
++        carried = 0
++        markerA = !markerA
++        return channels * wordBytes
++    }
++
++    private fun byteAt(source: ByteArray, perChannel: Int, channel: Int, index: Int,
++        planar: Boolean, lsbf: Boolean): Byte {
++        if (index < carried) return tail[channel * payloadBytes + index]
++        val sourceIndex = index - carried
++        val value = source[if (planar) channel * perChannel + sourceIndex else sourceIndex * channels + channel]
++        return if (lsbf) EchoDsdDop.reverseBits(value) else value
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+index 4555f62..b24c11c 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRenderersFactory.kt
+@@ -34,7 +34,8 @@ internal class EchoRenderersFactory(
+         val runtime = EchoPlaybackProcessRuntime
+         val usb = runtime.usbAudioMonitor(context)
+         val selectStrict: (Format) -> Boolean = { format ->
+-            runtime.usbBitPerfectEnabled && format.canUseStrictUsb(usb.playbackSnapshot, runtime.usbOutputOptions.dopDeviceLimits)
++            val options = runtime.usbOutputOptions
++            runtime.usbBitPerfectEnabled && format.canUseStrictUsb(usb.playbackSnapshot, options.dopDeviceLimits, options.dsdMode)
+         }
+         val strict = EchoBitPerfectAudioSink(context)
+         out.add(EchoBitPerfectAudioRenderer(eventHandler, eventListener, strict, EchoCuePcmAudioSink(strict), selectStrict))
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt b/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
+index a97d744..60d1848 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoUsbExclusiveAudioOutput.kt
+@@ -299,4 +299,5 @@ data class EchoUsbExclusiveSinkStatus(
+     val transferEvidence: (() -> app.echo.android.model.playback.EchoUsbTransportDiagnostics?)? = null,
+     val compatibilityRules: List<app.echo.android.model.playback.EchoUsbCompatibilityRule> = emptyList(),
+     val volumeEvidence: (() -> app.echo.android.model.playback.EchoUsbVolumeDiagnostics?)? = null,
++    val dsdMode: app.echo.android.model.playback.EchoUsbDsdMode? = null,
+ )
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopDecoderTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopDecoderTest.kt
+index 7c39358..8af8dc0 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopDecoderTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopDecoderTest.kt
+@@ -11,7 +11,7 @@ import org.junit.Test
+ @UnstableApi
+ class EchoDsdDopDecoderTest {
+     @Test fun workerDrainsCarriedDsdBeforeEosAndAfterFlush() {
+-        val decoder = EchoDsdDopDecoder(Format.Builder().setSampleMimeType(EchoDsdMime.MsbfPlanar)
++        val decoder = EchoDsdUsbDecoder(Format.Builder().setSampleMimeType(EchoDsdMime.MsbfPlanar)
+             .setChannelCount(2).setSampleRate(352_800).setMaxInputSize(6).build())
+         try {
+             repeat(2) { iteration ->
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopStreamPackerTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopStreamPackerTest.kt
+index 4dd6ad8..c7cf431 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopStreamPackerTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoDsdDopStreamPackerTest.kt
+@@ -6,7 +6,7 @@ import org.junit.Test
+ 
+ class EchoDsdDopStreamPackerTest {
+     @Test fun oddPlanarPacketsCarryBytesWithoutInsertingSilence() {
+-        val packer = EchoDsdDopStreamPacker(2, 176_400)
++        val packer = EchoDsdUsbStreamPacker(2, 176_400)
+         val output = ByteArray(12)
+         val first = ByteArray(6)
+         assertEquals(6, packer.pack(byteArrayOf(1, 2, 3, 11, 12, 13), 6, true, false, 0, first))
+@@ -23,7 +23,7 @@ class EchoDsdDopStreamPackerTest {
+     }
+ 
+     @Test fun eosPadsOnlyTheFinalByteAndResetDiscardsOldTail() {
+-        val packer = EchoDsdDopStreamPacker(1, 176_400)
++        val packer = EchoDsdUsbStreamPacker(1, 176_400)
+         val output = ByteArray(3)
+         assertEquals(0, packer.pack(byteArrayOf(0x80.toByte()), 1, false, true, 123, output))
+         assertEquals(3, packer.finish(output))
+@@ -36,4 +36,20 @@ class EchoDsdDopStreamPackerTest {
+         assertEquals(3, packer.pack(byteArrayOf(3, 4), 2, false, false, 300, output))
+         assertArrayEquals(byteArrayOf(4, 3, 5), output)
+     }
++
++    @Test fun nativeDsdPreservesChannelWordsAcrossPlanarAndInterleavedPackets() {
++        val packer = EchoDsdUsbStreamPacker(2, 88_200, nativeDsd = true)
++        val output = ByteArray(8)
++        // Three DSF bytes per channel, LSB-first, followed by two DFF bytes per channel.
++        val dsf = byteArrayOf(0x80.toByte(), 0x40, 0x20, 0x10, 0x08, 0x04)
++        assertEquals(0, packer.pack(dsf, dsf.size, true, true, 0, output))
++        val dff = byteArrayOf(4, 48, 5, 49)
++        assertEquals(8, packer.pack(dff, dff.size, false, false, 8, output))
++        assertEquals(0L, packer.outputTimeUs)
++        assertArrayEquals(byteArrayOf(1, 2, 4, 4, 8, 16, 32, 48), output)
++        assertEquals(8, packer.finish(output))
++        assertEquals(10L, packer.outputTimeUs)
++        assertArrayEquals(byteArrayOf(5, 0x69, 0x69, 0x69, 49, 0x69, 0x69, 0x69), output)
++    }
++
+ }
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioDescriptorParser.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioDescriptorParser.kt
+index d245b06..081f024 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioDescriptorParser.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioDescriptorParser.kt
+@@ -14,6 +14,7 @@ class UsbAudioDescriptorParser {
+         var currentInterface: InterfaceContext? = null
+         var currentEndpoint: EndpointContext? = null
+         var usbVersion: Int? = null
++        var deviceRevision: Int? = null
+ 
+         var offset = 0
+         while (offset + 1 < rawDescriptors.size) {
+@@ -26,6 +27,7 @@ class UsbAudioDescriptorParser {
+                     if (length >= 4) {
+                         usbVersion = rawDescriptors.le16(offset + 2)
+                     }
++                    if (length >= 14) deviceRevision = rawDescriptors.le16(offset + 12)
+                 }
+ 
+                 DESCRIPTOR_TYPE_INTERFACE_ASSOCIATION -> {
+@@ -184,6 +186,7 @@ class UsbAudioDescriptorParser {
+             acInterfaceNumber = acInterfaceNumber,
+             clockSourceIds = clockTopologies.values.flatMap { it.sourceIds }.distinct(),
+             usbVersion = usbVersion,
++            deviceRevision = deviceRevision,
+         )
+     }
+ 
+@@ -215,6 +218,7 @@ class UsbAudioDescriptorParser {
+             streamingFormats[existingIndex] = existing.copy(
+                 formatType = parsed.formatType ?: existing.formatType,
+                 pcmIntegerSupported = parsed.pcmIntegerSupported ?: existing.pcmIntegerSupported,
++                rawDataSupported = parsed.rawDataSupported || existing.rawDataSupported,
+                 channelCount = parsed.channelCount ?: existing.channelCount,
+                 subslotSize = parsed.subslotSize ?: existing.subslotSize,
+                 bitResolution = parsed.bitResolution ?: existing.bitResolution,
+@@ -317,6 +321,9 @@ class UsbAudioDescriptorParser {
+                 } else null
+                 else -> false
+             },
++            // UAC2 Type I bmFormats bit 31 indicates RAW_DATA, which is vendor-defined.
++            rawDataSupported = context.version == UsbAudioClassVersion.Uac2 && length >= 10 &&
++                raw[offset + 5].u8() == 1 && raw[offset + 9].u8() and 0x80 != 0,
+             terminalLink = terminalLink,
+         )
+     }
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioModels.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioModels.kt
+index da22b84..a0d7e44 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioModels.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioModels.kt
+@@ -28,6 +28,7 @@ data class UsbAudioDescriptorInfo(
+     val clockSourceIds: List<Int> = emptyList(),
+     val usbVersion: Int? = null,
+     val busPacketsPerSecond: Int? = null,
++    val deviceRevision: Int? = null,
+ ) {
+     val sampleRates: List<Int>
+         get() = streamingFormats
+@@ -73,6 +74,8 @@ data class UsbAudioStreamingFormat(
+     val uac1SampleRateControl: Boolean? = null,
+     val clockValiditySources: Set<Int> = emptySet(),
+     val requiresImplicitFeedback: Boolean = false,
++    val rawDataSupported: Boolean = false,
++    val nativeDsdWordOrder: UsbDsdWordOrder? = null,
+ ) {
+     val isIsochronousOut: Boolean
+         get() = endpointDirection == UsbEndpointDirection.Out &&
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioProbe.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioProbe.kt
+index 3fbb7e9..b47d6d4 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioProbe.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbAudioProbe.kt
+@@ -46,7 +46,10 @@ class UsbAudioProbe(context: Context) {
+             val connection = usbManager.openDevice(device)
+                 ?: error("Unable to open USB audio device")
+             try {
+-                descriptorParser.parse(connection.rawDescriptors ?: ByteArray(0)).copy(
++                UsbNativeDsd.applyDeviceProfile(
++                    descriptorParser.parse(connection.rawDescriptors ?: ByteArray(0)),
++                    device.vendorId, device.productId,
++                ).copy(
+                     busPacketsPerSecond = UsbIsochronousNative.busPacketsPerSecond(connection.fileDescriptor),
+                 )
+             } finally {
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
+index c4b1785..cd9db9b 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbExclusivePcmOutput.kt
+@@ -15,7 +15,7 @@ class UsbExclusivePcmOutput(context: Context) {
+ 
+     fun open(spec: UsbPcmFormatSpec, bitPerfect: Boolean = false, transferCount: Int = 16,
+         keepAliveOnPause: Boolean = true, dopDeviceLimits: Map<String, Int>? = null,
+-        keepAliveByDevice: Map<String, Boolean> = emptyMap()): UsbExclusivePcmSession {
++        keepAliveByDevice: Map<String, Boolean> = emptyMap(), nativeDsd: Boolean = false): UsbExclusivePcmSession {
+         val device = probe.findBestDevice()
+             ?: return UsbExclusivePcmSession.closed(
+                 UsbExclusiveOpenResult(
+@@ -43,14 +43,19 @@ class UsbExclusivePcmOutput(context: Context) {
+ 
+         val quirks = UsbDeviceQuirks.resolve(device.vendorId, device.productId)
+         val snapshot = probe.snapshotForDevice(device)
+-        val selectedFormat = (if (bitPerfect) UsbPcmFormatSelector.chooseBitPerfectFormat(snapshot.descriptor, spec)
+-            else UsbPcmFormatSelector.chooseClosestFormat(snapshot.descriptor, spec))
++        val dsd = nativeDsd || dopDeviceLimits != null
++        val selectedFormat = (when {
++            nativeDsd -> UsbNativeDsd.chooseFormat(snapshot.descriptor, spec)
++            bitPerfect -> UsbPcmFormatSelector.chooseBitPerfectFormat(snapshot.descriptor, spec)
++            else -> UsbPcmFormatSelector.chooseClosestFormat(snapshot.descriptor, spec)
++        })
+             ?: return UsbExclusivePcmSession.closed(if (UsbPcmFormatSelector.hasImplicitFeedbackFormat(snapshot.descriptor, spec)) {
+                 UsbExclusiveOpenResult(UsbExclusiveOutputState.UnsupportedTransport,
+                     message = "This USB audio format requires implicit feedback from a capture endpoint")
+             } else {
+                 UsbExclusiveOpenResult(UsbExclusiveOutputState.FormatUnavailable,
+-                    message = "No compatible USB PCM output format for ${spec.sampleRateHz}Hz/${spec.bitDepth}bit/${spec.channelCount}ch")
++                    message = if (nativeDsd) "No compatible USB Native DSD interface" else
++                        "No compatible USB PCM output format for ${spec.sampleRateHz}Hz/${spec.bitDepth}bit/${spec.channelCount}ch")
+             })
+ 
+         val audioInterface = device.findInterface(selectedFormat.interfaceNumber, selectedFormat.alternateSetting)
+@@ -108,7 +113,7 @@ class UsbExclusivePcmOutput(context: Context) {
+             ) {
+                 if (quirks.reselectStreamingAfterRateChange) activateStreaming()
+             }
+-            if ((bitPerfect && !clock.verified) || !clock.accepted) {
++            if (((bitPerfect || dsd) && !clock.verified) || !clock.accepted) {
+                 val reason = if (bitPerfect) "bit-perfect:clock-unverified" else "USB audio clock rejected rate"
+                 error("$reason (requested=${clock.requestedHz}Hz, read=${clock.readBackHz ?: "unavailable"}, " +
+                     "set=${clock.setSucceeded}, clock=${clock.clockId ?: "endpoint"}, " +
+@@ -124,10 +129,10 @@ class UsbExclusivePcmOutput(context: Context) {
+                 selectedFormat = selectedFormat,
+                 usbVersion = snapshot.descriptor.usbVersion,
+                 transferCount = transferCount.coerceIn(8, 32),
+-                // PCM silence carries no DoP markers and would switch the DAC out of DSD.
+-                keepAliveOnPause = dopDeviceLimits == null &&
++                // DSD streams must never receive PCM silence.
++                keepAliveOnPause = !dsd &&
+                     (keepAliveByDevice["${device.vendorId}:${device.productId}"] ?: keepAliveOnPause),
+-                dop = dopDeviceLimits != null,
++                dsd = dsd,
+                 quirks = quirks,
+                 vendorId = device.vendorId,
+                 productId = device.productId,
+@@ -196,7 +201,7 @@ class UsbExclusivePcmSession internal constructor(
+     private val usbVersion: Int? = null,
+     private val transferCount: Int = 16,
+     private val keepAliveOnPause: Boolean = true,
+-    private val dop: Boolean = false,
++    private val dsd: Boolean = false,
+     val quirks: UsbDeviceQuirkProfile = UsbDeviceQuirkProfile(),
+     val vendorId: Int? = null,
+     val productId: Int? = null,
+@@ -216,7 +221,7 @@ class UsbExclusivePcmSession internal constructor(
+     val volumeFailed: Boolean get() = volumeControl?.fatal == true
+     fun configureVolume(mode: String, percent: Int) = configureVolumeGain(mode, percent.coerceIn(0, 100) / 100f)
+     fun configureVolumeGain(mode: String, gain: Float) {
+-        if (sessionClosed || dop) return
++        if (sessionClosed || dsd) return
+         val existing = volumeControl
+         if (existing != null) { existing.requestGain(mode, gain); return }
+         val connection = connection ?: return
+@@ -273,6 +278,7 @@ class UsbExclusivePcmSession internal constructor(
+         )
+ 
+     val bitResolution: Int? get() = selectedFormat?.bitResolution
++    val nativeDsdWordOrder: UsbDsdWordOrder? get() = selectedFormat?.nativeDsdWordOrder
+ 
+     internal fun startWriter() {
+         val endpoint = endpoint ?: return
+@@ -305,19 +311,19 @@ class UsbExclusivePcmSession internal constructor(
+         if (nativeHandle == 0L) {
+             error("Unable to start native isochronous writer")
+         }
+-        // DoP starts with real marked audio; PCM zero prefill must never enter it.
+-        if (!dop) UsbIsochronousNative.prime(nativeHandle)
++        // DSD starts with source frames; PCM zero prefill would corrupt the stream.
++        if (!dsd) UsbIsochronousNative.prime(nativeHandle)
+         updateSnapshot(force = true)
+     }
+ 
+     fun prime() {
+         synchronized(lock) {
+-            if (!dop && !closed && nativeHandle != 0L) UsbIsochronousNative.prime(nativeHandle)
++            if (!dsd && !closed && nativeHandle != 0L) UsbIsochronousNative.prime(nativeHandle)
+         }
+     }
+ 
+     fun setKeepAlive(enabled: Boolean) {
+-        val requested = enabled && keepAliveOnPause && !dop
++        val requested = enabled && keepAliveOnPause && !dsd
+         synchronized(lock) {
+             if (closed) return
+             keepAlive = requested
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbNativeDsd.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbNativeDsd.kt
+new file mode 100644
+index 0000000..654ed76
+--- /dev/null
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbNativeDsd.kt
+@@ -0,0 +1,54 @@
++package app.echo.android.usbaudio
++
++enum class UsbDsdWordOrder { BigEndian, LittleEndian }
++
++/** Selects a known native DSD interface. UAC2 RAW_DATA alone does not identify its encoding. */
++object UsbNativeDsd {
++    const val BitsPerWord = 32
++
++    internal fun applyDeviceProfile(descriptor: UsbAudioDescriptorInfo, vendor: Int, product: Int): UsbAudioDescriptorInfo =
++        descriptor.copy(streamingFormats = descriptor.streamingFormats.map { format ->
++            format.copy(nativeDsdWordOrder = wordOrder(format, vendor, product, descriptor.deviceRevision))
++        })
++
++    fun chooseFormat(descriptor: UsbAudioDescriptorInfo, spec: UsbPcmFormatSpec): UsbAudioStreamingFormat? =
++        descriptor.streamingFormats.asSequence()
++            .filter {
++                it.nativeDsdWordOrder != null && it.channelCount == spec.channelCount &&
++                    !it.requiresImplicitFeedback && UsbPcmFormatSelector.supportsSampleRate(it, spec.sampleRateHz)
++            }
++            .map { it.copy(bitResolution = BitsPerWord) }
++            .firstOrNull { UsbPcmFormatSelector.supportsPacketSize(it, spec, descriptor.busPacketsPerSecond) }
++
++    // Protocol values from Linux ALSA's sound/usb/quirks.c. ITF-USB devices
++    // requiring a separate vendor mode switch are outside this transport.
++    private fun wordOrder(format: UsbAudioStreamingFormat, vendor: Int, product: Int, revision: Int?): UsbDsdWordOrder? {
++        if (format.audioClassVersion != UsbAudioClassVersion.Uac2 || !format.isIsochronousOut ||
++            format.formatType != 1 || format.subslotSize != 4 || format.alternateSetting <= 0) return null
++        val id = (vendor shl 16) or product
++        return when {
++            id == 0x16d0071a && format.alternateSetting == 2 -> when (revision) {
++                0x0199 -> UsbDsdWordOrder.LittleEndian
++                0x019b, 0x0203 -> UsbDsdWordOrder.BigEndian
++                else -> null
++            }
++            format.alternateSetting == 2 && id in xmosAlt2 -> UsbDsdWordOrder.BigEndian
++            format.alternateSetting == 3 && id in xmosAlt3 -> UsbDsdWordOrder.BigEndian
++            format.rawDataSupported && id != 0x152a880a &&
++                (vendor in rawDsdVendors || id in rawDsdDevices) -> UsbDsdWordOrder.BigEndian
++            else -> null
++        }
++    }
++
++    private val xmosAlt2 = setOf(0x139f5504, 0x20b13089, 0x25220007, 0x25220009, 0x25220012, 0x27720230, 0x16d00a23)
++    private val xmosAlt3 = setOf(
++        0x0d8c0316, 0x10cb0103, 0x16d006b2, 0x16d006b4, 0x16d00733, 0x16d009d8, 0x16d009db, 0x16d009dd,
++        0x16d00ab1, 0x16d0eca1, 0x1db50003, 0x20a04143, 0x22e1ca01, 0x249c9326, 0x26160106, 0x26220041,
++        0x26220061, 0x278b5100, 0x27f73002, 0x29a20086, 0x6b420042,
++    )
++    private val rawDsdVendors = setOf(
++        0x1511, 0x152a, 0x18d1, 0x20b1, 0x21ed, 0x22d9, 0x25ce, 0x2622, 0x2772, 0x278b, 0x292b, 0x2972,
++        0x2ab6, 0x2afd, 0x2d87, 0x2fc6, 0x3336, 0x3353, 0x35f4, 0x3842, 0xc502,
++    )
++    private val rawDsdDevices = setOf(0x06610883, 0x154e300b, 0x16d00ab1, 0x16d0eca1)
++}
+diff --git a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbPcmFormatSelector.kt b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbPcmFormatSelector.kt
+index b9a0650..f4c652e 100644
+--- a/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbPcmFormatSelector.kt
++++ b/core/usb-audio/src/main/java/app/echo/android/usbaudio/UsbPcmFormatSelector.kt
+@@ -40,6 +40,7 @@ object UsbPcmFormatSelector {
+             .filter { it.endpointDirection == UsbEndpointDirection.Out }
+             .filter { it.audioClassVersion != UsbAudioClassVersion.Uac3 }
+             .filter { it.requiresImplicitFeedback == implicitFeedback }
++            .filter { it.nativeDsdWordOrder == null }
+             .filter { it.pcmIntegerSupported != false && (it.formatType == null || it.formatType == 1) }
+             .filter { format ->
+                 !requireBitDepth || format.bitResolution == null || format.bitResolution == spec.bitDepth
+@@ -58,14 +59,14 @@ object UsbPcmFormatSelector {
+                     .thenBy { it.alternateSetting },
+             )
+ 
+-    private fun supportsSampleRate(format: UsbAudioStreamingFormat, sampleRateHz: Int): Boolean {
++    internal fun supportsSampleRate(format: UsbAudioStreamingFormat, sampleRateHz: Int): Boolean {
+         if (format.sampleRates.isNotEmpty()) return sampleRateHz in format.sampleRates
+         val minHz = format.sampleRateMinHz
+         val maxHz = format.sampleRateMaxHz
+         return !(minHz != null && maxHz != null && minHz > 0 && maxHz >= minHz) || sampleRateHz in minHz..maxHz
+     }
+ 
+-    private fun supportsPacketSize(format: UsbAudioStreamingFormat, spec: UsbPcmFormatSpec, packetsPerSecond: Int?): Boolean {
++    internal fun supportsPacketSize(format: UsbAudioStreamingFormat, spec: UsbPcmFormatSpec, packetsPerSecond: Int?): Boolean {
+         if (!format.isIsochronousOut || packetsPerSecond == null || packetsPerSecond <= 0) return true
+         val rawMaxPacket = format.maxPacketSize ?: return true
+         val interval = format.endpointInterval?.takeIf { it in 1..16 } ?: return true
+diff --git a/core/usb-audio/src/test/java/app/echo/android/usbaudio/UsbNativeDsdTest.kt b/core/usb-audio/src/test/java/app/echo/android/usbaudio/UsbNativeDsdTest.kt
+new file mode 100644
+index 0000000..38a8d0f
+--- /dev/null
++++ b/core/usb-audio/src/test/java/app/echo/android/usbaudio/UsbNativeDsdTest.kt
+@@ -0,0 +1,23 @@
++package app.echo.android.usbaudio
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class UsbNativeDsdTest {
++    @Test fun rawDataRequiresKnownProfileAndIsSeparatedFromPcm() {
++        val raw = byteArrayOf(
++            9, 4, 1, 2, 1, 1, 2, 0x20, 0,
++            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0x80.toByte(), 2, 0, 0, 0, 0, 0,
++            6, 0x24, 2, 1, 4, 32,
++            7, 5, 1, 9, 96, 0, 1,
++        )
++        val descriptor = UsbAudioDescriptorParser().parse(raw).copy(busPacketsPerSecond = 8000)
++        val spec = UsbPcmFormatSpec(88_200, 2, 32)
++        val knownDac = UsbNativeDsd.applyDeviceProfile(descriptor, 0x20b1, 0x1234)
++        assertEquals(UsbDsdWordOrder.BigEndian, UsbNativeDsd.chooseFormat(knownDac, spec)?.nativeDsdWordOrder)
++        assertNull(UsbPcmFormatSelector.chooseBitPerfectFormat(knownDac, spec))
++        assertNull(UsbNativeDsd.chooseFormat(knownDac, spec.copy(sampleRateHz = 176_400)))
++        assertNull(UsbNativeDsd.chooseFormat(UsbNativeDsd.applyDeviceProfile(descriptor, 0xffff, 1), spec))
++    }
++}

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 封面 2×2：整张封面加播放键，不放文字；遥控 PC 时左上角标出设备。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/echo_widget_bg"
+    android:clipToOutline="true">
+
+    <ImageView
+        android:id="@+id/ew_cover"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="centerCrop"
+        android:src="@drawable/echo_widget_cover_blank" />
+
+    <LinearLayout
+        android:id="@+id/ew_chip"
+        android:layout_width="wrap_content"
+        android:layout_height="24dp"
+        android:layout_margin="10dp"
+        android:background="@drawable/echo_widget_chip_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="7dp"
+        android:paddingEnd="9dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/echo_widget_ic_pc"
+            android:tint="#FFFFFFFF" />
+
+        <TextView
+            android:id="@+id/ew_device"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/ew_play"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="10dp"
+        android:background="@drawable/echo_widget_overlay_bg"
+        android:contentDescription="@string/echo_widget_play"
+        android:elevation="2dp"
+        android:padding="12.5dp"
+        android:src="@drawable/echo_widget_ic_play"
+        android:tint="#FF111114" />
+</FrameLayout>

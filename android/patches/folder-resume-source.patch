@@ -1,0 +1,127 @@
+--- a/core/model/src/main/java/app/echo/android/model/playback/PlaybackQueueContext.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/PlaybackQueueContext.kt
+@@ -7,6 +7,7 @@
+     val source: String? = null,
+     val automaticShuffle: Boolean = false,
+     val shuffleGroup: String? = null,
++    val sourceTrackId: String? = null,
+ )
+ 
+ /** A page cursor is valid only for the queue occurrences that produced it. */
+--- a/core/playback/src/main/java/app/echo/android/playback/NextUpMediaItems.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/NextUpMediaItems.kt
+@@ -15,6 +15,7 @@
+ private const val EntryKey = "echo.queue.entry"
+ private const val ManualKey = "echo.queue.nextUp"
+ private const val SourceKey = "echo.queue.source"
++private const val SourceTrackKey = "echo.queue.sourceTrack"
+ private const val AutomaticShuffleKey = "echo.queue.automaticShuffle"
+ private const val ShuffleGroupKey = "echo.queue.shuffleGroup"
+ 
+@@ -22,7 +23,7 @@
+     val extras = mediaMetadata.extras ?: return null
+     val entryId = extras.getString(EntryKey)?.takeIf { it.isNotBlank() } ?: return null
+     return PlaybackQueueContext(entryId, extras.getBoolean(ManualKey), extras.getString(SourceKey),
+-        extras.getBoolean(AutomaticShuffleKey), extras.getString(ShuffleGroupKey))
++        extras.getBoolean(AutomaticShuffleKey), extras.getString(ShuffleGroupKey), extras.getString(SourceTrackKey))
+ }
+ 
+ fun MediaItem.withQueueContext(context: PlaybackQueueContext): MediaItem {
+@@ -30,14 +31,21 @@
+         putString(EntryKey, context.entryId)
+         putBoolean(ManualKey, context.nextUp)
+         putString(SourceKey, context.source)
++        putString(SourceTrackKey, context.sourceTrackId)
+         putBoolean(AutomaticShuffleKey, context.automaticShuffle)
+         putString(ShuffleGroupKey, context.shuffleGroup)
+     }
+     return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+ }
+ 
+-fun MediaItem.asQueueEntry(nextUp: Boolean = false, source: String? = null, automaticShuffle: Boolean = false): MediaItem =
+-    withQueueContext(PlaybackQueueContext(UUID.randomUUID().toString(), nextUp, source, automaticShuffle))
++fun MediaItem.asQueueEntry(
++    nextUp: Boolean = false,
++    source: String? = null,
++    automaticShuffle: Boolean = false,
++    sourceTrackId: String? = null,
++): MediaItem = withQueueContext(PlaybackQueueContext(
++    UUID.randomUUID().toString(), nextUp, source, automaticShuffle, sourceTrackId = sourceTrackId,
++))
+ 
+ fun PlaybackShuffleResume.toShuffleResumeBundle(): Bundle = Bundle().apply {
+     putString("entryId", entryId)
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
+@@ -18,6 +18,7 @@
+     val tracks: List<EchoTrack>,
+     val loadNext: (suspend () -> EchoLibraryQueuePage)?,
+     val nextCursor: String? = null,
++    val sourceTrackIds: List<String>? = null,
+ )
+ 
+ /** Keeps a bounded window of a sequential library queue in the current playback service. */
+@@ -92,7 +93,12 @@
+             try {
+                 val page = load()
+                 val items = withContext(Dispatchers.Default) {
+-                    page.tracks.map { it.toMediaItem().asQueueEntry(source = active.source) }
++                    page.tracks.mapIndexed { index, track ->
++                        track.toMediaItem().asQueueEntry(
++                            source = active.source,
++                            sourceTrackId = page.sourceTrackIds?.get(index),
++                        )
++                    }
+                 }
+                 if (window !== active || active.revision != revision || !player.needsLibraryQueuePage() ||
+                     !player.containsEntry(active.tailEntry)) return@launch
+--- a/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSettingsStore.kt
+@@ -2416,6 +2416,7 @@
+                                 put("queueSource", context.source)
+                                 if (context.automaticShuffle) put("automaticShuffle", true)
+                                 put("shuffleGroup", context.shuffleGroup)
++                                context.sourceTrackId?.let { put("queueSourceTrack", it) }
+                             }
+                             put("id", track.id)
+                             put("uri", track.uri)
+@@ -2462,9 +2463,10 @@
+             track.queueContext?.let { context ->
+                 // Old resume records hashed this three-field representation.
+                 val base = "PlaybackQueueContext(entryId=${context.entryId}, nextUp=${context.nextUp}, source=${context.source})"
+-                if (context.automaticShuffle || context.shuffleGroup != null) {
++                val shuffle = if (context.automaticShuffle || context.shuffleGroup != null) {
+                     "$base automaticShuffle=${context.automaticShuffle} shuffleGroup=${context.shuffleGroup}"
+                 } else base
++                context.sourceTrackId?.let { "$shuffle sourceTrack=$it" } ?: shuffle
+             }.orEmpty(),
+             track.id,
+             track.uri,
+@@ -2573,6 +2575,7 @@
+                                 it, item.optBoolean("nextUp"), item.optString("queueSource").takeIf { value -> value.isNotBlank() && value != "null" },
+                                 automaticShuffle = item.optBoolean("automaticShuffle"),
+                                 shuffleGroup = item.optString("shuffleGroup").takeIf { value -> value.isNotBlank() && value != "null" },
++                            sourceTrackId = item.optString("queueSourceTrack").takeIf { value -> value.isNotBlank() && value != "null" },
+                             )
+                         },
+                         id = id,
+--- a/core/data/src/test/java/app/echo/android/data/NextUpSessionPersistenceTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/NextUpSessionPersistenceTest.kt
+@@ -23,6 +23,17 @@
+         assertNotEquals(session.playbackQueueIdentity(), session.copy(shuffleOrder = listOf(2, 0, 1, 3)).playbackQueueIdentity())
+     }
+ 
++    @Test fun preserveFolderEntriesThatResolveToTheSamePlaybackTrack() {
++        val track = EchoTrackRef("preferred", "file:///preferred.flac", "Song", "Artist")
++        val queue = listOf("original-a", "original-b").map { original ->
++            track.copy(queueContext = PlaybackQueueContext(original, source = "Folder", sourceTrackId = original))
++        }
++        val session = EchoSavedPlaybackSession(queue, 1, 1200, false)
++        val restored = requireNotNull(parsePlaybackSession(session.toPreferenceValue()))
++        assertEquals(listOf("original-a", "original-b"), restored.queue.map { it.queueContext?.sourceTrackId })
++        assertEquals("preferred", restored.queue[restored.currentIndex].id)
++    }
++
+     @Test fun olderSessionsRemainPlainBaseQueues() {
+         val old = """{"queue":[{"id":"a","uri":"file:///a.flac","title":"A","artist":"Artist"}],"currentIndex":0}"""
+         val restored = requireNotNull(parsePlaybackSession(old))
