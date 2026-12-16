@@ -33,3 +33,7 @@ flutter test test/companion_session_test.dart test/link_hub_test.dart
 ```
 
 [工程地图](MAP.md)列出当前入口，[互联矩阵](ECHO-LINK.md)跟踪双端验收，[迁移计划](PLAN.md)记录下一阶段。
+
+## 许可证
+
+ECHO Mobile 采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。第三方代码、字体和数据沿用各自的许可证。
