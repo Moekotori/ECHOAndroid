@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../connect/hub/cast_outputs.dart';
+import '../duo/duo_session.dart';
 import 'player_controller.dart';
 import '../../l10n/localization.dart';
 
@@ -39,9 +40,13 @@ class CastTarget {
 
 /// 投送目标由外壳持有，Android 的睡眠定时由原生播放服务负责。
 class PlayerOptions extends ChangeNotifier {
-  PlayerOptions({required this.player, required this.targets, this.lanCast})
-    : _target = targets.first,
-      _sleep = player.nativeState.sleepTimerMinutes {
+  PlayerOptions({
+    required this.player,
+    required this.targets,
+    this.lanCast,
+    this.duo,
+  }) : _target = targets.first,
+       _sleep = player.nativeState.sleepTimerMinutes {
     if (player.isNative) player.addListener(_syncNativeSleep);
   }
 
@@ -50,6 +55,7 @@ class PlayerOptions extends ChangeNotifier {
 
   /// 局域网 DLNA / Chromecast 输出；只有 Android 原生播放器提供。
   final CastOutputs? lanCast;
+  final DuoSession? duo;
 
   CastTarget _target;
   CastTarget get target => _target;

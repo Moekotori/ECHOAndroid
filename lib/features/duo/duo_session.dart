@@ -1,0 +1,315 @@
+import 'dart:async';
+
+import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../player/player_controller.dart';
+import 'duo_protocol.dart';
+
+/// Engine A owns playback. B receives projections of the native queue, never a
+/// second MediaController. An engine generation scopes every command and reply.
+class DuoSession extends ChangeNotifier {
+  DuoSession({
+    required this.player,
+    required this.playback,
+    required this.output,
+    required this.isLocal,
+    required this.onDisplay,
+    required this.onFailure,
+  }) {
+    duoBridge.setMessageHandler(_receive);
+    output.addListener(_outputChanged);
+    unawaited(_discover());
+  }
+
+  final PlayerController player;
+  final LocalPlayback playback;
+  final Listenable output;
+  final bool Function() isLocal;
+  final ValueChanged<bool> onDisplay;
+  final VoidCallback onFailure;
+  static const _queue = LocalPlaybackQueue();
+  bool _available = false;
+  bool _disposed = false;
+  bool _requested = false;
+  int? _engine;
+  int _lastEngine = 0;
+  int _seq = 0, _lastRequest = 0, _load = 0;
+  int? _observedRevision, _observedIndex;
+  LocalQueueSnapshot? _snapshot;
+  Timer? _timer;
+  Future<void> _commands = Future.value();
+
+  bool get available => _available && isLocal() && !_requested;
+  bool get active => _engine != null;
+
+  Future<void> _discover() async {
+    final response = await duoBridge.send({'type': 'status'});
+    if (_disposed || response is! Map) return;
+    _available = response['available'] == true;
+    notifyListeners();
+    if (response['launch'] == true && available) await start();
+  }
+
+  void _outputChanged() {
+    if (_requested && !isLocal()) exit();
+    notifyListeners();
+  }
+
+  Future<void> start() async {
+    if (_disposed || !available) return;
+    _requested = true;
+    notifyListeners();
+    final accepted = await duoBridge.send({'type': 'start'});
+    if (!_disposed && accepted != true && !active) {
+      _requested = false;
+      notifyListeners();
+      onFailure();
+    }
+  }
+
+  void back() => _send({'type': 'back'});
+
+  void exit() {
+    if (!_requested) return;
+    _requested = false;
+    _detach();
+    unawaited(duoBridge.send({'type': 'exit'}));
+    notifyListeners();
+  }
+
+  void _detach() {
+    _load++;
+    _snapshot = null;
+    _observedRevision = _observedIndex = null;
+    _timer?.cancel();
+    _timer = null;
+    if (!active) return;
+    _engine = null;
+    player.removeListener(_sync);
+    if (!_disposed) onDisplay(false);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    output.removeListener(_outputChanged);
+    duoBridge.setMessageHandler(null);
+    _detach();
+    if (_requested) unawaited(duoBridge.send({'type': 'exit'}));
+    super.dispose();
+  }
+
+  Future<Object?> _receive(Object? raw) async {
+    if (_disposed || raw is! Map) return null;
+    final id = raw['engineId'];
+    switch (raw['type']) {
+      case 'available':
+        _available = raw['available'] == true;
+        notifyListeners();
+        return true;
+      case 'ready':
+        if (!_requested || !isLocal() || id is! int) return false;
+        if (_engine == id) return true;
+        if (id <= _lastEngine) return false;
+        _detach();
+        _lastEngine = id;
+        _engine = id;
+        _lastRequest = _seq = 0;
+        player.addListener(_sync);
+        onDisplay(true);
+        _sync();
+        return true;
+      case 'detached':
+        if (active && id != _engine) return false;
+        _detach();
+        final reason = raw['reason'];
+        const transient = {
+          'background',
+          'removed',
+          'replaced',
+          'dismissed',
+          'retry',
+        };
+        if (!transient.contains(reason)) {
+          _requested = false;
+          if (reason != 'exit' && reason != 'probe') onFailure();
+        }
+        notifyListeners();
+        return true;
+      case 'command':
+      case 'refresh':
+        final request = raw['requestId'];
+        if (!active ||
+            id != _engine ||
+            request is! int ||
+            request <= _lastRequest) {
+          return {'requestId': request, 'ok': false, 'error': 'stale'};
+        }
+        _lastRequest = request;
+        final result = _commands.then((_) => _execute(raw));
+        _commands = result.then<void>((_) {});
+        return result;
+      default:
+        return null;
+    }
+  }
+
+  Future<Map<String, Object?>> _execute(Map data) async {
+    final id = data['engineId'];
+    Map<String, Object?> result([String? error]) => {
+      'requestId': data['requestId'],
+      'ok': error == null,
+      'error': error,
+    };
+    if (!active || id != _engine || !isLocal()) return result('stale');
+    try {
+      if (data['type'] == 'refresh') {
+        await _reload();
+        return result();
+      }
+      final state = player.nativeState;
+      switch (data['action']) {
+        case 'playQueueItem':
+          final snapshot = _snapshot;
+          final index = data['index'];
+          if (snapshot == null ||
+              snapshot.revision != state.queueRevision ||
+              data['queueRevision'] != snapshot.revision ||
+              index is! int ||
+              index < 0 ||
+              index >= snapshot.tracks.length ||
+              snapshot.tracks[index].id != data['trackId']) {
+            unawaited(_reload());
+            return result('queueChanged');
+          }
+          // Same revision-checked, occurrence-preserving path as NativeQueueList.
+          await _queue.edit(
+            LocalQueueAction.play,
+            snapshot.revision,
+            index: index,
+          );
+        case 'toggle':
+          if (player.track == null) return result('unavailable');
+          await playback.toggle();
+        case 'previous':
+          if (!player.hasPrevious) return result('unavailable');
+          await playback.previous();
+        case 'next':
+          if (!player.hasNext) return result('unavailable');
+          await playback.next();
+        case 'seek':
+          final pos = data['positionMs'];
+          if (pos is! int ||
+              player.isRadio ||
+              player.track == null ||
+              player.duration <= Duration.zero ||
+              data['queueRevision'] != state.queueRevision ||
+              data['currentIndex'] != state.queueIndex) {
+            return result('unavailable');
+          }
+          await playback.seek(
+            Duration(
+              milliseconds: pos.clamp(0, player.duration.inMilliseconds),
+            ),
+          );
+        default:
+          return result('unsupported');
+      }
+      if (id == _engine) _sync();
+      return result();
+    } on PlatformException catch (error) {
+      if (id == _engine) unawaited(_reload());
+      return result(error.code == 'queueChanged' ? 'queueChanged' : 'failed');
+    } on Exception {
+      return result('failed');
+    }
+  }
+
+  void _send(Map<String, Object?> message) {
+    if (active) unawaited(duoBridge.send({...message, 'engineId': _engine}));
+  }
+
+  void _sync() {
+    if (!active) return;
+    final state = player.nativeState;
+    final revisionChanged = state.queueRevision != _observedRevision;
+    final indexChanged = state.queueIndex != _observedIndex;
+    _observedRevision = state.queueRevision;
+    _observedIndex = state.queueIndex;
+    if (revisionChanged) {
+      _snapshot = null;
+      unawaited(_reload());
+    } else if (indexChanged && _snapshot != null) {
+      _sendQueue(_snapshot!);
+    }
+    _anchor();
+    if (state.playing && !state.buffering) {
+      _timer ??= Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) => _anchor(),
+      );
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  Future<void> _reload() async {
+    final request = ++_load;
+    try {
+      final snapshot = await _queue.snapshot().timeout(
+        const Duration(seconds: 5),
+      );
+      if (request != _load || !active) return;
+      if (snapshot.revision != player.nativeState.queueRevision) {
+        _send({'type': 'queueError'});
+        return;
+      }
+      _snapshot = snapshot;
+      _sendQueue(snapshot);
+      _anchor();
+    } on Exception {
+      if (request == _load) _send({'type': 'queueError'});
+    }
+  }
+
+  void _sendQueue(LocalQueueSnapshot snapshot) {
+    _send({
+      'type': 'queueSnapshot',
+      'revision': snapshot.revision,
+      'currentIndex': player.nativeState.queueIndex,
+      'items': [
+        for (final item in snapshot.tracks)
+          {
+            'id': item.id,
+            'title': item.title,
+            'artist': item.artist,
+            'durationMs': item.duration.inMilliseconds,
+          },
+      ],
+    });
+  }
+
+  void _anchor() {
+    final state = player.nativeState;
+    _send({
+      'type': 'playback',
+      'seq': ++_seq,
+      'revision': state.queueRevision,
+      'currentIndex': state.queueIndex,
+      'positionMs': player.position.inMilliseconds,
+      'durationMs': player.duration.inMilliseconds,
+      'playing': state.playing,
+      'speed': player.speed,
+      'buffering': state.buffering,
+      // Native buffering implies playWhenReady; it must not advance the clock.
+      'playIntent': state.playing || state.buffering,
+      'canSeek': !player.isRadio && player.duration > Duration.zero,
+      'hasTrack': player.track != null,
+      'hasNext': player.hasNext,
+      'hasPrevious': player.hasPrevious,
+    });
+  }
+}

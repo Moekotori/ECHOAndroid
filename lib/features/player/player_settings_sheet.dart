@@ -22,14 +22,14 @@ import 'playback_speed_control.dart';
 import 'playback_transition.dart';
 import 'track_info_sheet.dart';
 
-typedef _TrackLyrics = ({List<LyricLine> lines, bool loading});
+typedef PlayerSheetLyrics = ({List<LyricLine> lines, bool loading});
 
 /// 播放页右上角的「播放设置」：睡眠定时、播放过渡、播放页外观与随机方式，
 /// 末尾是当前曲目的信息。均衡器在「设置 → 音效」里，不放在这里。
 void showPlayerSettings(
   BuildContext context,
   PlayerOptions options, {
-  required _TrackLyrics Function(String trackId) readLyrics,
+  required PlayerSheetLyrics Function(String trackId) readLyrics,
   VoidCallback? onManageLyrics,
   List<String> translationLanguages = const [],
   bool hasPronunciation = false,
@@ -64,7 +64,7 @@ class _Body extends StatelessWidget {
     required this.hasPronunciation,
   });
   final PlayerOptions options;
-  final _TrackLyrics Function(String trackId) readLyrics;
+  final PlayerSheetLyrics Function(String trackId) readLyrics;
   final VoidCallback? onManageLyrics;
   final List<String> translationLanguages;
   final bool hasPronunciation;
@@ -86,6 +86,19 @@ class _Body extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (options.duo case final duo?)
+          ListenableBuilder(
+            listenable: duo,
+            builder: (context, _) => duo.available
+                ? _NavRow(
+                    label: '双屏歌词',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      duo.start();
+                    },
+                  )
+                : const SizedBox.shrink(),
+          ),
         const PlaybackSpeedControl(rowHeight: _rowHeight),
         const _Divider(),
         _ChoiceRow(

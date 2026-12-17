@@ -9,9 +9,20 @@ import 'app/echo_app.dart';
 import 'design/grain.dart';
 import 'design/page_memory.dart';
 import 'features/backdrop/background_files.dart';
+import 'features/duo/duo_console.dart';
+import 'features/duo/input_probe_page.dart';
 import 'features/settings/settings_controller.dart';
 import 'features/settings/settings_store.dart';
 import 'preview/pc_preview_songs.dart';
+
+// Keep the secondary entrypoint in the main library for debug/JIT builds.
+@pragma('vm:entry-point')
+void lowerDeck() {
+  if (kDebugMode) runApp(const InputProbePage());
+}
+
+@pragma('vm:entry-point')
+void duoConsole() => runApp(const DuoConsole());
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
