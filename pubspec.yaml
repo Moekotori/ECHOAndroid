@@ -1,7 +1,7 @@
 name: echo_mobile
 description: ECHO mobile player and Echo Link remote.
 publish_to: none
-version: 26.12.6+26120601
+version: 26.12.19+26121901
 environment:
   sdk: '>=3.8.0 <4.0.0'
 dependencies:
