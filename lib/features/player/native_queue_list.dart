@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/empty_state.dart';
+import '../../design/action_sheet.dart';
+import '../../design/icon_button.dart';
+import '../library/device_playlist_actions.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/presence.dart';
@@ -39,6 +42,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
   int? _observedRevision;
   int _request = 0;
   bool _busy = false;
+  bool get _editsLocked => widget.player.queueEditsLocked;
   bool _loadFailed = false;
   String? _message;
   List<String> _terms = const [];
@@ -197,6 +201,83 @@ class _NativeQueueListState extends State<NativeQueueList> {
     });
   }
 
+  void _locateCurrent() {
+    FocusScope.of(context).unfocus();
+    _search.clear();
+    setState(() {
+      _terms = const [];
+      _matches = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final current = widget.player.nativeState.queueIndex;
+      final scroll = _scroll;
+      if (current == null || scroll == null || !scroll.hasClients) return;
+      final offset = math.min(
+        _offsetOf(current),
+        scroll.position.maxScrollExtent,
+      );
+      final duration = Motion.of(context, const Duration(milliseconds: 300));
+      if (duration == Duration.zero) {
+        scroll.jumpTo(offset);
+      } else {
+        unawaited(
+          scroll.animateTo(
+            offset,
+            duration: duration,
+            curve: Motion.emphasized,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> _actions() async {
+    final snapshot = _snapshot;
+    if (snapshot == null || _busy) return;
+    final l = context.l10n;
+    final action = await showActionSheet<String>(
+      context,
+      title: l.playQueue,
+      rows: [
+        ('locate', Icons.my_location_rounded, l.locateNowPlaying),
+        ('save', Icons.playlist_add_rounded, l.addToPlaylist),
+        if (!_editsLocked && snapshot.tracks.length > 1)
+          ('shuffle', Icons.shuffle_rounded, l.reshuffleQueue),
+        (
+          'lock',
+          _editsLocked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+          _editsLocked ? l.unlockQueueEdits : l.lockQueueEdits,
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (action == 'locate') return _locateCurrent();
+    if (action == 'lock') {
+      setState(() => widget.player.queueEditsLocked = !_editsLocked);
+      return;
+    }
+    if (snapshot.revision != widget.player.nativeState.queueRevision) {
+      setState(() => _message = l.queueChanged);
+      return;
+    }
+    if (action == 'save') {
+      try {
+        await chooseDevicePlaylist(context, [
+          for (final track in snapshot.tracks) track.id,
+        ]);
+      } on Exception {
+        if (mounted) setState(() => _message = l.libraryActionFailed);
+      }
+    } else if (action == 'shuffle') {
+      if (widget.player.playMode == PlayMode.shuffle) {
+        await _edit(LocalQueueAction.reshuffle);
+      } else {
+        widget.player.playMode = PlayMode.shuffle;
+      }
+    }
+  }
+
   Future<void> _confirmClear() async {
     final revision = _snapshot?.revision;
     final l10n = context.l10n;
@@ -239,7 +320,10 @@ class _NativeQueueListState extends State<NativeQueueList> {
     }
     final stale =
         _snapshot?.revision != widget.player.nativeState.queueRevision;
-    final locked = stale || _busy || _loadFailed || _leaving != null;
+    final unavailable = stale || _busy || _loadFailed || _leaving != null;
+    final locked = unavailable || _editsLocked;
+    final shuffled = widget.player.playMode == PlayMode.shuffle;
+    final next = shuffled ? widget.player.shuffledNext : null;
     final pending = tracks.indexed.any(
       (row) => row.$1 != current && row.$2.nextUp,
     );
@@ -316,7 +400,14 @@ class _NativeQueueListState extends State<NativeQueueList> {
                     }),
                   ),
                 ),
-                if (tracks.length > 1 && _terms.isEmpty)
+                EchoIconButton(
+                  icon: _editsLocked
+                      ? Icons.lock_outline_rounded
+                      : Icons.more_horiz_rounded,
+                  label: l10n.moreActions,
+                  onTap: unavailable ? null : _actions,
+                ),
+                if (tracks.length > 1 && _terms.isEmpty && !_editsLocked)
                   Pressable(
                     scale: .94,
                     semanticLabel: l10n.clearQueue,
@@ -338,6 +429,24 @@ class _NativeQueueListState extends State<NativeQueueList> {
               ],
             ),
           ),
+          if (next != null && _matches == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 4, 18, 8),
+              child: Row(
+                children: [
+                  Icon(Icons.shuffle_rounded, size: 17, color: c.fg2),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${l10n.nextInShuffle}   ${next.title.isEmpty ? l10n.unknownTrack : next.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: c.fg),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Swap(
             resize: true,
             alignment: Alignment.topCenter,
@@ -426,7 +535,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
                                 ? QueuePlace.current
                                 : QueuePlace.past,
                             playing: widget.player.playing,
-                            onTap: locked || playing
+                            onTap: unavailable || playing
                                 ? null
                                 : () => _edit(
                                     LocalQueueAction.play,
@@ -519,8 +628,11 @@ class _NativeQueueListState extends State<NativeQueueList> {
                         ),
                       ),
                       QueueNextLabel(
-                        label: l10n.upNext,
-                        open: playing && _matches == null,
+                        label: shuffled ? l10n.originalQueueOrder : l10n.upNext,
+                        open:
+                            playing &&
+                            _matches == null &&
+                            widget.player.playMode != PlayMode.loopOne,
                         player: widget.player,
                       ),
                     ],

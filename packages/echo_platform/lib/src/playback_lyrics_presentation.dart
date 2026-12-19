@@ -20,11 +20,15 @@ class PlaybackLyricsPresentation {
   Future<void> setBackground(bool background) =>
       _channel.invokeMethod<void>('setBackground', {'background': background});
 
-  Future<void> setLyrics(String? trackId, List<Map<String, Object?>> lines) =>
-      _channel.invokeMethod<void>('setLyrics', {
-        'trackId': trackId,
-        'lines': lines,
-      });
+  Future<void> setLyrics(
+    String? trackId,
+    List<Map<String, Object?>> lines, {
+    bool notificationTranslation = false,
+  }) => _channel.invokeMethod<void>('setLyrics', {
+    'trackId': trackId,
+    'lines': lines,
+    if (notificationTranslation) 'notificationTranslation': true,
+  });
 
   Future<void> openOverlayPermission() =>
       _channel.invokeMethod<void>('openOverlayPermission');

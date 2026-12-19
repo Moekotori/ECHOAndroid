@@ -112,12 +112,13 @@ class _BrowseSheetState extends State<_BrowseSheet> {
       .skip(_quickFormats)
       .any(draft.formats.contains);
 
-  /// 只列常用排序；之前选过的冷门排序仍附在末尾，免得选中项消失。
-  late final List<BrowseSort> sorts = [
-    ...widget.sorts.take(_sortLimit),
-    if (widget.sorts.indexOf(widget.applied.sort) >= _sortLimit)
-      widget.applied.sort,
-  ];
+  late bool allSorts = widget.sorts.indexOf(widget.applied.sort) >= _sortLimit;
+  Iterable<BrowseSort> get sorts => allSorts
+      ? widget.sorts
+      : [
+          ...widget.sorts.take(_sortLimit),
+          if (widget.sorts.indexOf(draft.sort) >= _sortLimit) draft.sort,
+        ];
 
   late final _initial = LibraryBrowse(widget.sorts.first).snapshot();
   bool get isInitial => draft.snapshot() == _initial;
@@ -171,6 +172,17 @@ class _BrowseSheetState extends State<_BrowseSheet> {
                         ),
                     ],
                   ),
+                  if (widget.sorts.length > _sortLimit)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: _QuietAction(
+                        label: allSorts
+                            ? l10n.collapseSort
+                            : l10n.moreSortOptions,
+                        chevron: allSorts ? .5 : 0,
+                        onTap: () => setState(() => allSorts = !allSorts),
+                      ),
+                    ),
                   if (widget.showFilters) ...[
                     const SizedBox(height: 18),
                     _SectionTitle(

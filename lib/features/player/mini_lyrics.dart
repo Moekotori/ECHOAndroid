@@ -6,6 +6,7 @@ import '../lyrics/lyric_line.dart';
 import '../lyrics/lyrics_clock.dart';
 import '../settings/settings_controller.dart';
 import 'player_controller.dart';
+import 'mini_lyric_scroll.dart';
 
 /// 迷你播放条的副标题：有歌词时显示当前句，前奏、空行或没有歌词时显示 [fallback]。
 ///
@@ -95,12 +96,25 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
     final line = clock.lines[index];
     if (!clock.activeRows.value.contains(index)) return null;
     final text = line.text.trim();
-    return text.isEmpty ? null : text;
+    if (text.isEmpty) return null;
+    final settings = SettingsScope.read(context);
+    final translation = settings.flag('outsideTranslation')
+        ? line
+              .translationFor(settings.text('lyricsTranslationLanguage'))
+              ?.trim()
+        : null;
+    return translation == null || translation.isEmpty || translation == text
+        ? text
+        : '$text  ·  $translation';
   }
 
   @override
   Widget build(BuildContext context) {
     final clock = _clock;
+    final scroll =
+        SettingsScope.of(context).flag('scrollMiniLyrics') &&
+        !Motion.reduced(context) &&
+        !MotionPreference.calmOf(context);
     if (clock == null) return _text(widget.fallback);
     // 第一句开唱前后行号都是 0，要靠 activeRows 发现开唱。
     return ListenableBuilder(
@@ -137,7 +151,16 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
             ),
             child: KeyedSubtree(
               key: current,
-              child: _text(line ?? widget.fallback),
+              child: scroll && line != null
+                  ? MiniLyricScroll(
+                      text: line,
+                      style: widget.style,
+                      clock: clock,
+                      index: index,
+                      playing: _live,
+                      speed: PlayerScope.read(context).speed,
+                    )
+                  : _text(line ?? widget.fallback),
             ),
           ),
         );

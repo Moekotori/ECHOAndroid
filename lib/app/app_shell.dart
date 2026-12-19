@@ -299,6 +299,17 @@ class _AppShellState extends State<AppShell> {
     super.initState();
     FocusManager.instance.addLateKeyEventHandler(_handleKeyboardShortcut);
     widget.openLink?.addListener(_openLink);
+    if (widget.deviceLibrary != null &&
+        context.getInheritedWidgetOfExactType<SettingsScope>()?.notifier?.flag(
+              'openSongsOnLaunch',
+            ) ==
+            true) {
+      _tab = 1;
+      _memory?.write('player/open', null);
+      _memory?.write('library/routes', null);
+      _memory?.write('android-library/pc', null);
+      _memory?.write('local/main/kind', 'songs');
+    }
     if (_memory?.read<bool>('player/open') == true) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _memory?.read<bool>('player/open') != true) return;

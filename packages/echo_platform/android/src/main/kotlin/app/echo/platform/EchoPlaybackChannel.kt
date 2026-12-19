@@ -377,6 +377,7 @@ internal class EchoPlaybackChannel(
                         "setTrackTransitions" -> EchoPlaybackRuntimeOptionsStore.setTrackTransitions(
                             EchoTrackTransitionOptions(
                                 smartEnabled = requireNotNull(call.argument<Boolean>("smartEnabled")),
+                                keepOutro = call.argument<Boolean>("keepOutro") == true,
                                 fadeEnabled = requireNotNull(call.argument<Boolean>("fadeEnabled")),
                                 fadeDurationMs = requireNotNull(call.argument<Int>("fadeDurationMs")),
                                 playPauseFadeEnabled = requireNotNull(call.argument<Boolean>("playPauseFadeEnabled")),
@@ -912,6 +913,14 @@ internal class EchoPlaybackChannel(
             "smartRadioLoading" to library.smartRadio.loading,
             "smartRadioStrategy" to library.smartRadio.rules.strategy.name,
             "queueIndex" to player?.currentMediaItemIndex,
+            "previousTitle" to (shufflePlayer ?: player)?.let { engine ->
+                engine.previousMediaItemIndex.takeIf { it in 0 until engine.mediaItemCount }
+                    ?.let { engine.getMediaItemAt(it).mediaMetadata.title?.toString() }
+            },
+            "nextTitle" to (shufflePlayer ?: player)?.let { engine ->
+                engine.nextMediaItemIndex.takeIf { it in 0 until engine.mediaItemCount }
+                    ?.let { engine.getMediaItemAt(it).mediaMetadata.title?.toString() }
+            },
             "upcoming" to player?.let(localQueue::upcoming),
             "sleepTimerMinutes" to when (EchoPlaybackProcessRuntime.sleepTimerMode) {
                 EchoSleepTimerMode.Off -> 0

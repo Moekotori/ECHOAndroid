@@ -62,9 +62,15 @@ void main() {
           ...state,
           ...(call.arguments as Map).cast<String, Object?>(),
           'smartRadioStrategy': 'night',
+          if (call.arguments['shuffle'] == true)
+            'shuffledNext': {
+              'id': 'other',
+              'title': 'Real next',
+              'durationMs': 3000,
+            },
         });
       }
-      if (call.method == 'queueSnapshot')
+      if (call.method == 'queueSnapshot') {
         return {
           'revision': 12,
           'items': [
@@ -78,6 +84,7 @@ void main() {
             },
           ],
         };
+      }
       return null;
     });
     final player = PlayerController(playback: LocalPlayback.device!);
@@ -191,6 +198,11 @@ void main() {
     await tester.tap(find.text(PlayMode.sequential.localizedLabel(l10n)).last);
     await advanceFrame();
     expect(player.playMode, PlayMode.sequential);
+    await tester.tap(modeChip(PlayMode.sequential));
+    await advanceFrame();
+    expect(find.textContaining('Real next'), findsOneWidget);
+    expect(find.text(l10n.upNext), findsNothing);
+    expect(player.previewTitle(forward: true), 'Real next');
   });
 
   testWidgets('tapping a duplicate in the native queue seeks its occurrence', (

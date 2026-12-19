@@ -1,5 +1,7 @@
 import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/features/library/track_tile.dart';
+import 'package:echo_mobile/l10n/localization.dart';
+import 'package:echo_mobile/preview/sample_library.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -66,12 +68,19 @@ void main() {
     await tap(find.text('仅收藏'));
     expect(find.text('5 首'), findsOneWidget);
     await tap(find.text('应用'));
-    expect(firstTitle(), 'So What');
+    final durations = tester
+        .widgetList<TrackTile>(rows)
+        .map((tile) => tile.track.duration)
+        .toList();
+    expect(durations, hasLength(5));
+    expect(durations, orderedEquals([...durations]..sort()));
+    expect(firstTitle(), 'Weird Fishes/Arpeggi');
 
     await tap(options);
     await tap(find.text('AAC'));
-    await tap(find.bySemanticsLabel('关闭'));
-    expect(firstTitle(), 'So What');
+    await tester.binding.handlePopRoute();
+    await step();
+    expect(firstTitle(), 'Weird Fishes/Arpeggi');
 
     await tap(options);
     await tap(find.text('AAC'));
@@ -79,12 +88,21 @@ void main() {
     await tap(find.text('应用'));
     expect(find.text('没有符合条件的曲目'), findsOneWidget);
     await tap(find.text('清除筛选'));
-    expect(firstTitle(), 'So What');
+    final allTracks = SampleLibrary().deviceTracks;
+    final shortest = allTracks
+        .map((t) => t.duration)
+        .reduce((a, b) => a < b ? a : b);
+    expect(tester.widget<TrackTile>(rows.first).track.duration, shortest);
     await tap(options);
     await tap(find.text('重置'));
-    expect(find.text('17 首'), findsOneWidget);
+    expect(
+      find.text(
+        tester.element(find.text('重置')).l10n.trackCount(allTracks.length),
+      ),
+      findsOneWidget,
+    );
     await tap(find.text('应用'));
-    expect(firstTitle(), '安河桥');
+    expect(firstTitle(), allTracks.first.title);
 
     await tap(options);
     await tap(find.text('更多排序'));

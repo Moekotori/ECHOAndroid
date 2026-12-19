@@ -20,6 +20,9 @@ internal fun applyListeningPolicy(prefs: SharedPreferences) {
         stopOnTaskRemoved = prefs.getBoolean("stopOnTaskRemoved", false),
         audioFocusEnabled = !prefs.getBoolean("mixWithOtherApps", false),
     )
+    EchoPlaybackRuntimeOptionsStore.setMediaButtons(
+        prefs.getBoolean("mediaModeButton", false), prefs.getBoolean("mediaStopButton", false),
+    )
     EchoPlaybackRuntimeOptionsStore.setPauseOnMute(prefs.getBoolean("pauseOnMute", false))
 }
 
@@ -28,6 +31,9 @@ internal fun updateListeningPolicy(prefs: SharedPreferences, call: MethodCall) {
     require(EchoAudioInterruptionPolicy.entries.any { it.id == interruption })
     prefs.edit()
         .putString("audioInterruptionPolicy", interruption)
+        .putBoolean("restartTrackOnLaunch", call.argument<Boolean>("restartTrackOnLaunch") == true)
+        .putBoolean("mediaModeButton", call.argument<Boolean>("mediaModeButton") == true)
+        .putBoolean("mediaStopButton", call.argument<Boolean>("mediaStopButton") == true)
         .putBoolean("pauseOnMute", requireNotNull(call.argument<Boolean>("pauseOnMute")))
         .putBoolean("stopOnTaskRemoved", requireNotNull(call.argument<Boolean>("stopOnTaskRemoved")))
         .apply()

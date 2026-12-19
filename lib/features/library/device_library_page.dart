@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'dart:math' as math;
 
 import '../../design/sort_motion.dart';
@@ -31,6 +32,7 @@ import '../artist_info/artist_portrait.dart';
 import '../connect/connected_device.dart';
 import '../connect/link_song_actions.dart';
 import '../player/player_controller.dart';
+import '../settings/settings_controller.dart';
 import 'album_page.dart';
 import 'album_actions.dart';
 import 'album_tile.dart';
@@ -48,6 +50,7 @@ import 'nfc_music_host.dart';
 import 'playlist_track_picker.dart';
 import 'library_browse.dart';
 import 'library_browse_sheet.dart';
+import 'library_refresh.dart';
 import 'library_tabs.dart';
 import 'list_jump.dart';
 import 'track.dart';
@@ -697,6 +700,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   }
 
   Future<void> _scanDevice() async {
+    if (_starting || _scan?.isScanning == true) return;
     setState(() {
       _starting = true;
       _error = null;
@@ -978,8 +982,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             ),
           ),
         );
-        if (mounted && !fromList && name != null)
+        if (mounted && !fromList && name != null) {
           setState(() => _entryTitle = name);
+        }
       case PlaylistAction.pinHome:
         try {
           if (!await tools.pinSmartPlaylist(
@@ -996,8 +1001,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         unawaited(copyDevicePlaylist(context, entry.id));
       case PlaylistAction.cover:
         final cover = await changeDevicePlaylistCover(context, entry.id);
-        if (mounted && !fromList && cover != null)
+        if (mounted && !fromList && cover != null) {
           setState(() => _entryCover = cover);
+        }
       case PlaylistAction.rename:
         unawaited(
           fromList ? editDevicePlaylist(context, entry: entry) : _rename(entry),
@@ -1059,7 +1065,8 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   ];
   static const _bar = 52.0,
       _searchRow = SearchRevealRow.extent,
-      _selectRow = 48.0;
+      _selectRow = 48.0,
+      _scanRow = 26.0;
 
   void _selectKind(LocalCollectionKind kind) {
     if (_kind == kind) return;
@@ -1152,12 +1159,18 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   Widget _rootHeader(
     AppLocalizations l10n,
     Map<LocalCollectionKind, String> labels,
+    bool bottomSearch,
+    int? scanCount,
   ) {
     final top = MediaQuery.paddingOf(context).top;
     return SliverPersistentHeader(
       pinned: true,
       delegate: FrostedHeaderDelegate(
-        extent: top + _bar + (selecting ? _selectRow : 0),
+        extent:
+            top +
+            _bar +
+            (selecting ? _selectRow : 0) +
+            (scanCount == null ? 0 : _scanRow),
         grow: _reveal,
         growExtent: _searchRow,
         frost: _frost,
@@ -1189,12 +1202,13 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                             _browse.descending,
                         onTap: _browseOptions,
                       ),
-                    SearchToggleButton(
-                      open: _searchOpen,
-                      onTap: _toggleSearch,
-                      searchLabel: l10n.searchLibrary,
-                      closeLabel: l10n.cancel,
-                    ),
+                    if (!bottomSearch)
+                      SearchToggleButton(
+                        open: _searchOpen,
+                        onTap: _toggleSearch,
+                        searchLabel: l10n.searchLibrary,
+                        closeLabel: l10n.cancel,
+                      ),
                     EchoIconButton(
                       icon: Icons.more_horiz_rounded,
                       label: l10n.moreActions,
@@ -1204,6 +1218,25 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                   ],
                 ),
               ),
+              if (scanCount != null)
+                SizedBox(
+                  height: _scanRow,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        l10n.scanningTrackCount(scanCount),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: EchoColors.of(context).fg2,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               SearchRevealRow(
                 animation: _reveal,
                 child: EchoSearchField(
@@ -1653,7 +1686,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     final padding = MediaQuery.paddingOf(context);
     final status =
         _error ??
-        (_scanning
+        (!_root && _scanning
             ? l10n.scanningTrackCount(_scan?.scannedCount ?? 0)
             : _loading
             ? l10n.loading
@@ -1691,14 +1724,22 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         pc?.capabilities['songTransfers'] != false;
     final canCast =
         pc?.canControlPlayback == true && session?.phoneLibrary != null;
-    final list = CustomScrollView(
+    final bottomSearch =
+        _root &&
+        (SettingsScope.maybeOf(context)?.flag('libraryBottomSearch') ?? false);
+    final scanCount = _root && _scan?.isScanning == true
+        ? _scan?.scannedCount
+        : null;
+    final canPull = _root && !selecting && scanCount == null && !_starting;
+    final content = CustomScrollView(
       controller: _scroll,
+      physics: canPull ? const AlwaysScrollableScrollPhysics() : null,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
         // 没有固定页头的子页：快照放最前，盖在各行之上。
         if (!_root && !_folderView) SortGhosts.sliver(motion: _sortMotion),
         if (_root) ...[
-          _rootHeader(l10n, labels),
+          _rootHeader(l10n, labels, bottomSearch, scanCount),
           SortGhosts.sliver(motion: _sortMotion),
           if (_kind == LocalCollectionKind.folders && remote != null)
             PcLibraryFolders(
@@ -1755,7 +1796,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                         EchoIconButton(
                           icon: Icons.more_horiz_rounded,
                           label: l10n.moreActions,
-                          onTap: () => _playlistActions(entry!),
+                          onTap: () => _playlistActions(entry),
                         ),
                       if (_scopedSongs && _choices.containsKey(_kind))
                         EchoIconButton(
@@ -2151,6 +2192,15 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         ),
       ],
     );
+    final list = _root
+        ? LibraryRefresh(
+            onRefresh: canPull ? _scanDevice : null,
+            headerHeight: _bar,
+            onSearch: bottomSearch && !selecting ? _toggleSearch : null,
+            searchOpen: _searchOpen,
+            child: content,
+          )
+        : content;
     if (selecting || _tracks.isEmpty) return list;
     final current = player.track;
     final index = current == null ? -1 : _tracks.indexOf(current);
@@ -2177,6 +2227,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                 topInset:
                     padding.top +
                     (_root || _folderView ? _bar : 0) +
+                    (scanCount == null ? 0 : _scanRow) +
                     (searching && (_root || _folderView) ? _searchRow : 0) +
                     (_root && selecting ? _selectRow : 0),
                 bottomInset: bottom,

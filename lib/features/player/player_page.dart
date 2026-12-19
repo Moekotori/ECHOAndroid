@@ -380,6 +380,19 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 这次拖动是被系统打断的（指针取消），不是松手。
   bool _pointerCancelled = false;
+  bool _barHidden = false;
+  double _queuePull = 0;
+  bool _pulledDown = false;
+
+  void _setBarHidden(bool hide) {
+    if (_barHidden == hide) return;
+    _barHidden = hide;
+    unawaited(
+      const AndroidAudioSettings()
+          .setPlayerStatusBar(hide: hide)
+          .onError<Exception>((_, _) {}),
+    );
+  }
 
   /// 歌词页的列表滚到顶后继续下拉交给整页。父级规则不变时沿用同一个实例，
   /// 换实例会让列表重建滚动位置、打断正在进行的拖动。
@@ -451,6 +464,10 @@ class _PlayerPageState extends State<PlayerPage>
     super.didChangeDependencies();
     final player = PlayerScope.of(context);
     final settings = SettingsScope.of(context);
+    _setBarHidden(
+      settings.flag('hidePlayerStatusBar') &&
+          TickerMode.valuesOf(context).enabled,
+    );
     final track = player.track;
     if (track == null) {
       _lyricsKey = null;
@@ -583,6 +600,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _setBarHidden(false);
     _radioDeck?.dispose();
     _entrance?.removeStatusListener(_onEntrance);
     _pages.removeListener(_syncPage);
@@ -610,12 +628,39 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   /// 下拉跟手。往上推过原位时停在原位，再往下拉立刻跟上，不留死区。
-  void _dragBy(DragUpdateDetails d) => pullBy(d.primaryDelta!);
+  void _dragBy(DragUpdateDetails d) {
+    final delta = d.primaryDelta!;
+    if (!_pulledDown && _drag.value == 0 && (delta < 0 || _queuePull > 0)) {
+      _queuePull = math.max(0.0, _queuePull - delta);
+      return;
+    }
+    _pulledDown = true;
+    pullBy(delta);
+  }
 
-  void _dragEnd(DragEndDetails d) => releasePull(d.primaryVelocity ?? 0);
+  void _dragEnd(DragEndDetails d) {
+    final velocity = d.primaryVelocity ?? 0;
+    final open =
+        !_closing &&
+        !_pointerCancelled &&
+        !_pulledDown &&
+        _drag.value == 0 &&
+        (_queuePull > 82 && velocity < 300 ||
+            _queuePull > 12 && velocity < -750);
+    _queuePull = 0;
+    if (open && ModalRoute.of(context)?.isCurrent == true) {
+      showQueue(context, PlayerScope.read(context));
+      return;
+    }
+    releasePull(velocity);
+  }
 
   /// 识别器被取消（被别的手势抢走、组件离开）：不收起，弹回原位。
-  void _dragCancel() => releasePull(0);
+  void _dragCancel() {
+    _queuePull = 0;
+    _pointerCancelled = true;
+    releasePull(0);
+  }
 
   /// 标题行和歌词页顶部标题条在翻页区外，横向拖动转交给翻页，和在封面上滑一样跟手、吸附。
   Drag? _pageDrag;
@@ -889,6 +934,8 @@ class _PlayerPageState extends State<PlayerPage>
         surface: surface,
         fontSize: settings.number('lyricsSize'),
         wordHighlight: wordHighlight,
+        estimateWordTiming: settings.flag('estimateWordTiming'),
+        highlightRomanization: settings.flag('highlightRomanization'),
         wordEffect: WordEffect.parse(settings.text(WordEffect.key)),
         onSeek: seek,
       );
@@ -1245,7 +1292,11 @@ class _PlayerPageState extends State<PlayerPage>
     final route = widget.route;
     return Listener(
       // 系统收走触摸时拖动识别器照样回调「结束」并带着速度；先记下，结算时只弹回。
-      onPointerDown: (_) => _pointerCancelled = false,
+      onPointerDown: (_) {
+        _queuePull = 0;
+        _pulledDown = _drag.value > 0;
+        _pointerCancelled = false;
+      },
       onPointerCancel: (_) => _pointerCancelled = true,
       child: AnimatedBuilder(
         animation: _frame,

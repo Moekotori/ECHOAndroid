@@ -54,6 +54,8 @@ class _MiniPlayerState extends State<MiniPlayer>
 
   /// 上滑打开播放页：累计的上滑距离。
   double _lift = 0;
+  // 手指松开后保持本次的预览，切歌回调不能把回弹中的标题推进两首。
+  String? _dragPreview;
 
   /// 可左右滑动的那一段；宽度在拖动时现取，不为它另起一层布局回调。
   final _swipeArea = GlobalKey();
@@ -77,6 +79,9 @@ class _MiniPlayerState extends State<MiniPlayer>
     final allowed = towardNext
         ? session?.canNext ?? player.hasNext
         : session?.canPrevious ?? player.hasPrevious;
+    _dragPreview = session == null && allowed
+        ? player.previewTitle(forward: towardNext)
+        : null;
     // 越拖越沉；无下一首/上一首时阻尼更重，提示到头了。
     final resistance = (1 - _drag.value.abs() * 1.6).clamp(.15, 1.0);
     _drag.value = (_drag.value + delta * resistance * (allowed ? 1 : .3)).clamp(
@@ -213,6 +218,17 @@ class _MiniPlayerState extends State<MiniPlayer>
                                 animation: _drag,
                                 builder: (context, child) {
                                   final x = _drag.value;
+                                  final preview = _dragPreview;
+                                  if (x.abs() >= .035 &&
+                                      session == null &&
+                                      preview != null &&
+                                      preview.isNotEmpty) {
+                                    return _SwipePreview(
+                                      title: preview,
+                                      offset: x,
+                                      child: child!,
+                                    );
+                                  }
                                   return Opacity(
                                     opacity: (1 - x.abs() * 1.3).clamp(
                                       0.0,
@@ -414,4 +430,73 @@ class UpwardDragGestureRecognizer extends VerticalDragGestureRecognizer {
     double? deviceTouchSlop,
   ) =>
       globalDistanceMoved < -computeHitSlop(pointerDeviceKind, gestureSettings);
+}
+
+class _SwipePreview extends StatelessWidget {
+  const _SwipePreview({
+    required this.title,
+    required this.offset,
+    required this.child,
+  });
+  final String title;
+  final double offset;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final t = ((offset.abs() - .035) / .15).clamp(0.0, 1.0);
+    final forward = offset < 0;
+    final side = forward ? 1.0 : -1.0;
+    return ClipRect(
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          FractionalTranslation(
+            translation: Offset(-side * t, 0),
+            child: child,
+          ),
+          FractionalTranslation(
+            translation: Offset(side * (1 - t), 0),
+            child: Row(
+              children: [
+                Icon(
+                  forward
+                      ? Icons.skip_next_rounded
+                      : Icons.skip_previous_rounded,
+                  color: c.fg2,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: c.fg,
+                        ),
+                      ),
+                      Text(
+                        forward
+                            ? context.l10n.nextTrack
+                            : context.l10n.previousTrack,
+                        maxLines: 1,
+                        style: TextStyle(fontSize: 12, color: c.fg3),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

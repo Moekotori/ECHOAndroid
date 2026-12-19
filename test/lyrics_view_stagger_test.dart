@@ -1,4 +1,5 @@
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
+import 'package:echo_mobile/features/lyrics/lyric_text.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_surface.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_view.dart';
@@ -9,6 +10,53 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('逐行时间可估算扫色，罗马音同步，翻译仍按整行显示', (tester) async {
+    const lines = [
+      LyricLine(
+        Duration.zero,
+        '夏空',
+        romanization: 'natsuzora',
+        translation: '夏日天空',
+        end: Duration(seconds: 4),
+      ),
+    ];
+    final clock = LyricsClock(
+      lines: lines,
+      position: () => const Duration(seconds: 2),
+    );
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LyricsView(
+            lines: lines,
+            clock: clock,
+            style: const AuroraLyrics(),
+            surface: const LyricsSurface(
+              ink: Colors.white,
+              dim: Colors.grey,
+              accent: Colors.pink,
+            ),
+            fontSize: 18,
+            estimateWordTiming: true,
+            showPronunciation: true,
+            showTranslation: true,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final sweeps = {
+      for (final w in tester.widgetList<LyricText>(find.byType(LyricText)))
+        w.line.text: w.line.sweep?.value,
+    };
+    expect(sweeps['夏空'], 1);
+    expect(sweeps['natsuzora'], 4.5);
+    expect(sweeps.containsKey('夏日天空'), isFalse);
+    expect(find.text('夏日天空'), findsOneWidget);
+  });
+
   testWidgets('最小字号也会完整换行，跟随按实际行高定位', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));

@@ -106,6 +106,8 @@ val mediaPatches = listOf(
     file("patches/audio-preferences-migration.patch"),
     file("patches/usb-transfer-recovery.patch"),
     file("patches/usb-feedback-clock.patch"),
+    file("patches/playback-user-controls.patch"),
+    file("patches/library-import-order.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

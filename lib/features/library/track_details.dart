@@ -74,12 +74,12 @@ List<(String, String)> trackFileRows(AppLocalizations l10n, Track track) => [
   if (track.fileName?.trim() case final value? when value.isNotEmpty)
     (l10n.fileName, value),
   if (track.sizeBytes case final bytes? when bytes > 0)
-    (l10n.fileSize, _fileSize(l10n, bytes)),
+    (l10n.fileSize, formatTrackSize(l10n, bytes)),
   if (track.folder.trim() case final value when value.isNotEmpty)
     (l10n.folders, value),
 ];
 
-String _fileSize(AppLocalizations l10n, int bytes) {
+String formatTrackSize(AppLocalizations l10n, int bytes) {
   final (value, unit) = switch (bytes) {
     >= 1000000000 => (bytes / 1000000000, 'GB'),
     >= 1000000 => (bytes / 1000000, 'MB'),

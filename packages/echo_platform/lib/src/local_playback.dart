@@ -204,6 +204,8 @@ final class LocalPlaybackSnapshot {
     this.hasNext = false,
     this.hasPrevious = false,
     this.shuffledNext,
+    this.previousTitle,
+    this.nextTitle,
     this.exclusive = false,
     this.output = LocalAudioOutput.system,
     this.deviceName,
@@ -288,6 +290,8 @@ final class LocalPlaybackSnapshot {
         speedLocked: value['speedLocked'] == true,
         hasNext: value['hasNext'] as bool,
         hasPrevious: value['hasPrevious'] as bool,
+        previousTitle: value['previousTitle'] as String?,
+        nextTitle: value['nextTitle'] as String?,
         shuffledNext: switch (value['shuffledNext']) {
           final Map<Object?, Object?> next => (
             id: next['id'] as String,
@@ -352,6 +356,7 @@ final class LocalPlaybackSnapshot {
   final String? artworkUrl;
   final bool playing, buffering, ended, hasNext, hasPrevious, exclusive;
   final LocalUpcomingTrack? shuffledNext;
+  final String? previousTitle, nextTitle;
   final Duration position, duration;
   final double speed;
   final bool nightcore, speedLocked;
@@ -488,6 +493,7 @@ abstract interface class LocalPlayback {
     required bool fadeEnabled,
     required int fadeDurationMs,
     required bool playPauseFadeEnabled,
+    bool keepOutro = false,
   });
 
   /// Applies the current Android PCM effects settings together.
@@ -729,11 +735,13 @@ final class _NativeLocalPlayback implements LocalPlayback {
     required bool fadeEnabled,
     required int fadeDurationMs,
     required bool playPauseFadeEnabled,
+    bool keepOutro = false,
   }) => _methods.invokeMethod<void>('setTrackTransitions', {
     'smartEnabled': smartEnabled,
     'fadeEnabled': fadeEnabled,
     'fadeDurationMs': fadeDurationMs,
     'playPauseFadeEnabled': playPauseFadeEnabled,
+    if (keepOutro) 'keepOutro': true,
   });
 
   @override

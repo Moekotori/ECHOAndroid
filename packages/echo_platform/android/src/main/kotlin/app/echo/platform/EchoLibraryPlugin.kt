@@ -309,6 +309,14 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "playerStatusBar" -> {
+                val activity = activityForRequest(result) ?: return
+                val window = activity.window
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
+                if (call.argument<Boolean>("hide") == true) bars.hide(status) else bars.show(status)
+                result.success(null)
+            }
             "readLegacyFolderWatch" -> reply(result) { library.readLegacyFolderWatch() }
             "readLegacyMseb" -> reply(result) { library.readLegacyMseb() }
             "readLegacyAudioSettings" -> reply(result) { library.readLegacyAudioSettings() }
@@ -427,7 +435,13 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                     }
                 }
             }
-            "pickLibraryBackup" -> pickDocument(result, "*/*", null) { library.files.prepareBackup(it) }
+            "pickLibraryBackup" -> pickDocument(result, "*/*", null) { uri ->
+                try {
+                    library.files.prepareBackup(uri)
+                } catch (_: java.io.IOException) {
+                    throw LibraryFailure("documentUnavailable", "Cannot read the backup document")
+                }
+            }
             "restoreLibraryBackup" -> reply(result) { library.files.restoreBackup() }
             "discardLibraryBackup" -> reply(result) { library.files.discardBackup(); null }
             "diagnosticCapture" -> reply(result) { MobileDiagnosticCapture.enabled(systemAudio.context) }
@@ -795,14 +809,14 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
         folderAction = null
         val document = documentAction
         documentAction = null
-        val uri = data?.data
+        val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
         if (resultCode != Activity.RESULT_OK || uri == null) {
             result.success(null)
             return true
         }
         if (requestCode == LIBRARY_DOCUMENT_REQUEST) reply(result) { checkNotNull(document)(uri) }
         else if (requestCode == LYRICS_PICKER_REQUEST) reply(result) { library.trackLyrics.readPicked(uri) }
-        else reply(result, permissionError = "folderPermission") { checkNotNull(folder)(uri, data.flags) }
+        else reply(result, permissionError = "folderPermission") { checkNotNull(folder)(uri, data?.flags ?: 0) }
         return true
     }
 

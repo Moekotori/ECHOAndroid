@@ -52,7 +52,8 @@ internal class LocalPlaybackSessionStore(
             queue = saved.queue,
             libraryQueue = saved.libraryQueue,
             currentIndex = saved.currentIndex,
-            positionMs = saved.positionMs,
+            positionMs = if (context.getSharedPreferences("echo_mobile_playback", Context.MODE_PRIVATE)
+                .getBoolean("restartTrackOnLaunch", false)) 0L else saved.positionMs,
             playWhenReady = saved.playWhenReady,
             shuffleEnabled = saved.shuffleEnabled,
             repeatMode = saved.repeatMode,

@@ -170,6 +170,23 @@ class PlayerController extends ChangeNotifier {
   /// Sample playback owns this list. Native queue consumers read Media3 snapshots.
   List<Track> get sampleQueue => _queue;
 
+  /// 重新打开队列仍保持编辑锁。播放和切歌不受影响。
+  bool queueEditsLocked = false;
+
+  String? previewTitle({required bool forward}) {
+    if (forward ? !hasNext : !hasPrevious) return null;
+    if (isNative) {
+      if (!forward) return _native.previousTitle;
+      if (_mode == PlayMode.shuffle) return _native.shuffledNext?.title;
+      return _native.nextTitle ?? _native.upcoming.firstOrNull?.title;
+    }
+    if (_mode == PlayMode.shuffle) {
+      return forward ? shuffledNext?.title : _sampleHistory.lastOrNull?.title;
+    }
+    if (_queue.isEmpty) return null;
+    return _queue[(_sampleIndex + (forward ? 1 : -1)) % _queue.length].title;
+  }
+
   Track? get shuffledNext {
     if (_mode != PlayMode.shuffle) return null;
     if (!isNative) {
@@ -211,8 +228,9 @@ class PlayerController extends ChangeNotifier {
   PlayMode? _reportedMode;
 
   set playMode(PlayMode mode) {
-    if (mode == _mode || (mode == PlayMode.smartRadio && !supportsSmartRadio))
+    if (mode == _mode || (mode == PlayMode.smartRadio && !supportsSmartRadio)) {
       return;
+    }
     _mode = mode;
     _samplePlannedNext = null;
     if (_playback case final playback?) {
@@ -835,6 +853,8 @@ class PlayerController extends ChangeNotifier {
         old.hasNext != snapshot.hasNext ||
         old.hasPrevious != snapshot.hasPrevious ||
         old.shuffledNext != snapshot.shuffledNext ||
+        old.nextTitle != snapshot.nextTitle ||
+        old.previousTitle != snapshot.previousTitle ||
         old.position != snapshot.position && !_playing) {
       notifyListeners();
     }

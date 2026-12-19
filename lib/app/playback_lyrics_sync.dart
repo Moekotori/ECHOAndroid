@@ -17,7 +17,7 @@ class PlaybackLyricsSync {
   static const _platform = PlaybackLyricsPresentation();
   (bool, bool, bool, int)? _options;
   String? _sharedPriority;
-  (String, String, bool, bool, String)? _lyricsFor;
+  (String, String, bool, bool, String, bool)? _lyricsFor;
   var _request = 0;
 
   void start({required bool background}) {
@@ -86,6 +86,7 @@ class PlaybackLyricsSync {
             settings.flag('onlineLyrics'),
             player.nativeState.sourceMetadataReady,
             settings.text('lyricsTranslationLanguage'),
+            settings.flag('outsideTranslation'),
           )
         : null;
     if (key == _lyricsFor) return;
@@ -109,7 +110,7 @@ class PlaybackLyricsSync {
               'text': line.text,
               'translation': line.translationFor(key.$5),
             },
-        ]);
+        ], notificationTranslation: key.$6);
       }),
     );
   }

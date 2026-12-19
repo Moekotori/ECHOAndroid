@@ -1,0 +1,160 @@
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackEntity.kt
+@@ -12,4 +12,5 @@
+         Index(value = ["durationMs", "title", "id"], orders = [Index.Order.DESC, Index.Order.ASC, Index.Order.ASC]),
+         Index(value = ["dateModifiedSeconds", "title", "id"], orders = [Index.Order.DESC, Index.Order.ASC, Index.Order.ASC]),
++        Index(value = ["addedAtMs", "title", "id"], orders = [Index.Order.DESC, Index.Order.ASC, Index.Order.ASC]),
+         Index(value = ["album"]),
+         Index(value = ["artist"]),
+@@ -75,3 +76,4 @@
+     @ColumnInfo(defaultValue = "0") val mqa: Boolean = false,
+     val releaseDate: String? = null,
++    @ColumnInfo(defaultValue = "0") val addedAtMs: Long = 0L,
+ )
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+@@ -36,5 +36,5 @@
+     ],
+     views = [VisibleLibraryTrackView::class],
+-    version = 35,
++    version = 36,
+     exportSchema = true,
+ )
+@@ -99,7 +99,17 @@
+                         Migration33To34,
+                         Migration34To35,
++                        Migration35To36,
+                     )
+                     .build()
+                     .also { instance = it }
++            }
++        }
++
++        internal val Migration35To36 = object : Migration(35, 36) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("ALTER TABLE library_tracks ADD COLUMN addedAtMs INTEGER NOT NULL DEFAULT 0")
++                // Older catalogs have no import timestamp. Preserve their previous ordering.
++                db.execSQL("UPDATE library_tracks SET addedAtMs = MAX(0, MIN(dateModifiedSeconds, strftime('%s','now') + 0)) * 1000")
++                db.execSQL("CREATE INDEX index_library_tracks_addedAtMs_title_id ON library_tracks(addedAtMs DESC, title ASC, id ASC)")
+             }
+         }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -1138,5 +1138,11 @@
+         if (tracks.isEmpty()) return
+         val previous = tracks.map { it.id }.chunked(400).flatMap { getTracksByIds(it) }.associateBy { it.id }
+-        upsertTrackRows(tracks.map { it.withPreservedRating(previous[it.id]) })
++        val now = System.currentTimeMillis()
++        upsertTrackRows(tracks.map { row ->
++            val old = previous[row.id]
++            val merged = row.withPreservedRating(old)
++            val added = old?.addedAtMs ?: row.addedAtMs.takeIf { it > 0 } ?: now
++            if (merged.addedAtMs == added) merged else merged.copy(addedAtMs = added)
++        })
+         deleteArtistMemberships(tracks.map { it.id })
+         val memberships = tracks.flatMap(LibraryArtistPolicy::memberships)
+--- a/core/model/src/main/java/app/echo/android/model/library/LibraryTrackSortMode.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/LibraryTrackSortMode.kt
+@@ -40,3 +40,5 @@
+     RatingDescending,
+     RatingAscending,
++    AddedOldest,
++    AddedNewest,
+ }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackQueryBuilder.kt
+@@ -186,4 +186,6 @@
+             LibraryTrackSortMode.SampleRateDescending -> "CASE WHEN COALESCE(library_tracks.sampleRateHz, 0) <= 0 THEN 1 ELSE 0 END, library_tracks.sampleRateHz DESC, library_tracks.title COLLATE NOCASE ASC"
+             LibraryTrackSortMode.Format -> "$LibraryFileFormatSql ASC, library_tracks.title COLLATE NOCASE ASC"
++            LibraryTrackSortMode.AddedOldest -> "library_tracks.addedAtMs ASC, library_tracks.title COLLATE NOCASE ASC"
++            LibraryTrackSortMode.AddedNewest -> "library_tracks.addedAtMs DESC, library_tracks.title COLLATE NOCASE ASC"
+             LibraryTrackSortMode.ModifiedOldest -> "library_tracks.dateModifiedSeconds ASC, library_tracks.title COLLATE NOCASE ASC"
+             LibraryTrackSortMode.TrackNumber -> "CASE WHEN library_tracks.discNumber > 0 THEN library_tracks.discNumber ELSE 1 END, COALESCE(library_tracks.trackNumber, 0), library_tracks.title COLLATE NOCASE ASC"
+--- a/core/data/src/main/java/app/echo/android/data/FolderArtwork.kt
++++ b/core/data/src/main/java/app/echo/android/data/FolderArtwork.kt
+@@ -9,9 +9,12 @@
+ 
+ internal object FolderArtworkPolicy {
+-    val names = listOf("cover.jpg", "album.jpg", "folder.jpg", "cover.png", "album.png", "folder.png", "cover.jpeg", "folder.jpeg", "album.jpeg")
++    val names = listOf("cover.jpg", "album.jpg", "folder.jpg", "cover.png", "album.png", "folder.png", "cover.jpeg", "folder.jpeg", "album.jpeg",
++        "front.jpg", "front.png", "front.jpeg", "albumart.jpg", "albumart.png", "albumart.jpeg", "封面.jpg", "封面.jpeg", "封面.png")
++    private val extensions = setOf("jpg", "jpeg", "png")
++    fun isImage(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions
+     fun sidecarNames(audioName: String): List<String> {
+         val base = audioName.substringBeforeLast('.', audioName)
+         if (base.isBlank() || base.any { it == '/' || it == '\\' }) return emptyList()
+-        return listOf("$base.jpg", "$base.jpeg", "$base.png")
++        return listOf("$base.jpg", "$base.jpeg", "$base.png", "$audioName.jpg", "$audioName.jpeg", "$audioName.png")
+     }
+     fun <T> sidecars(audioName: String, images: Map<String, T>): List<T> =
+@@ -44,10 +47,14 @@
+         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>?) = size > 256
+     }
+-    private val directories = object : LinkedHashMap<String, Map<String, File>>(16, .75f, true) {
+-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, File>>?) = size > 16
++    private data class Directory(val images: Map<String, File>, val singleAudio: String?)
++    private val directories = object : LinkedHashMap<String, Directory>(16, .75f, true) {
++        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Directory>?) = size > 16
+     }
+-    fun documents(tree: Uri, parentId: String, children: List<DocumentTreeCachedChild>): String? = cached("$tree|$parentId") {
+-        children.asSequence().filter { FolderArtworkPolicy.rank(it.name) != Int.MAX_VALUE && it.sizeBytes <= FolderArtworkPolicy.MaxBytes }.take(32)
++    fun documents(tree: Uri, parentId: String, children: List<DocumentTreeCachedChild>, singleAudio: Boolean): String? = cached("$tree|$parentId") {
++        val named = children.asSequence().filter { FolderArtworkPolicy.rank(it.name) != Int.MAX_VALUE && it.sizeBytes <= FolderArtworkPolicy.MaxBytes }.take(32)
+             .sortedBy { FolderArtworkPolicy.rank(it.name) }.firstNotNullOfOrNull { child -> readDocument(tree, child) }
++        if (named != null || !singleAudio) return@cached named
++        children.singleOrNull { FolderArtworkPolicy.isImage(it.name) }
++            ?.takeIf { it.sizeBytes <= FolderArtworkPolicy.MaxBytes }?.let { readDocument(tree, it) }
+     }
+     /** Index existing listing once, then only open matching pictures. Missing sidecars cost no I/O. */
+@@ -74,13 +81,23 @@
+         val folder = runCatching { File(root, relative).canonicalFile }.getOrNull() ?: return null
+         if (folder != root && !folder.path.startsWith(root.path + File.separator)) return null
+-        val images = directories.getOrPut(folder.path) {
++        val directory = directories.getOrPut(folder.path) {
+             runCatching {
+                 // DirectoryStream avoids materializing an unbounded File[] for a large folder.
+                 java.nio.file.Files.newDirectoryStream(folder.toPath()).use { entries ->
+                     val result = LinkedHashMap<String, File>()
++                    var audioCount = 0
++                    var audio: String? = null
++                    var pictures = 0
+                     for (entry in entries) {
+                         val file = entry.toFile()
+                         val name = file.name.lowercase(Locale.ROOT)
+-                        if (name.substringAfterLast('.') !in setOf("jpg", "jpeg", "png")) continue
++                        if (!FolderArtworkPolicy.isImage(name)) {
++                            if (audioCount < 2 && LocalAudioFileTypes.mimeTypeForFileName(name) != null) {
++                                audioCount++
++                                audio = name
++                            }
++                            continue
++                        }
++                        pictures++
+                         if (!file.isFile || file.length() > FolderArtworkPolicy.MaxBytes) continue
+                         // Do not follow a picture symlink out of the granted primary directory.
+@@ -90,10 +107,14 @@
+                         if (result.size >= 2048) break
+                     }
+-                    result
++                    Directory(result, audio.takeIf { pictures == 1 && audioCount == 1 })
+                 }
+-            }.getOrDefault(emptyMap())
++            }.getOrDefault(Directory(emptyMap(), null))
+         }
++        val images = directory.images
+         if (audioName != null) {
+             FolderArtworkPolicy.sidecars(audioName, images).firstNotNullOfOrNull { file -> readFile(file) }?.let { return it }
++            if (audioName.equals(directory.singleAudio, ignoreCase = true)) {
++                images.values.singleOrNull()?.let { return readFile(it) }
++            }
+         }
+         return cached(folder.path) {
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -203,5 +203,5 @@
+                 )
+             }
+-            val directoryCover = if (audioRows.isNotEmpty()) folderArtwork.documents(treeUri, directory.documentId, children) else null
++            val directoryCover = if (audioRows.isNotEmpty()) folderArtwork.documents(treeUri, directory.documentId, children, singleAudio = audioRows.size == 1) else null
+             val audioNames = audioRows.map { it.displayName }
+             val songCovers = folderArtwork.documentSidecars(treeUri, children, audioNames)
