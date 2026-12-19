@@ -1,0 +1,246 @@
+--- a/core/model/src/main/java/app/echo/android/model/playback/EchoTrackTransitionOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/playback/EchoTrackTransitionOptions.kt
+@@ -7,4 +7,5 @@
+     val smartEnabled: Boolean = false,
+     val playPauseFadeEnabled: Boolean = true,
++    val keepOutro: Boolean = false,
+ ) {
+     fun normalized() = copy(fadeDurationMs = roundFadeDurationMs(fadeDurationMs))
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionController.kt
+@@ -170,5 +170,5 @@
+             autoMix.prepare(snapshot.currentUri, snapshot.nextUri, snapshot.candidate.currentDurationMs,
+                 snapshot.candidate.nextDurationMs, rate, channels,
+-                EchoSmartTransitionPolicy.maxOverlapMs(snapshot.candidate))
++                EchoSmartTransitionPolicy.maxOverlapMs(snapshot.candidate), snapshot.candidate.options.keepOutro)
+         } ?: run { status(EchoAutoMixStage.Bypassed, "NoWindow"); return }
+         if (!stillCurrent(snapshot) || plan.startMs <= player.currentPosition) return
+@@ -257,4 +257,5 @@
+         return current.currentWindow.sameEntry(previous.currentWindow) &&
+             current.nextWindow.sameEntry(previous.nextWindow) &&
++            current.candidate.options == previous.candidate.options &&
+             current.candidate.currentDurationMs == previous.candidate.currentDurationMs &&
+             current.candidate.nextDurationMs == previous.candidate.nextDurationMs &&
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixEngine.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoAutoMixEngine.kt
+@@ -33,5 +33,5 @@
+ 
+     suspend fun prepare(current: String, next: String, currentDurationMs: Long, nextDurationMs: Long,
+-        rate: Int, channels: Int, maxOverlapMs: Int): Plan? = runInterruptible(Dispatchers.IO) {
++        rate: Int, channels: Int, maxOverlapMs: Int, keepOutro: Boolean = false): Plan? = runInterruptible(Dispatchers.IO) {
+         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+         fun checkBudget() {
+@@ -56,5 +56,6 @@
+                 val frames = transition.windowFrames(rate)
+                 val duration = frames * 1000L / rate
+-                val start = currentDurationMs - duration - (result.outroTailSecs * 1000).toLong()
++                val tailToSkip = if (keepOutro) 0L else (result.outroTailSecs * 1000).toLong()
++                val start = currentDurationMs - duration - tailToSkip
+                 val entry = (result.skipSecs * 1000).toLong()
+                 if (!result.outroTailSecs.isFinite() || !result.skipSecs.isFinite() ||
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -36,7 +36,13 @@
+     val shuffleOptions: app.echo.android.model.playback.EchoShuffleOptions = app.echo.android.model.playback.EchoShuffleOptions(),
+     val pauseOnMute: Boolean = false,
++    val mediaModeButton: Boolean = false,
++    val mediaStopButton: Boolean = false,
+ )
+ 
+ object EchoPlaybackRuntimeOptionsStore {
++    fun setMediaButtons(mode: Boolean, stop: Boolean) {
++        _options.update { it.copy(mediaModeButton = mode, mediaStopButton = stop) }
++    }
++
+     fun setPauseOnMute(enabled: Boolean) { _options.update { it.copy(pauseOnMute = enabled) } }
+     private val _options = MutableStateFlow(EchoPlaybackRuntimeOptions())
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt
+@@ -23,4 +23,8 @@
+ object EchoPlaybackSessionCommands {
+     const val TOGGLE_FAVORITE = "app.echo.android.playback.TOGGLE_FAVORITE"
++    const val CYCLE_MODE = "app.echo.android.playback.CYCLE_MODE"
++    const val STOP_SESSION = "app.echo.android.playback.STOP_SESSION"
++    val cycleMode = SessionCommand(CYCLE_MODE, Bundle.EMPTY)
++    val stopSession = SessionCommand(STOP_SESSION, Bundle.EMPTY)
+     const val CYCLE_REPEAT = "app.echo.android.playback.CYCLE_REPEAT"
+     const val OPEN_LYRICS = "app.echo.android.playback.OPEN_LYRICS"
+@@ -59,5 +63,19 @@
+     repeatMode: Int,
+     favoriteAvailable: Boolean = true,
+-): List<CommandButton> = listOf(
++    shuffle: Boolean = false,
++    options: EchoPlaybackRuntimeOptions = EchoPlaybackRuntimeOptionsStore.options.value,
++): List<CommandButton> = listOfNotNull(
++    if (options.mediaModeButton) CommandButton.Builder(when {
++        shuffle -> CommandButton.ICON_SHUFFLE_ON
++        repeatMode == Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
++        repeatMode == Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
++        else -> CommandButton.ICON_REPEAT_OFF
++    }).setDisplayName(context.getString(R.string.playback_command_cycle_mode))
++        .setSessionCommand(EchoPlaybackSessionCommands.cycleMode)
++        .setSlots(CommandButton.SLOT_BACK_SECONDARY).build() else null,
++    if (options.mediaStopButton) CommandButton.Builder(CommandButton.ICON_STOP)
++        .setDisplayName(context.getString(R.string.playback_command_stop_session))
++        .setSessionCommand(EchoPlaybackSessionCommands.stopSession)
++        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY).build() else null,
+     CommandButton.Builder(
+         if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+@@ -72,5 +90,5 @@
+         .setEnabled(favoriteAvailable)
+         .build(),
+-    CommandButton.Builder(
++    if (options.mediaModeButton) null else CommandButton.Builder(
+         when (repeatMode) {
+             Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt
+@@ -37,4 +37,5 @@
+     private val abLoop: () -> EchoAbLoopController? = { null },
+     private val onUserCommand: (Int) -> Unit = {},
++    private val onStopSession: () -> Unit = {},
+     private val onManualToggle: () -> Boolean = { false },
+ ) : MediaLibrarySession.Callback {
+@@ -46,4 +47,5 @@
+             context = context,
+             favorite = currentFavorite,
++            shuffle = player?.shuffleModeEnabled == true,
+             repeatMode = nextUpQueue()?.requestedRepeatMode ?: player?.repeatMode ?: Player.REPEAT_MODE_OFF,
+             favoriteAvailable = player?.currentMediaItem?.mediaId?.startsWith("file:") != true,
+@@ -127,4 +129,6 @@
+             .add(EchoPlaybackSessionCommands.clearNextUp)
+             .add(EchoPlaybackSessionCommands.toggleFavorite)
++            .add(EchoPlaybackSessionCommands.cycleMode)
++            .add(EchoPlaybackSessionCommands.stopSession)
+             .add(EchoPlaybackSessionCommands.cycleRepeat)
+             .add(EchoPlaybackSessionCommands.openLyrics)
+@@ -389,4 +393,29 @@
+                     }
+                 }
++            }
++            EchoPlaybackSessionCommands.STOP_SESSION -> {
++                if (!EchoPlaybackRuntimeOptionsStore.options.value.mediaStopButton) {
++                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
++                }
++                onStopSession()
++                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
++            }
++            EchoPlaybackSessionCommands.CYCLE_MODE -> {
++                val current = session.player
++                val repeat = nextUpQueue()?.requestedRepeatMode ?: current.repeatMode
++                when {
++                    current.shuffleModeEnabled -> {
++                        current.shuffleModeEnabled = false
++                        current.repeatMode = Player.REPEAT_MODE_ONE
++                    }
++                    repeat == Player.REPEAT_MODE_ONE -> current.repeatMode = Player.REPEAT_MODE_ALL
++                    repeat == Player.REPEAT_MODE_ALL -> current.repeatMode = Player.REPEAT_MODE_OFF
++                    else -> {
++                        current.repeatMode = Player.REPEAT_MODE_ALL
++                        current.shuffleModeEnabled = true
++                    }
++                }
++                applyButtons(current)
++                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+             }
+             EchoPlaybackSessionCommands.CYCLE_REPEAT -> {
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -104,4 +104,5 @@
+                     Player.EVENT_MEDIA_METADATA_CHANGED,
+                     Player.EVENT_REPEAT_MODE_CHANGED,
++                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                     Player.EVENT_PLAYBACK_STATE_CHANGED,
+                 )
+@@ -237,7 +238,19 @@
+             abLoop = { abLoop },
+             onUserCommand = { audioFocus?.onUserCommand(it); mutePause?.onUserCommand(it) },
++            onStopSession = {
++                EchoPlaybackProcessRuntime.cancelSleepTimer()
++                player?.pause()
++                sessionRestorer?.persistFromPlayer(force = true)
++                player?.stop()
++                stopForeground(STOP_FOREGROUND_REMOVE)
++                stopSelf()
++            },
+             onManualToggle = { manualPlayer.toggle(); true },
+         )
+         sessionCallback = callback
++        serviceScope.launch {
++            EchoPlaybackRuntimeOptionsStore.options.map { it.mediaModeButton to it.mediaStopButton }
++                .distinctUntilChanged().collect { callback.refreshRepeatButton() }
++        }
+         val buttons = callback.currentButtons(exoPlayer)
+         mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, callback)
+--- a/core/playback/src/main/res/values/strings.xml
++++ b/core/playback/src/main/res/values/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">Lyrics</string>
+     <string name="playback_command_lock_lyrics">Full-screen lyrics</string>
++    <string name="playback_command_cycle_mode">Change play mode</string>
++    <string name="playback_command_stop_session">Stop playback</string>
+ </resources>
+--- a/core/playback/src/main/res/values-zh/strings.xml
++++ b/core/playback/src/main/res/values-zh/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">歌词</string>
+     <string name="playback_command_lock_lyrics">全屏歌词</string>
++    <string name="playback_command_cycle_mode">切换播放模式</string>
++    <string name="playback_command_stop_session">停止播放</string>
+ </resources>
+--- a/core/playback/src/main/res/values-b+zh+Hant/strings.xml
++++ b/core/playback/src/main/res/values-b+zh+Hant/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">歌詞</string>
+     <string name="playback_command_lock_lyrics">全螢幕歌詞</string>
++    <string name="playback_command_cycle_mode">切換播放模式</string>
++    <string name="playback_command_stop_session">停止播放</string>
+ </resources>
+--- a/core/playback/src/main/res/values-ja/strings.xml
++++ b/core/playback/src/main/res/values-ja/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">歌詞</string>
+     <string name="playback_command_lock_lyrics">全画面の歌詞</string>
++    <string name="playback_command_cycle_mode">再生モードを切り替える</string>
++    <string name="playback_command_stop_session">再生を停止</string>
+ </resources>
+--- a/core/playback/src/main/res/values-de/strings.xml
++++ b/core/playback/src/main/res/values-de/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">Liedtext</string>
+     <string name="playback_command_lock_lyrics">Liedtext im Vollbild</string>
++    <string name="playback_command_cycle_mode">Wiedergabemodus wechseln</string>
++    <string name="playback_command_stop_session">Wiedergabe stoppen</string>
+ </resources>
+--- a/core/playback/src/main/res/values-es/strings.xml
++++ b/core/playback/src/main/res/values-es/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">Letra</string>
+     <string name="playback_command_lock_lyrics">Letra a pantalla completa</string>
++    <string name="playback_command_cycle_mode">Cambiar modo de reproducción</string>
++    <string name="playback_command_stop_session">Detener reproducción</string>
+ </resources>
+--- a/core/playback/src/main/res/values-fr/strings.xml
++++ b/core/playback/src/main/res/values-fr/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">Paroles</string>
+     <string name="playback_command_lock_lyrics">Paroles en plein écran</string>
++    <string name="playback_command_cycle_mode">Changer de mode de lecture</string>
++    <string name="playback_command_stop_session">Arrêter la lecture</string>
+ </resources>
+--- a/core/playback/src/main/res/values-ru/strings.xml
++++ b/core/playback/src/main/res/values-ru/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">Текст песни</string>
+     <string name="playback_command_lock_lyrics">Текст на весь экран</string>
++    <string name="playback_command_cycle_mode">Сменить режим воспроизведения</string>
++    <string name="playback_command_stop_session">Остановить воспроизведение</string>
+ </resources>
+--- a/core/playback/src/main/res/values-ko/strings.xml
++++ b/core/playback/src/main/res/values-ko/strings.xml
+@@ -8,3 +8,5 @@
+     <string name="playback_command_lyrics">가사</string>
+     <string name="playback_command_lock_lyrics">전체 화면 가사</string>
++    <string name="playback_command_cycle_mode">재생 모드 변경</string>
++    <string name="playback_command_stop_session">재생 중지</string>
+ </resources>

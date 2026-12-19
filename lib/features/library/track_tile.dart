@@ -10,6 +10,8 @@ import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import 'format_badge.dart';
 import 'track.dart';
+import 'track_details.dart';
+import '../settings/settings_controller.dart';
 import '../../l10n/localization.dart';
 
 /// 曲目行：封面 56（小圆角）、标题、规格与艺人专辑、时长。正在播放的行标题染封面色，封面上叠跳动竖条。
@@ -124,15 +126,20 @@ class TrackTile extends StatelessWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const SizedBox(width: 8),
-                      Text(
-                        formatDuration(track.duration),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: c.fg3,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      if (SettingsScope.maybeOf(
+                            context,
+                          )?.flag('showTrackDuration') ??
+                          true) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          formatDuration(track.duration),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: c.fg3,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ),
+                      ],
                       if (onMore != null)
                         EchoIconButton(
                           icon: Icons.more_vert_rounded,
@@ -208,6 +215,15 @@ class _Meta extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
+    final options = SettingsScope.maybeOf(context);
+    final fields = [
+      if (options?.flag('showTrackSize') == true && (track.sizeBytes ?? 0) > 0)
+        formatTrackSize(context.l10n, track.sizeBytes!),
+      if (options?.flag('showTrackFolder') == true && track.folder.isNotEmpty)
+        track.folder,
+      if (track.artist.isNotEmpty) track.artist,
+      if (track.album.isNotEmpty) track.album,
+    ];
     return Row(
       children: [
         FormatBadge(track.quality),
@@ -218,7 +234,7 @@ class _Meta extends StatelessWidget {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            '${track.artist} · ${track.album}',
+            fields.join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12.5, color: c.fg2),

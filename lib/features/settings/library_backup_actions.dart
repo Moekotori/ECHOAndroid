@@ -1,4 +1,5 @@
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/toast.dart';
@@ -18,14 +19,27 @@ Future<void> exportLibraryBackup(BuildContext context) async {
 
 Future<void> restoreLibraryBackup(BuildContext context) async {
   final settings = SettingsScope.read(context);
-  final preview = await _files.pickBackup();
+  final Map<String, Object?>? preview;
+  try {
+    preview = await _files.pickBackup();
+  } on PlatformException catch (failure) {
+    if (!context.mounted) return;
+    final l = context.l10n;
+    showEchoToast(context, switch (failure.code) {
+      'documentUnavailable' || 'permissionDenied' => l.backupUnreadable,
+      'backupInvalid' => l.backupInvalid,
+      _ => l.backupPreviewFailed,
+    });
+    return;
+  }
   if (preview == null) return;
   if (!context.mounted) {
     await _files.discardBackup();
     return;
   }
   final l10n = context.l10n;
-  int count(String key) => preview[key] as int? ?? 0;
+  final counts = preview;
+  int count(String key) => counts[key] as int? ?? 0;
   final restore = await showEchoDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(

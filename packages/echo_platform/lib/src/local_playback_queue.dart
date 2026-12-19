@@ -2,7 +2,7 @@ import 'package:flutter/services.dart';
 
 import 'local_playback.dart';
 
-enum LocalQueueAction { play, move, remove, clear }
+enum LocalQueueAction { play, move, remove, clear, reshuffle }
 
 typedef LocalQueueTrack = ({
   String id,

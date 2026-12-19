@@ -273,7 +273,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     LocalPcmReconstruction reconstruction,
   })?
   _requestedPcmUpsampling;
-  ({bool smart, bool fade, int fadeMs, bool playPauseFade})?
+  ({bool smart, bool fade, int fadeMs, bool playPauseFade, bool keepOutro})?
   _requestedTrackTransitions;
   ({LocalShuffleRule rule, int recentCount})? _requestedShuffleRule;
   late final _hub = widget.preview ? sampleHub() : null;
@@ -625,6 +625,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     if (playback == null) return;
     final options = (
       smart: _settings.flag('smartTransition'),
+      keepOutro: _settings.flag('keepOutro'),
       fade: _settings.flag('trackFade'),
       fadeMs: (_settings.number('trackFadeSeconds') * 1000).round(),
       playPauseFade: _settings.flag('playPauseFade'),
@@ -635,6 +636,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       playback
           .setTrackTransitions(
             smartEnabled: options.smart,
+            keepOutro: options.keepOutro,
             fadeEnabled: options.fade,
             fadeDurationMs: options.fadeMs,
             playPauseFadeEnabled: options.playPauseFade,

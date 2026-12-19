@@ -263,6 +263,10 @@ class SettingsController extends ChangeNotifier {
     'equalLoudnessOn': false, 'equalLoudnessReference': -10.0,
     'equalLoudnessBass': 6.0, 'equalLoudnessTreble': 3.0,
     // 播放
+    'restartTrackOnLaunch': false, 'hidePlayerStatusBar': false,
+    'keepOutro': false, 'mediaModeButton': false, 'mediaStopButton': false,
+    'scrollMiniLyrics': true, 'outsideTranslation': false,
+    'estimateWordTiming': false, 'highlightRomanization': true,
     'smartTransition': false, 'trackFade': false, 'trackFadeSeconds': 1.5,
     'playPauseFade': true,
     'shuffleMode': LocalShuffleRule.avoidRecent.name, 'shuffleRecentCount': 25,
@@ -283,6 +287,8 @@ class SettingsController extends ChangeNotifier {
     // 曲库
     'watchFolders': true, 'minDuration': '30 秒', 'formatTags': true,
     // 曲库标签的顺序与隐藏项，顺序空为默认顺序；流派默认隐藏。见 LibraryTabLayout。
+    'openSongsOnLaunch': false, 'libraryBottomSearch': false,
+    'showTrackDuration': true, 'showTrackSize': false, 'showTrackFolder': false,
     'libraryTabs': '',
     'libraryTabsOff': 'genres',
     // 互联

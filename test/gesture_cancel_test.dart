@@ -236,6 +236,23 @@ void main() {
       return gesture;
     }
 
+    testWidgets('上滑打开队列，下拉队列返回播放页；取消上滑不打开', (tester) async {
+      final player = _pausedPlayer(tester);
+      await openPlayer(tester, player);
+      final cancelled = await pullDown(tester, -160);
+      await cancelled.cancel();
+      await _settle(tester);
+      expect(find.text('播放队列'), findsNothing);
+      final open = await pullDown(tester, -160);
+      await open.up();
+      await _settle(tester);
+      expect(find.text('播放队列'), findsOneWidget);
+      await tester.drag(find.text('播放队列'), const Offset(0, 350));
+      await _settle(tester);
+      expect(find.text('播放队列'), findsNothing);
+      expect(title(), findsOneWidget);
+    });
+
     testWidgets('拖动被打断：弹回原位，不收起', (tester) async {
       final player = _pausedPlayer(tester);
       await openPlayer(tester, player);
@@ -364,6 +381,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(tester.getTopLeft(title).dx, lessThan(start - 100));
+      expect(find.text(player.previewTitle(forward: true)!), findsOneWidget);
       await gesture.cancel();
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(title).dx, moreOrLessEquals(start));

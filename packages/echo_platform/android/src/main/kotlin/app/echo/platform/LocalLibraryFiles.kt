@@ -8,7 +8,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
-import app.echo.android.data.EchoBackupCodec
 import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.FilePlaylistStore
@@ -35,7 +34,6 @@ import app.echo.android.model.library.PlaylistExportFormat
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -69,16 +67,15 @@ internal class LocalLibraryFiles(
                     bookmarks = repository.exportBackupBookmarks(),
                     history = repository.exportListeningHistory(),
                 )
-                val lists = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id).map { list ->
+                val playlists = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id)
+                require(playlists.size <= MAX_FILE_PLAYLISTS)
+                val lists = playlists.map { list ->
                     JSONObject().put("name", list.name)
                         .put("documents", JSONArray(fileLists.readOrdered(list.id).map { it.contentUri }))
                 }
                 catalog to JSONArray(lists)
             }
-            val result = JSONObject(EchoBackupCodec.encode(document))
-                .put("mobileSettings", JSONObject(preferences)).put("mobileFilePlaylists", filePlaylists)
-                .toString().toByteArray(Charsets.UTF_8)
-            require(result.size <= BACKUP_BYTES)
+            val result = encodeBackupPayload(document, preferences, filePlaylists)
             write(destination, result)
         }
     }
@@ -86,19 +83,32 @@ internal class LocalLibraryFiles(
     suspend fun prepareBackup(source: Uri): Map<String, Any> = writes.withLock {
         backup = null
         val encoded = withContext(Dispatchers.IO) {
-            open(source).buffered().use { input ->
-                input.mark(4)
-                val zipped = input.read() == 0x50 && input.read() == 0x4b
-                input.reset()
-                if (zipped) ZipInputStream(input).use { archive ->
-                    require(archive.nextEntry?.name == "metadata.json")
-                    bounded(archive, BACKUP_BYTES)
-                } else bounded(input, BACKUP_BYTES)
+            // Document providers may return non-seekable streams. Read the signature once.
+            open(source).use { readBackupPayload(it) }
+        }
+        val decoded = withContext(Dispatchers.Default) {
+            try {
+                decodeBackup(encoded)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: org.json.JSONException) {
+                throw LibraryFailure("backupInvalid", "Invalid backup JSON")
+            } catch (_: IllegalArgumentException) {
+                throw LibraryFailure("backupInvalid", "Invalid backup metadata")
             }
         }
-        val text = encoded.toString(Charsets.UTF_8)
-        val document = EchoBackupCodec.decode(text)
-        val payload = JSONObject(text)
+        val (document, preferences, lists) = decoded
+        val preview = repository.backupPreview(document, EchoBackupSettings())
+        backup = decoded
+        mapOf(
+            "playlists" to preview.incomingPlaylists + lists.size, "favorites" to preview.incomingFavorites,
+            "history" to preview.incomingHistory, "matched" to preview.matchedTracks,
+            "missing" to preview.missingTracks, "settings" to preferences.size,
+        )
+    }
+
+    private fun decodeBackup(encoded: ByteArray): Backup {
+        val (document, payload) = decodeBackupPayload(encoded)
         val settings = payload.optJSONObject("mobileSettings")
         val preferences = buildMap<String, Any> {
             settings?.keys()?.forEach { key ->
@@ -106,21 +116,15 @@ internal class LocalLibraryFiles(
                 if (value is String || value is Boolean || value is Number) put(key, value)
             }
         }
-        val preview = repository.backupPreview(document, EchoBackupSettings())
         val encodedLists = payload.optJSONArray("mobileFilePlaylists") ?: JSONArray()
-        require(encodedLists.length() <= 100)
+        require(encodedLists.length() <= MAX_FILE_PLAYLISTS)
         val lists = List(encodedLists.length()) { index ->
             val row = encodedLists.getJSONObject(index)
             val uris = row.getJSONArray("documents")
             require(uris.length() <= FilePlaylistStore.MaxEntries)
             FileList(row.getString("name"), List(uris.length()) { Uri.parse(uris.getString(it)) })
         }
-        backup = Backup(document, preferences, lists)
-        mapOf(
-            "playlists" to preview.incomingPlaylists + lists.size, "favorites" to preview.incomingFavorites,
-            "history" to preview.incomingHistory, "matched" to preview.matchedTracks,
-            "missing" to preview.missingTracks, "settings" to preferences.size,
-        )
+        return Backup(document, preferences, lists)
     }
 
     suspend fun restoreBackup(): Map<String, Any> = writes.withLock {
@@ -332,7 +336,6 @@ internal class LocalLibraryFiles(
     }
 
     private companion object {
-        const val BACKUP_BYTES = 32 * 1024 * 1024
         const val COVER_BYTES = 8 * 1024 * 1024
         const val BACKGROUND_BYTES = 48 * 1024 * 1024
         const val BACKGROUND_EDGE = 2560

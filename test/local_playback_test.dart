@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart' show Locale;
+import 'package:flutter/widgets.dart' show Locale, Scrollable;
 import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/track.dart';
@@ -543,7 +543,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('无缝播放'), findsOneWidget);
-    expect(find.text('始终开启'), findsOneWidget);
+    expect(find.text('默认'), findsWidgets);
+    final keep = find.text('保留完整尾奏');
+    await tester.ensureVisible(keep);
+    await tester.pumpAndSettle();
+    await tester.tap(keep);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(calls.last.arguments, {...restored, 'keepOutro': true});
+    await tester.tap(keep);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(calls.last.arguments, restored);
 
     final smart = find.text('智能过渡');
     await tester.ensureVisible(smart);
@@ -552,11 +561,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(calls.map((call) => call.arguments), [
       restored,
+      {...restored, 'keepOutro': true},
+      restored,
       {...restored, 'smartEnabled': false},
     ]);
     expect((await store.load())['smartTransition'], isFalse);
 
-    await tester.tap(find.text('播放／暂停渐变'));
+    final playPauseFade = find.text('播放／暂停渐变');
+    await Scrollable.ensureVisible(
+      tester.element(playPauseFade),
+      alignment: .35,
+    );
+    await tester.pump();
+    await tester.tap(playPauseFade);
     await tester.pump(const Duration(milliseconds: 350));
     expect(calls.last.arguments, {
       ...restored,

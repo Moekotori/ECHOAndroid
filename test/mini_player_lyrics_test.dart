@@ -2,6 +2,8 @@ import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/track.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
+import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
+import 'package:echo_mobile/features/player/mini_lyric_scroll.dart';
 import 'package:echo_mobile/features/player/mini_lyrics.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
@@ -10,6 +12,42 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('长句随歌曲进度滚动，暂停后保持位置', (tester) async {
+    const text = 'This lyric is much longer than the width of the mini player';
+    var now = Duration.zero;
+    final clock = LyricsClock(
+      lines: const [LyricLine(Duration.zero, text, end: Duration(seconds: 6))],
+      position: () => now,
+    );
+    addTearDown(clock.dispose);
+    Widget line(bool playing) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Center(
+        child: SizedBox(
+          width: 120,
+          height: 24,
+          child: MiniLyricScroll(
+            text: text,
+            style: const TextStyle(fontSize: 14),
+            clock: clock,
+            index: 0,
+            playing: playing,
+            speed: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(line(true));
+    final start = tester.getTopLeft(find.text(text)).dx;
+    now = const Duration(seconds: 3);
+    await tester.pump(now);
+    final mid = tester.getTopLeft(find.text(text)).dx;
+    expect(mid, lessThan(start - 30));
+    await tester.pumpWidget(line(false));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.getTopLeft(find.text(text)).dx, closeTo(mid, .1));
+  });
+
   testWidgets('迷你播放条刷新手选歌词，纯文本和行尾之后显示歌手', (tester) async {
     const track = Track(
       id: 'manual',

@@ -60,6 +60,12 @@ internal class LocalPlaybackQueue {
                 player.prepare()
                 player.play()
             }
+            "reshuffle" -> {
+                if (!player.shuffleModeEnabled || count < 2) return
+                // The service rebuilds its order on enable, respecting pending next-up items.
+                player.shuffleModeEnabled = false
+                player.shuffleModeEnabled = true
+            }
             "move" -> {
                 val from = index("index")
                 val to = index("destination")

@@ -30,6 +30,8 @@ class LyricsView extends StatefulWidget {
     required this.surface,
     required this.fontSize,
     this.wordHighlight = true,
+    this.estimateWordTiming = false,
+    this.highlightRomanization = true,
     this.wordEffect = WordEffect.flow,
     this.showTranslation = false,
     this.translationLanguage = '',
@@ -46,7 +48,7 @@ class LyricsView extends StatefulWidget {
   final String translationLanguage;
 
   /// 「设置 → 歌词 → 逐字高亮」。关闭时当前行整行点亮，不逐帧刷新。
-  final bool wordHighlight;
+  final bool wordHighlight, estimateWordTiming, highlightRomanization;
 
   /// 「设置 → 歌词 → 逐字效果」。
   final WordEffect wordEffect;
@@ -87,6 +89,8 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
 
   /// 当前行已唱字符数，见 [LyricLine.sungChars]。
   final _sung = <int, ValueNotifier<double>>{};
+  final _pronounced = <int, ValueNotifier<double>>{};
+  bool _allowEstimates = false;
   late final Ticker _ticker = createTicker((_) => _measure());
 
   /// 手指翻看歌词时暂停跟随，松手停稳后再等 [_browseHold] 回到当前行。
@@ -127,14 +131,37 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final alternate in text)
+        for (final (index, alternate) in text.indexed)
           Padding(
             padding: EdgeInsets.only(top: _alternateGap),
-            child: Text(
-              alternate,
-              textAlign: widget.style.alternateAlign,
-              style: _alternateStyle,
-            ),
+            child:
+                index == 0 &&
+                    widget.showPronunciation &&
+                    widget.highlightRomanization &&
+                    line.pronunciation != null &&
+                    state != null &&
+                    state.sweep != null &&
+                    _pronounced.containsKey(state.index)
+                ? DefaultTextStyle.merge(
+                    textAlign: widget.style.alternateAlign,
+                    style: _alternateStyle.copyWith(color: widget.surface.ink),
+                    child: LyricText(
+                      LyricLineState(
+                        text: alternate,
+                        index: state.index,
+                        offset: state.offset,
+                        fontSize: _alternateStyle.fontSize ?? 12,
+                        surface: widget.surface,
+                        sweep: _pronounced[state.index],
+                        effect: state.effect,
+                      ),
+                    ),
+                  )
+                : Text(
+                    alternate,
+                    textAlign: widget.style.alternateAlign,
+                    style: _alternateStyle,
+                  ),
           ),
       ],
     );
@@ -257,9 +284,10 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final visible = TickerMode.valuesOf(context).enabled;
-    if (visible == _visible) return;
     _visible = visible;
-    if (visible) _measure();
+    _allowEstimates =
+        !Motion.reduced(context) && !MotionPreference.calmOf(context);
+    _syncTicker();
   }
 
   @override
@@ -339,25 +367,53 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     setState(() {});
   }
 
-  /// 只在当前行有逐字时间、且时钟在走时逐帧刷新。
+  bool _canSweep(int i) {
+    final line = widget.lines[i];
+    if (line.hasWords) return true;
+    if (!_allowEstimates ||
+        !widget.estimateWordTiming ||
+        line.at.isNegative ||
+        line.text.isEmpty) {
+      return false;
+    }
+    final end = widget.clock.endOf(i);
+    return end != null && end > line.at;
+  }
+
+  /// Only visible, active lines share the playback clock. Estimated timing is display-only.
   void _syncTicker() {
     final want =
+        _visible &&
         widget.wordHighlight &&
         widget.clock.running.value &&
-        widget.clock.activeRows.value.any((i) => widget.lines[i].hasWords);
+        widget.clock.activeRows.value.any(_canSweep);
     _measure();
     if (want && !_ticker.isActive) _ticker.start();
     if (!want && _ticker.isActive) _ticker.stop();
   }
 
   void _measure() {
+    if (!widget.wordHighlight || !_visible) return;
     final clock = widget.clock;
     final now = clock.now;
     for (final i in clock.activeRows.value) {
+      if (!_canSweep(i)) continue;
       final line = widget.lines[i];
-      if (line.hasWords) {
-        final value = _sung.putIfAbsent(i, () => ValueNotifier(0.0));
-        value.value = line.sungChars(now, lineEnd: clock.endOf(i));
+      final end = clock.endOf(i);
+      final value = _sung.putIfAbsent(i, () => ValueNotifier(0.0));
+      value.value = line.hasWords
+          ? line.sungChars(now, lineEnd: end)
+          : line.text.length *
+                ((now - line.at).inMicroseconds /
+                        (end! - line.at).inMicroseconds)
+                    .clamp(0.0, 1.0);
+      if (widget.showPronunciation &&
+          widget.highlightRomanization &&
+          line.text.isNotEmpty) {
+        final text = line.pronunciation;
+        if (text == null || text.isEmpty) continue;
+        final progress = _pronounced.putIfAbsent(i, () => ValueNotifier(0.0));
+        progress.value = value.value * text.length / line.text.length;
       }
     }
   }
@@ -405,7 +461,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     _resume?.cancel();
     _ticker.dispose();
     _lag.dispose();
-    for (final sweep in _sung.values) {
+    for (final sweep in _sung.values.followedBy(_pronounced.values)) {
       sweep.dispose();
     }
     _scroll.dispose();
@@ -475,7 +531,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
         fontSize: _fontSize(line),
         surface: widget.surface,
         highlighted: active.contains(i),
-        sweep: widget.wordHighlight && active.contains(i) && line.hasWords
+        sweep: widget.wordHighlight && active.contains(i) && _canSweep(i)
             ? _sung[i]
             : null,
         effect: widget.wordEffect,

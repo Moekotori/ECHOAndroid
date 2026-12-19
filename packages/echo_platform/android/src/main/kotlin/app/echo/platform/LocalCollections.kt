@@ -256,7 +256,7 @@ internal class LocalCollections(
             "recent" -> """JOIN (SELECT trackId, MAX(playedAtEpochMs) AS latest
                 FROM library_play_events GROUP BY trackId) h ON h.trackId = t.id""" to "h.latest DESC"
             "frequent" -> "JOIN library_playback_stats s ON s.trackId = t.id" to "s.playCount DESC"
-            "added" -> "" to "t.dateModifiedSeconds DESC"
+            "added" -> "" to "t.addedAtMs DESC"
             else -> throw IllegalArgumentException("Unknown home collection")
         }
         val scope = """FROM library_tracks t $join WHERE t.source IN ('mediastore','saf')

@@ -13,7 +13,15 @@ class AndroidAudioBinding {
 
   final SettingsController settings;
   static const _host = AndroidAudioSettings();
-  ({String interruption, bool mute, bool task})? _listening;
+  ({
+    String interruption,
+    bool mute,
+    bool task,
+    bool restart,
+    bool mode,
+    bool stop,
+  })?
+  _listening;
   Map<String, Object>? _usb;
 
   void sync() {
@@ -23,6 +31,9 @@ class AndroidAudioBinding {
           : 'duck',
       mute: settings.flag('pauseOnMute'),
       task: settings.flag('stopOnTaskRemoved'),
+      restart: settings.flag('restartTrackOnLaunch'),
+      mode: settings.flag('mediaModeButton'),
+      stop: settings.flag('mediaStopButton'),
     );
     if (_listening != listening) {
       _listening = listening;
@@ -32,6 +43,9 @@ class AndroidAudioBinding {
               interruption: listening.interruption,
               pauseOnMute: listening.mute,
               stopOnTaskRemoved: listening.task,
+              restartTrackOnLaunch: listening.restart,
+              mediaModeButton: listening.mode,
+              mediaStopButton: listening.stop,
             )
             .onError<Exception>((error, _) {
               if (_listening == listening) _listening = null;

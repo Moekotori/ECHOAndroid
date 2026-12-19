@@ -86,7 +86,9 @@ internal class EchoLyricsPresentation(
                     "setLyrics" -> {
                         val trackId = call.argument<String>("trackId")
                         if (trackId == null || trackId == EchoPlaybackProcessRuntime.surfaceSnapshot.mediaId) {
-                            val lines = call.argument<List<Map<String, Any?>>>("lines").orEmpty().take(4000)
+                            val rows = call.argument<List<Map<String, Any?>>>("lines").orEmpty().take(4000)
+                            val translated = call.argument<Boolean>("notificationTranslation") == true
+                            val lines = rows
                                 .mapNotNull { row ->
                                     val at = (row["atMs"] as? Number)?.toLong() ?: return@mapNotNull null
                                     val text = (row["text"] as? String)?.take(300) ?: return@mapNotNull null
@@ -96,7 +98,13 @@ internal class EchoLyricsPresentation(
                                 lines.takeIf { it.isNotEmpty() }?.let { EchoLyrics(lines = it) },
                             )
                             EchoPlaybackProcessRuntime.setNotificationLyrics(
-                                EchoNotificationLyricPolicy.document(trackId, lines.map { it.startMs to it.text }),
+                                EchoNotificationLyricPolicy.document(trackId, lines.map { line ->
+                                    val translation = line.translation?.trim()
+                                    val display = if (translated && !translation.isNullOrBlank() && translation != line.text && line.text.isNotBlank()) {
+                                        "${line.text}  ·  $translation"
+                                    } else line.text
+                                    line.startMs to display
+                                }),
                             )
                         }
                         result.success(null)

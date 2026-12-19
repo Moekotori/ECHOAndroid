@@ -483,6 +483,12 @@ SettingSection playbackTransitionSection(AppLocalizations l10n) =>
           label: l10n.smartTransition,
           sub: l10n.smartTransitionDetail,
         ),
+        ToggleSetting(
+          'keepOutro',
+          label: l10n.keepOutro,
+          sub: l10n.keepOutroDetail,
+          visible: (s) => s.flag('smartTransition'),
+        ),
       ],
     );
 
@@ -676,6 +682,20 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
         SettingSection(
           title: l10n.playbackBehavior,
           rows: [
+            ToggleSetting(
+              'restartTrackOnLaunch',
+              label: l10n.restartTrackOnLaunch,
+            ),
+            ToggleSetting(
+              'hidePlayerStatusBar',
+              label: l10n.hidePlayerStatusBar,
+            ),
+            ToggleSetting('mediaModeButton', label: l10n.mediaModeButton),
+            ToggleSetting(
+              'mediaStopButton',
+              label: l10n.mediaStopButton,
+              sub: l10n.systemMediaLayout,
+            ),
             ToggleSetting(
               'mixWithOtherApps',
               label: l10n.mixWithOtherApps,
@@ -1264,6 +1284,17 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             lyricPreview: true,
           ),
           wordHighlightPageSetting(l10n),
+          ToggleSetting(
+            'estimateWordTiming',
+            label: l10n.estimateWordTiming,
+            sub: l10n.estimateWordTimingDetail,
+            visible: (s) => s.flag('wordHighlight'),
+          ),
+          ToggleSetting(
+            'highlightRomanization',
+            label: l10n.highlightRomanization,
+            visible: (s) => s.flag('wordHighlight'),
+          ),
           ToggleSetting('translation', label: l10n.translation),
         ],
       ),
@@ -1271,6 +1302,12 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
         title: l10n.outsidePlayer,
         rows: [
           ToggleSetting('miniLyrics', label: l10n.miniPlayerLyrics),
+          ToggleSetting(
+            'scrollMiniLyrics',
+            label: l10n.scrollMiniLyrics,
+            visible: (s) => s.flag('miniLyrics'),
+          ),
+          ToggleSetting('outsideTranslation', label: l10n.outsideTranslation),
           if (AppUpdates.isAndroid) ...[
             ToggleSetting('lockLyrics', label: l10n.lockScreen),
             ToggleSetting('statusLyrics', label: l10n.statusBar),
@@ -1391,6 +1428,16 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
               );
             },
           ),
+          if (AppUpdates.isAndroid) ...[
+            ToggleSetting('openSongsOnLaunch', label: l10n.openSongsOnLaunch),
+            ToggleSetting(
+              'libraryBottomSearch',
+              label: l10n.libraryBottomSearch,
+            ),
+          ],
+          ToggleSetting('showTrackDuration', label: l10n.showTrackDuration),
+          ToggleSetting('showTrackSize', label: l10n.showTrackSize),
+          ToggleSetting('showTrackFolder', label: l10n.showTrackFolder),
           ToggleSetting(
             'formatTags',
             label: l10n.showFormatTags,

@@ -169,6 +169,8 @@ Android「设置 → 插件 → 添加插件 → 从链接安装」可预览和�
 
 ## 本机扫描接线
 
+- [本机曲库](lib/features/library/device_library_page.dart)支持[下拉扫描与底部搜索](lib/features/library/library_refresh.dart)。扫描进度固定在标签下。Android 的[入库和封面补丁](android/patches/library-import-order.patch)将 Room 从 35 升至 36，首次入库写入 addedAtMs，重扫同一 ID 时保留。旧记录按原修改时间近似回填。排序面板可分别按添加和修改时间升降序排列。同目录单曲单图回退仅处理应用有权读取的 JPEG 和 PNG。
+
 Android 前台自动扫描以已登记的音乐目录为范围。授权失效或关闭某个目录的监听时，不会扩大到全盘。没有登记目录时可按 MediaStore 变化补扫，用户仍可手动发起整机扫描。
 
 Android 8–9 首轮兼容验证（2026-12-01）：ARMv7 和 ARM64 调试包均已构建，两包的最低 API 为 26，签名、Flutter 引擎、Dart JNI、DSP、FFmpeg 和 USB 库的架构已核对。外部音频复用的采样率读取器通过 3 个 JVM 用例。Android 8–9 设备上的安装、从文件管理器打开歌曲、扬声器播放和 USB DAC 输出仍待实测。
@@ -194,6 +196,8 @@ Android 8–9 首轮兼容验证（2026-12-01）：ARMv7 和 ARM64 调试包均�
 - Android 36 x86_64 模拟器使用现有 TAK 样本通过相邻两轨与轨内定位的 PCM 比对，并通过整轨解码与定位冒烟。USB 独占的实际 DAC 输出走真机验收。
 
 ## 本机备份与歌单文件
+
+- [恢复预览](lib/features/settings/library_backup_actions.dart)在确认后才写入。[Android 备份读写](packages/echo_platform/android/src/main/kotlin/app/echo/platform/BackupPayload.kt)支持 JSON 和以 metadata.json 开头的旧 ZIP，元数据上限 32 MiB。短验见 [Flutter 确认流程](test/library_backup_actions_test.dart)和 [Android 编解码测试](packages/echo_platform/android/src/test/kotlin/app/echo/platform/BackupPayloadTest.kt)。
 
 - Android 普通歌单支持自定义封面、复制、系统分享与多格式导出。手动导入通过旧版解析器处理 M3U/M3U8、PLS、XSPF、WPL、ASX、TXT、CSV 和 ECHO JSON，并沿用逐条核对。智能歌单可回编规则、删除、复制成普通歌单并固定到首页。文件歌单可继续从文件或目录追加、调序与单条移除。备份包含文件歌单的文档引用和顺序，恢复时读取仍有系统授权的文件。
 - iOS [本机歌单](lib/features/library/ios_library_sources.dart)支持改名、删除、按条目调序、逐条移除和 M3U/M3U8 文件交换。配对电脑的歌单编辑使用[电脑曲库](lib/features/connect/pc_catalog_page.dart)，iOS [歌单同步](lib/features/connect/ios_playlist_sync_page.dart)复用 Echo Link v2 快照。短验 `flutter test test/playlist_platform_test.dart test/device_playlist_test.dart`。
@@ -242,12 +246,16 @@ Android 8–9 首轮兼容验证（2026-12-01）：ARMv7 和 ARM64 调试包均�
 
 ## Android 快捷设置与锁屏
 
+- [媒体会话补丁](android/patches/playback-user-controls.patch)提供可选的模式切换、停止播放按钮，并可为智能过渡保留尾奏。系统决定通知和锁屏按钮的实际位置及歌词截断方式。[播放页歌词](lib/features/lyrics/lyrics_view.dart)支持按行时间估算逐字进度，罗马音跟随原文，译文保持逐行。[迷你栏长句](lib/features/player/mini_lyric_scroll.dart)按播放速度滚动一次。
+
 - 从系统「快捷设置 → 编辑」添加 **ECHO USB 独占** 和 **ECHO 睡眠定时**。[磁贴声明](packages/echo_platform/android/src/main/AndroidManifest.xml)与[原生磁贴](packages/echo_platform/android/src/main/kotlin/app/echo/platform/tile/)共用手机播放进程。USB 磁贴显示模式开关，锁屏时解锁后执行。开关和应用内设置经同一个 [EchoPlaybackOutput](packages/echo_platform/android/src/main/kotlin/app/echo/platform/EchoPlaybackOutput.kt) 保存和回显，DAC 是否正在传输仍看信号路径。
 - 睡眠磁贴沿用旧版 `2f3cdfc` 的 `EchoSleepTimerTilePolicy`，按 15、30、60 分钟、播完本曲、关闭循环。当前没有可播完的曲目时直接进入关闭。磁贴和播放页共用 [EchoSleepTimer](packages/echo_platform/android/src/main/kotlin/app/echo/platform/EchoSleepTimer.kt) 与原生睡眠定时；Android 10 及以上支持显示磁贴副标题时可看剩余分钟。倒计时显示仅在快捷设置面板监听时刷新。
 - 支持锁屏小组件的设备可在系统锁屏编辑器添加 [ECHO 歌词](packages/echo_platform/android/src/main/res/xml/echo_widget_lyrics_info.xml)，与桌面共用[歌词布局](packages/echo_platform/android/src/main/res/layout/echo_widget_lyrics.xml)。当前行用封面色标记，宽度不足时缩小字号并最多排两行。大字号优先保留当前行和下一行。封面与曲名在底部，播放／暂停和下一首各有 48 dp 点击区。点歌词主体走系统的解锁和打开应用流程。进程重启后，未加载当前歌词时组件会提示打开 ECHO。
 - 短验 `:echo_platform:compileDebugKotlin :app:processDebugResources`。已在 Android 36 模拟器用原生 `RemoteViews` 样例看到深色、浅色和最小尺寸下的两行歌词。真机待验从面板添加两个磁贴，插上 DAC 后在面板和应用之间来回切换独占，确认手机定时与磁贴回显一致。支持锁屏组件的设备上验证锁屏时跟行、暂停、下一首及点开应用。
 
 ## 本机播放接线
+
+- 播放页上滑打开[设备队列](lib/features/player/native_queue_list.dart)，下拉关闭。列表保留原顺序，随机下一首读取 Media3 的实际预告。更多菜单支持定位、加入歌单、编辑锁和重新随机。短验见 [手势](test/gesture_cancel_test.dart)和[队列](test/native_queue_list_test.dart)。
 
 Android「曲库 → 歌曲」直接用已加载的列表创建播放队列，并从该列表的查询和位置续页。[歌曲列表](lib/features/library/device_library_page.dart)在点播前不再重新请求曲库窗口。「声音与输出 → 与其他应用同时播放」在[原生播放设置](packages/echo_platform/android/src/main/kotlin/app/echo/platform/MobileAudioSettings.kt)保存，旧 Android 版关闭音频焦点的用户升级后沿用设置。
 
