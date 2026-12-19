@@ -2,11 +2,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/cover_art.dart';
 import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../styles/legacy_lyrics_look.dart';
 import 'artwork_color_grid.dart';
 
@@ -31,13 +31,10 @@ class ArtworkPrint extends StatefulWidget {
   State<ArtworkPrint> createState() => _ArtworkPrintState();
 }
 
-class _ArtworkPrintState extends State<ArtworkPrint>
-    with SingleTickerProviderStateMixin {
+class _ArtworkPrintState extends State<ArtworkPrint> with VisualTicks {
   final _time = ValueNotifier(4.0);
-  late final Ticker _ticker = createTicker(_tick);
   late ArtworkColorGrid _grid = ArtworkColorGrid.fallback(widget.cover.hue);
   _PrintPainter? _painter;
-  var _lastFrame = Duration.zero;
   var _request = 0;
 
   @override
@@ -81,31 +78,18 @@ class _ArtworkPrintState extends State<ArtworkPrint>
   }
 
   void _syncTicker() {
-    final visible = TickerMode.valuesOf(context).enabled;
-    if (widget.animate && visible && !Motion.reduced(context)) {
-      if (!_ticker.isActive) {
-        _lastFrame = Duration.zero;
-        _ticker.start();
-      }
-    } else {
-      _ticker.stop();
-    }
+    visualRate = widget.playing && widget.animate && !Motion.reduced(context)
+        ? VisualRate.animation(context)
+        : null;
   }
 
-  void _tick(Duration elapsed) {
-    final delta = elapsed - _lastFrame;
-    if (delta < const Duration(milliseconds: 32)) return;
-    _lastFrame = elapsed;
-    // A tab that was suspended should continue from the frame it last painted.
-    _time.value +=
-        delta.inMicroseconds.clamp(0, 100000) /
-        Duration.microsecondsPerSecond *
-        (widget.playing ? 1 : .2);
+  @override
+  void onVisualTick(Duration delta) {
+    _time.value += delta.inMicroseconds / Duration.microsecondsPerSecond;
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
     _time.dispose();
     _resetPainter();
     super.dispose();
@@ -121,7 +105,7 @@ class _ArtworkPrintState extends State<ArtworkPrint>
         _time,
       ),
       isComplex: true,
-      willChange: widget.animate && !Motion.reduced(context),
+      willChange: widget.playing && widget.animate && !Motion.reduced(context),
       child: const SizedBox.expand(),
     ),
   );

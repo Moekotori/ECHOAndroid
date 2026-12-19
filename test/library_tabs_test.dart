@@ -6,6 +6,7 @@ import 'package:echo_mobile/features/connect/pc_catalog_page.dart';
 import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/library/device_library_page.dart';
 import 'package:echo_mobile/features/library/library_tabs.dart';
+import 'package:echo_mobile/features/library/track_tile.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/features/settings/settings_store.dart';
@@ -210,7 +211,14 @@ void main() {
     expect(find.text('So What'), findsOneWidget);
   });
 
-  testWidgets('歌曲点播复用已显示的页并把下一页交给播放队列', (tester) async {
+  Future<
+    ({
+      List<MethodCall> reads,
+      List<MethodCall> commands,
+      MockStreamHandlerEventSink progress,
+    })
+  >
+  showSongs(WidgetTester tester, {int count = 50}) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const library = MethodChannel('app.echo.platform/library');
     const playback = MethodChannel('app.echo.platform/playback');
@@ -218,10 +226,15 @@ void main() {
       EventChannel('app.echo.platform/playback/state'),
       EventChannel('app.echo.platform/library/progress'),
     ];
+    late MockStreamHandlerEventSink progress;
     for (final stream in streams) {
       messenger.setMockStreamHandler(
         stream,
-        MockStreamHandler.inline(onListen: (_, _) {}),
+        MockStreamHandler.inline(
+          onListen: (_, sink) {
+            if (stream == streams.last) progress = sink;
+          },
+        ),
       );
     }
     final reads = <MethodCall>[];
@@ -229,10 +242,10 @@ void main() {
       if (call.method != 'tracks') return null;
       reads.add(call);
       return {
-        'totalCount': 120,
-        'nextOffset': 50,
+        'totalCount': count + 70,
+        'nextOffset': count,
         'tracks': [
-          for (var i = 0; i < 50; i++)
+          for (var i = 0; i < count; i++)
             {
               'id': 'song-$i',
               'title': 'Song $i',
@@ -281,6 +294,88 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    return (reads: reads, commands: commands, progress: progress);
+  }
+
+  testWidgets('普通滚动按固定行高定位到曲库深处', (tester) async {
+    await showSongs(tester, count: 5000);
+    final list = find.ancestor(
+      of: find.byType(TrackTile).first,
+      matching: find.byType(SliverFixedExtentList),
+    );
+    expect(
+      tester.widget<SliverFixedExtentList>(list).itemExtent,
+      TrackTile.extent,
+    );
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    scroll.jumpTo(TrackTile.extent * 4000);
+    await tester.pump();
+    expect(find.text('Song 4000'), findsOneWidget);
+    final top = tester.getTopLeft(find.text('Song 4000')).dy;
+    scroll.jumpTo(scroll.offset + 50);
+    await tester.pump();
+    expect(
+      tester.getTopLeft(find.text('Song 4000')).dy,
+      closeTo(top - 50, .01),
+    );
+  });
+
+  testWidgets('扫描计数只更新状态文字，完成时刷新一次曲目', (tester) async {
+    final songs = await showSongs(tester);
+    expect(find.byType(TrackTile), findsWidgets);
+    var pages = 0, rows = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is DeviceLibraryPage) pages++;
+      if (element.widget is TrackTile) rows++;
+    };
+    Future<void> progress(
+      int count, {
+      bool automatic = false,
+      bool done = false,
+    }) async {
+      songs.progress.success({
+        'id': automatic ? 'auto' : 'manual',
+        'phase': done ? 'completed' : 'queryingMediaStore',
+        'scannedCount': count,
+        'insertedCount': 0,
+        'updatedCount': 0,
+        'deletedCount': 0,
+        'skippedCount': 0,
+        'unmatchedCueCount': 0,
+        'automatic': automatic,
+      });
+      await tester.pump();
+      await tester.pump();
+    }
+
+    for (var i = 1; i <= 10; i++) {
+      await progress(i, automatic: true);
+    }
+    final autoBuilds = (pages, rows);
+    await progress(0);
+    pages = rows = 0;
+    for (var i = 1; i <= 10; i++) {
+      await progress(i);
+    }
+    debugOnRebuildDirtyWidget = previous;
+    final l10n = tester.element(find.byType(DeviceLibraryPage)).l10n;
+    expect(find.text(l10n.scanningTrackCount(10)), findsOneWidget);
+    expect(songs.reads, hasLength(1));
+    await progress(10, done: true);
+    await progress(10, done: true);
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    expect(find.text(l10n.scanningTrackCount(10)), findsNothing);
+    expect(autoBuilds, (0, 0), reason: '自动扫描不展示进度');
+    expect((pages, rows), (0, 0), reason: '手动扫描只更新计数');
+  });
+
+  testWidgets('歌曲点播复用已显示的页并把下一页交给播放队列', (tester) async {
+    final (:reads, :commands, progress: _) = await showSongs(tester);
     expect(reads, hasLength(1));
     await tester.tap(find.text('Song 1'));
     await tester.pump();

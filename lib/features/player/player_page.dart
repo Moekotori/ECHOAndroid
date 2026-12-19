@@ -452,10 +452,23 @@ class _PlayerPageState extends State<PlayerPage>
     final player = PlayerScope.of(context);
     final settings = SettingsScope.of(context);
     final track = player.track;
+    final visible = TickerMode.valuesOf(context).enabled;
+    _canTick = visible && player.playing;
     if (track == null) {
+      _lyricsRequest++;
       _lyricsKey = null;
+      _clock?.dispose();
+      _clock = null;
+      _lines = const [];
+      _lyricsLoading = false;
       return;
     }
+    // 蓝牙延迟是墙上时间，倍速播放时折算成更长的曲内时间。
+    _lyricsDelay = Duration(
+      milliseconds: player.onBluetoothOutput
+          ? (settings.bluetoothLyricsDelayMs * player.speed).round()
+          : 0,
+    );
     final key = (
       track.id,
       track.title,
@@ -467,7 +480,13 @@ class _PlayerPageState extends State<PlayerPage>
       settings.flag('onlineLyrics'),
       player.lyricsRevision,
     );
-    if (key == _lyricsKey) return;
+    if (key == _lyricsKey) {
+      _clock?.delay = _lyricsDelay;
+      _syncClock();
+      // 暂停时没有定时器，定位和输出延迟变化仍需按播放位置校准。
+      if (visible && !_canTick) _clock?.sync();
+      return;
+    }
     _lyricsKey = key;
     _loadLyrics(track);
   }
@@ -534,7 +553,11 @@ class _PlayerPageState extends State<PlayerPage>
     final player = PlayerScope.of(context);
     _clock?.dispose();
     _lines = lines;
-    _clock = LyricsClock(lines: lines, position: () => player.position);
+    _clock = LyricsClock(
+      lines: lines,
+      position: () => player.position,
+      delay: _lyricsDelay,
+    );
     _syncClock();
   }
 
@@ -548,9 +571,15 @@ class _PlayerPageState extends State<PlayerPage>
   /// 当前曲目的歌词还在读取。
   bool _lyricsLoading = false;
 
-  /// 只在歌词页露出、封面上显示当前句或整页样式时走表。
-  void _syncClock() =>
-      _clock?.active = _coverLine || _ownsPage || _splitLyrics || _lyricsT > 0;
+  bool _canTick = false;
+  Duration _lyricsDelay = Duration.zero;
+
+  /// 播放中且歌词页、封面上的当前句或整页样式可见时才走表。
+  void _syncClock() {
+    if (!mounted) return;
+    _clock?.active =
+        _canTick && (_coverLine || _ownsPage || _splitLyrics || _lyricsT > 0);
+  }
 
   void _syncPage() {
     // Scrollable can reattach its position while the header and footer rebuild.
@@ -821,12 +850,6 @@ class _PlayerPageState extends State<PlayerPage>
             clock: clock,
             onTap: () => openPage(1),
           );
-    // 蓝牙延迟是墙上时间，倍速播放时折算成更长的曲内时间。
-    clock.delay = Duration(
-      milliseconds: player.onBluetoothOutput
-          ? (settings.bluetoothLyricsDelayMs * player.speed).round()
-          : 0,
-    );
     LyricsBackdropScene sceneAt(double hue) => LyricsBackdropScene(
       cover: track.cover,
       hue: hue,

@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
+import 'visual_ticks.dart';
+
 /// 正在播放标记的三根跳动竖条。暂停时停在当前高度。
 class EqBars extends StatefulWidget {
   const EqBars({
@@ -19,29 +22,35 @@ class EqBars extends StatefulWidget {
   State<EqBars> createState() => _EqBarsState();
 }
 
-class _EqBarsState extends State<EqBars> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1000),
-    value: .3,
-  );
+class _EqBarsState extends State<EqBars> with VisualTicks {
+  final _phase = ValueNotifier(.3);
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.playing) _c.repeat();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
   }
 
   @override
   void didUpdateWidget(EqBars old) {
     super.didUpdateWidget(old);
-    if (widget.playing && !_c.isAnimating) _c.repeat();
-    if (!widget.playing) _c.stop();
+    _sync();
+  }
+
+  void _sync() {
+    visualRate = widget.playing && !Motion.reduced(context)
+        ? VisualRate.animation(context)
+        : null;
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
+    _phase.value = (_phase.value + delta.inMicroseconds / 1e6) % 1;
   }
 
   @override
   void dispose() {
-    _c.dispose();
+    _phase.dispose();
     super.dispose();
   }
 
@@ -49,14 +58,14 @@ class _EqBarsState extends State<EqBars> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) => RepaintBoundary(
     child: CustomPaint(
       size: widget.size,
-      painter: _BarsPainter(_c, widget.color),
+      painter: _BarsPainter(_phase, widget.color),
     ),
   );
 }
 
 class _BarsPainter extends CustomPainter {
   _BarsPainter(this.t, this.color) : super(repaint: t);
-  final Animation<double> t;
+  final ValueNotifier<double> t;
   final Color color;
   static const _phase = [0.0, .4, .7];
 

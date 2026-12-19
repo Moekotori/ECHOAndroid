@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:echo_platform/echo_platform.dart' show LocalCollections;
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +8,7 @@ import '../design/colors.dart';
 import '../design/cover_art.dart';
 import '../design/cover_tint.dart';
 import '../design/motion.dart';
+import '../design/visual_ticks.dart';
 import '../design/pressable.dart';
 import '../features/library/device_playlist_actions.dart';
 import '../features/library/track.dart';
@@ -586,7 +586,7 @@ class _Glyph extends StatelessWidget {
 }
 
 /// 栏内进度：时间夹着一条细线，按住变粗，拖动或点按跳转。
-/// 位置每帧从播放器的时间锚点读取，暂停时停表。
+/// 进度按歌曲时长从播放器的时间锚点采样，拖动时跟手，暂停时停表。
 class _BarProgress extends StatefulWidget {
   const _BarProgress({required this.player, required this.fill});
   final PlayerController player;
@@ -596,9 +596,7 @@ class _BarProgress extends StatefulWidget {
   State<_BarProgress> createState() => _BarProgressState();
 }
 
-class _BarProgressState extends State<_BarProgress>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker((_) => _update());
+class _BarProgressState extends State<_BarProgress> with VisualTicks {
   final _fraction = ValueNotifier(0.0);
   final _seconds = ValueNotifier((0, 0));
   late SeekScrub _scrub = _newScrub();
@@ -630,10 +628,14 @@ class _BarProgressState extends State<_BarProgress>
         widget.player.playing &&
         widget.player.duration > Duration.zero &&
         !_scrub.active;
-    if (ticking && !_ticker.isActive) _ticker.start();
-    if (!ticking && _ticker.isActive) _ticker.stop();
+    visualRate = ticking
+        ? VisualRate.forTrack(widget.player.duration, widget.player.speed)
+        : null;
     _update();
   }
+
+  @override
+  void onVisualTick(Duration delta) => _update();
 
   void _update() {
     final player = widget.player;
@@ -683,7 +685,6 @@ class _BarProgressState extends State<_BarProgress>
   @override
   void dispose() {
     _scrub.dispose();
-    _ticker.dispose();
     _fraction.dispose();
     _seconds.dispose();
     super.dispose();

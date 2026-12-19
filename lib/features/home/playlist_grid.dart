@@ -86,6 +86,8 @@ class _Tile extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     context.l10n.trackCount(list.count),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: c.fg3),
                   ),
                 ],

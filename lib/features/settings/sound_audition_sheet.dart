@@ -89,8 +89,6 @@ class _SoundAuditionSheetState extends State<_SoundAuditionSheet> {
     if (!_enabled || source != _playbackKey) {
       _end();
       _levels.clear();
-      unawaited(_frames?.cancel());
-      _frames = null;
     }
     _playbackKey = source;
     if (mounted) setState(() {});
@@ -160,7 +158,14 @@ class _SoundAuditionSheetState extends State<_SoundAuditionSheet> {
       _send(side);
       return;
     }
-    _frames ??= watchDspSpectrum().listen(_measure, onError: (Object _) {});
+    if (!_levels.containsKey(side)) {
+      _frames = watchDspSpectrum().listen(_measure, onError: (Object _) {});
+    }
+  }
+
+  void _stopMeasuring() {
+    unawaited(_frames?.cancel());
+    _frames = null;
   }
 
   void _measure(DspSpectrumFrame? frame) {
@@ -187,6 +192,7 @@ class _SoundAuditionSheetState extends State<_SoundAuditionSheet> {
     // changes in the music while auditioning. Only the louder side is reduced.
     _power += math.pow(10, (output - input).clamp(-60, 60) / 10).toDouble();
     if (++_sampleCount < 4) return;
+    _stopMeasuring();
     setState(
       () => _levels[side] = 10 * math.log(_power / _sampleCount) / math.ln10,
     );
@@ -196,6 +202,7 @@ class _SoundAuditionSheetState extends State<_SoundAuditionSheet> {
   void _end([int? side]) {
     if (_held == null || (side != null && _held != side)) return;
     _keyboardHold?.cancel();
+    _stopMeasuring();
     setState(() => _held = null);
     _settings.soundAudition = null;
     _baseAudition = null;
@@ -219,7 +226,7 @@ class _SoundAuditionSheetState extends State<_SoundAuditionSheet> {
     widget.options?.removeListener(_playbackChanged);
     _lifecycle.dispose();
     _keyboardHold?.cancel();
-    unawaited(_frames?.cancel());
+    _stopMeasuring();
     // The notifier can rebuild the route underneath this sheet.
     final settings = _settings;
     final audition = settings.soundAudition;

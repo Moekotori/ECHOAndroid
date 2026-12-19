@@ -4,6 +4,8 @@ PC 协议以 D:\ECHO-GPUI 为准；已有 Android 行为与原生组件参考 D:
 
 ## 已落地的入口
 
+**播放界面的刷新节奏。** [VisualTicks](lib/design/visual_ticks.dart) 供播放进度、唱片和歌词背景共用。按窗口合并帧请求，离屏或应用进入后台时暂停，播放位置来自播放器。短验 `flutter test test/artwork_rendering_test.dart test/signal_spectrum_test.dart test/sound_audition_test.dart test/catbot_lyrics_test.dart`。
+
 **键盘快捷键。** 「设置 → 播放 → 键盘快捷键」默认关闭，启用后保存到应用设置。[外壳](lib/app/app_shell.dart)处理导航和焦点，[快捷键映射](lib/app/keyboard_shortcuts.dart)把播放操作交给当前本机、局域网投放或 Echo Link 输出。编辑文字和打开弹层时由当前控件处理按键。快捷键可从播放设置查看，也可在外壳按 `Ctrl + /` 打开。短验 `flutter test test/app_shell_test.dart`。
 
 **移动端音频设置。** Android「设置 → 声音与输出」可选择短暂音频焦点丢失时压低音量或暂停、静音暂停，以及从最近任务移除时停止。经 [Android 音频设置绑定](lib/features/settings/android_audio_binding.dart) 和 [原生策略](packages/echo_platform/android/src/main/kotlin/app/echo/platform/MobileAudioSettings.kt) 复用旧版媒体服务。同包名升级读取旧设置，补齐 Flutter 尚未保存的值。

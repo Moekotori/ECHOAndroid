@@ -74,6 +74,8 @@ class ArtistShelf extends StatelessWidget {
                   ),
                   Text(
                     context.l10n.playCountValue(a.plays),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
                       height: 16 / 11.5,

@@ -1,7 +1,8 @@
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../lyric_line.dart';
 import '../lyrics_clock.dart';
 import 'catbot_deck.dart';
@@ -87,23 +88,18 @@ class CatbotLyricsPage extends StatefulWidget {
   State<CatbotLyricsPage> createState() => _CatbotLyricsPageState();
 }
 
-class _CatbotLyricsPageState extends State<CatbotLyricsPage>
-    with SingleTickerProviderStateMixin {
+class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
   late final _frame = CatbotFrame(widget.signal)..track = widget.track.id;
-  late final Ticker _ticker = createTicker(_tick);
+  var _elapsed = 0.0;
   var _reduced = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick(Duration.zero);
-    _ticker.start();
-  }
+  var _rate = VisualRate.motion;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _reduced = Motion.reduced(context);
+    _rate = _reduced ? VisualRate.progress : VisualRate.animation(context);
+    _updateFrame();
   }
 
   @override
@@ -111,24 +107,30 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage>
     super.didUpdateWidget(old);
     _frame.signal = widget.signal;
     _frame.track = widget.track.id;
-    _frame.checkScrub();
+    _updateFrame();
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
     _frame.dispose();
     super.dispose();
   }
 
-  void _tick(Duration elapsed) {
+  @override
+  void onVisualTick(Duration delta) {
+    _elapsed += delta.inMicroseconds / 1e6;
+    _updateFrame();
+  }
+
+  void _updateFrame() {
     _frame.advance(
       position: widget.clock.position(),
       duration: widget.duration,
       playing: widget.playing,
-      rotation: _reduced ? 0 : elapsed.inMicroseconds / 1e6,
-      elapsed: elapsed.inMicroseconds / 1e6,
+      rotation: _reduced ? 0 : _elapsed,
+      elapsed: _elapsed,
     );
+    visualRate = widget.playing || _frame.settling ? _rate : null;
   }
 
   @override

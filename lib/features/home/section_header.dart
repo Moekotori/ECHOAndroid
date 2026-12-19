@@ -68,10 +68,8 @@ class SectionHeader extends StatelessWidget {
                 ),
               ),
             )
-          else ...[
-            heading,
-            const Spacer(),
-          ],
+          else
+            Expanded(child: heading),
           if (action != null)
             Pressable(
               onTap: onAction,

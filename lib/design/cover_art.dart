@@ -67,6 +67,8 @@ class CoverImage extends StatelessWidget {
 
   static int _sizeFor(double pixels) => pixels <= 128
       ? 128
+      : pixels <= 192
+      ? 192
       : pixels <= 320
       ? 320
       : 768;
@@ -79,7 +81,8 @@ class CoverImage extends StatelessWidget {
 
   static Future<Uint8List?> _bytes(Object id, int size) {
     final key = (id, size);
-    final future =
+    late final Future<Uint8List?> future;
+    future =
         _covers.remove(key) ??
         (switch (id) {
           final String track => const LocalCollections().artwork(track, size),
@@ -90,7 +93,10 @@ class CoverImage extends StatelessWidget {
           final Future<Uint8List?> Function(int) load => load(size),
           _ => Future<Uint8List?>.value(),
         }).onError<Exception>((_, _) => null).then((bytes) {
-          if (bytes != null && _covers.containsKey(key)) _ready[key] = bytes;
+          // 旧请求可能晚于换图或淘汰后发起的新请求完成。
+          if (bytes != null && identical(_covers[key], future)) {
+            _ready[key] = bytes;
+          }
           return bytes;
         });
     if (_covers.length >= 48) {
@@ -101,6 +107,14 @@ class CoverImage extends StatelessWidget {
     return future;
   }
 
+  // 部分远程和插件音源返回原图。预载、显示共用同一个解码尺寸和缓存键。
+  static ImageProvider _image(Uint8List bytes, int size) => ResizeImage(
+    MemoryImage(bytes),
+    width: size,
+    height: size,
+    policy: ResizeImagePolicy.fit,
+  );
+
   /// 读好并解码这张封面，`pixels` 是它将占的边长（物理像素）。
   /// 换封面前等它完成，新封面一出现就是成图。
   static Future<void> preload(
@@ -110,9 +124,10 @@ class CoverImage extends StatelessWidget {
   ) async {
     final id = art.loadBytes ?? art.remoteArtwork ?? art.localTrackId;
     if (id == null) return;
-    final bytes = await _bytes(id, _sizeFor(pixels));
+    final size = _sizeFor(pixels);
+    final bytes = await _bytes(id, size);
     if (bytes == null || !context.mounted) return;
-    await precacheImage(MemoryImage(bytes), context, onError: (_, _) {});
+    await precacheImage(_image(bytes, size), context, onError: (_, _) {});
   }
 
   @override
@@ -128,13 +143,13 @@ class CoverImage extends StatelessWidget {
               final edge = math.min(bounds.maxWidth, bounds.maxHeight);
               final pixels = edge * MediaQuery.devicePixelRatioOf(context);
               final size = _sizeFor(pixels);
-              Widget artwork() => FutureBuilder<Uint8List?>(
+              Widget load() => FutureBuilder<Uint8List?>(
                 key: ValueKey(id),
                 future: _bytes(id, size),
                 initialData: _ready[(id, size)],
                 builder: (context, snapshot) => switch (snapshot.data) {
-                  final bytes? => Image.memory(
-                    bytes,
+                  final bytes? => Image(
+                    image: _image(bytes, size),
                     fit: BoxFit.cover,
                     width: double.infinity,
                     height: double.infinity,
@@ -153,6 +168,15 @@ class CoverImage extends StatelessWidget {
                   null => const SizedBox.expand(),
                 },
               );
+              // Flutter 会推迟解码，但这里的原生/远程读取比解码更早。
+              Widget artwork() {
+                if (!_covers.containsKey((id, size)) &&
+                    Scrollable.recommendDeferredLoadingForContext(context)) {
+                  return _DeferredCover(load, key: ValueKey((id, size)));
+                }
+                return load();
+              }
+
               return id is String
                   ? ListenableBuilder(
                       listenable: _localChanges,
@@ -166,6 +190,39 @@ class CoverImage extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// 仅快速滑动时的缓存未命中会走这里。减速后只为还在树中的行读取当前封面。
+class _DeferredCover extends StatefulWidget {
+  const _DeferredCover(this.load, {super.key});
+  final Widget Function() load;
+
+  @override
+  State<_DeferredCover> createState() => _DeferredCoverState();
+}
+
+class _DeferredCoverState extends State<_DeferredCover> {
+  bool _waiting = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback(_checkSpeed);
+  }
+
+  void _checkSpeed(Duration _) {
+    if (!mounted) return;
+    if (Scrollable.recommendDeferredLoadingForContext(context)) {
+      // 只跟随滚动已有的帧，不给离屏或停下的列表主动申请新帧。
+      WidgetsBinding.instance.addPostFrameCallback(_checkSpeed);
+      return;
+    }
+    setState(() => _waiting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _waiting ? const SizedBox.expand() : widget.load();
 }
 
 class _EdgePainter extends CustomPainter {

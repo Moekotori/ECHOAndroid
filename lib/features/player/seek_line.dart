@@ -1,9 +1,9 @@
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/motion.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
 import '../lyrics/styles/legacy_lyrics_look.dart';
@@ -12,7 +12,7 @@ import 'record_sleeve.dart';
 import 'scrapbook_controls.dart';
 import 'seek_scrub.dart';
 
-/// 播放页进度条：细线跟随本地时钟逐帧推进，按住变粗并显示拖到的时间。
+/// 播放页进度条按歌曲时长采样，拖动时立即跟手并显示预览时间。
 class SeekLine extends StatefulWidget {
   const SeekLine({
     super.key,
@@ -35,9 +35,7 @@ class SeekLine extends StatefulWidget {
   State<SeekLine> createState() => _SeekLineState();
 }
 
-class _SeekLineState extends State<SeekLine>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker((_) => _updatePosition());
+class _SeekLineState extends State<SeekLine> with VisualTicks {
   final _fraction = ValueNotifier(0.0);
   final _seconds = ValueNotifier((0, 0));
   late SeekScrub _scrub = _newScrub();
@@ -69,10 +67,14 @@ class _SeekLineState extends State<SeekLine>
         widget.player.playing &&
         widget.player.duration > Duration.zero &&
         !_scrub.active;
-    if (ticking && !_ticker.isActive) _ticker.start();
-    if (!ticking && _ticker.isActive) _ticker.stop();
+    visualRate = ticking
+        ? VisualRate.forTrack(widget.player.duration, widget.player.speed)
+        : null;
     _updatePosition();
   }
+
+  @override
+  void onVisualTick(Duration delta) => _updatePosition();
 
   void _updatePosition() {
     final player = widget.player;
@@ -92,7 +94,6 @@ class _SeekLineState extends State<SeekLine>
   @override
   void dispose() {
     _scrub.dispose();
-    _ticker.dispose();
     _fraction.dispose();
     _seconds.dispose();
     super.dispose();

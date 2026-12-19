@@ -41,13 +41,34 @@ class LyricsClock extends ValueNotifier<int> {
   Duration delay;
 
   Timer? _timer;
+  AppLifecycleListener? _lifecycle;
 
   /// 是否在走表。逐字高亮据此开关逐帧刷新，离屏时一起停。
   final running = ValueNotifier(false);
 
   bool get active => _timer != null;
   set active(bool on) {
-    if (on == active || lines.isEmpty || lines.first.at.isNegative) return;
+    if (on == (_lifecycle != null) ||
+        lines.isEmpty ||
+        lines.first.at.isNegative) {
+      return;
+    }
+    // 页面需要走表时才监听应用状态。系统停帧不会自动取消 Dart 定时器。
+    if (on) {
+      _lifecycle = AppLifecycleListener(onStateChange: _onLifecycle);
+      _onLifecycle(WidgetsBinding.instance.lifecycleState);
+    } else {
+      _lifecycle?.dispose();
+      _lifecycle = null;
+      _setRunning(false);
+    }
+  }
+
+  void _onLifecycle(AppLifecycleState? state) =>
+      _setRunning(state == null || state == AppLifecycleState.resumed);
+
+  void _setRunning(bool on) {
+    if (on == active) return;
     _timer?.cancel();
     _timer = null;
     running.value = on;
@@ -170,6 +191,7 @@ class LyricsClock extends ValueNotifier<int> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     _timer?.cancel();
     activeRows.dispose();
     _timer = null;

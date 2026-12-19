@@ -13,11 +13,17 @@ uniform vec2 uSize;
 uniform float uTime;
 // 换句歌词时的轻胀，1 到 0 衰减。
 uniform float uKick;
-// 由深到亮：深底、中调、亮调、光。
-uniform vec3 uC0;
-uniform vec3 uC1;
-uniform vec3 uC2;
-uniform vec3 uC3;
+// _MeshPainter 每帧计算一次色点、位置和转角。颜色的第四个分量为彩度。
+uniform vec4 uC0;
+uniform vec4 uC1;
+uniform vec4 uC2;
+uniform vec4 uC3;
+uniform vec4 uC4;
+uniform vec4 uC5;
+uniform vec4 uNodes01;
+uniform vec4 uNodes23;
+uniform vec4 uNodes45;
+uniform vec2 uRotation;
 
 out vec4 fragColor;
 
@@ -27,16 +33,6 @@ float chroma(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
 
 float hash(vec2 p) {
   return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-
-vec2 rot(vec2 p, float a) {
-  float s = sin(a), c = cos(a);
-  return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
-}
-
-// 色点沿李萨如轨迹游动，坐标以页面中心为原点、宽为 1。
-vec2 node(float t, vec2 base, vec2 amp, vec2 freq, float seed) {
-  return base + amp * vec2(sin(t * freq.x + seed), cos(t * freq.y + seed * 1.7));
 }
 
 // 距离的反比加权，r 越大色块越大、边缘越软。
@@ -54,38 +50,26 @@ void main() {
   float t = uTime;
 
   // 整片场绕中心慢转，来回摆动，不是匀速打转。
-  vec2 q = rot(p, 0.35 * sin(t * 0.071) + t * 0.018);
+  vec2 q = uRotation.x * p + uRotation.y * vec2(-p.y, p.x);
 
   // 两层扭曲：大尺度卷动 + 细一点的涟漪，色块边缘跟着流。
   float warp = 0.15 + 0.04 * uKick;
   q += warp * vec2(sin(q.y * 2.6 + t * 0.47), sin(q.x * 2.3 - t * 0.39 + 1.3));
   q += 0.06 * vec2(sin(q.y * 5.1 - t * 0.83 + 0.7), sin(q.x * 4.7 + t * 0.71 + 2.1));
 
-  float y = 0.5 * h;
-  // 深底铺满下半页，中调在两侧，亮调和光在上半页游动，绕着封面。
-  vec2 n0 = node(t, vec2(-0.20, 0.42 * y), vec2(0.30, 0.18 * y), vec2(0.21, 0.17), 0.0);
-  vec2 n1 = node(t, vec2(0.28, 0.86 * y), vec2(0.26, 0.14 * y), vec2(0.17, 0.26), 2.1);
-  vec2 n2 = node(t, vec2(0.30, -0.42 * y), vec2(0.34, 0.20 * y), vec2(0.24, 0.19), 4.2);
-  vec2 n3 = node(t, vec2(-0.24, -0.70 * y), vec2(0.30, 0.18 * y), vec2(0.15, 0.23), 1.3);
-  vec2 n4 = node(t, vec2(-0.10, -0.08 * y), vec2(0.40, 0.30 * y), vec2(0.19, 0.13), 5.6);
-  vec2 n5 = node(t, vec2(0.10, 0.30 * y), vec2(0.34, 0.24 * y), vec2(0.27, 0.16), 3.4);
-
-  float w0 = weight(q, n0, 0.52);
-  float w1 = weight(q, n1, 0.46);
-  float w2 = weight(q, n2, 0.42);
-  float w3 = weight(q, n3, 0.38 * (1.0 + 0.12 * uKick));
-  float w4 = weight(q, n4, 0.36) * 0.8;
-  float w5 = weight(q, n5, 0.40) * 0.8;
+  float w0 = weight(q, uNodes01.xy, 0.52);
+  float w1 = weight(q, uNodes01.zw, 0.46);
+  float w2 = weight(q, uNodes23.xy, 0.42);
+  float w3 = weight(q, uNodes23.zw, 0.38 * (1.0 + 0.12 * uKick));
+  float w4 = weight(q, uNodes45.xy, 0.36) * 0.8;
+  float w5 = weight(q, uNodes45.zw, 0.40) * 0.8;
   float ws = w0 + w1 + w2 + w3 + w4 + w5;
 
-  // 两团过渡色：亮调与中调之间、深底与中调之间，层次不会断。
-  vec3 c4 = mix(uC1, uC2, 0.5 + 0.5 * sin(t * 0.11));
-  vec3 c5 = mix(uC0, uC1, 0.5 + 0.5 * cos(t * 0.09));
-  vec3 col = (uC0 * w0 + uC1 * w1 + uC2 * w2 + uC3 * w3 + c4 * w4 + c5 * w5) / ws;
+  vec4 mixed = (uC0 * w0 + uC1 * w1 + uC2 * w2 + uC3 * w3 + uC4 * w4 + uC5 * w5) / ws;
+  vec3 col = mixed.rgb;
 
   // 补回彩度：线性混合会让互补色交界变灰，按输入的加权彩度拉回。
-  float want = (chroma(uC0) * w0 + chroma(uC1) * w1 + chroma(uC2) * w2 +
-                chroma(uC3) * w3 + chroma(c4) * w4 + chroma(c5) * w5) / ws;
+  float want = mixed.a;
   float l = luma(col);
   col = vec3(l) + (col - vec3(l)) * clamp(want / max(chroma(col), 0.001), 1.0, 1.3);
   col = clamp(col, 0.0, 1.0);
