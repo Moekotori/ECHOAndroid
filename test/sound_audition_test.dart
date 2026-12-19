@@ -7,9 +7,9 @@ import 'package:echo_mobile/features/settings/sound_audition_sheet.dart';
 import 'package:echo_mobile/l10n/localization.dart';
 import 'package:echo_mobile/preview/sample_library.dart';
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   for (final headphoneOnly in [false, true]) {
@@ -26,7 +26,11 @@ void main() {
           calls.add(call);
           return null;
         });
-        messenger.setMockMethodCallHandler(spectrum, (_) async => null);
+        final subscriptions = <String>[];
+        messenger.setMockMethodCallHandler(spectrum, (call) async {
+          subscriptions.add(call.method);
+          return null;
+        });
         final settings = SettingsController(
           initial: {
             'usbExclusive': false,
@@ -103,6 +107,12 @@ void main() {
           await tester.pump();
         }
 
+        final interrupted = await hold(0);
+        await interrupted.up();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(subscriptions, ['listen', 'cancel']);
+        subscriptions.clear();
+
         final a = await hold(0);
         expect(settings.soundAuditionApplied, isTrue);
         expect(
@@ -110,6 +120,7 @@ void main() {
           contains('"gainDb":3.0'),
         );
         await measure(-20);
+        expect(subscriptions, ['listen', 'cancel']);
         await a.up();
         await tester.pump(const Duration(milliseconds: 80));
         expect(settings.soundAudition, isNull);
@@ -126,6 +137,7 @@ void main() {
         expect(calls.last.arguments['headphoneProfile'], 'autoeq:test');
 
         final matchedA = await hold(0);
+        expect(subscriptions, ['listen', 'cancel', 'listen', 'cancel']);
         expect(calls.last.arguments['loudness']['volumeDb'], closeTo(-4, .01));
         await matchedA.up();
         await tester.pump(const Duration(milliseconds: 80));

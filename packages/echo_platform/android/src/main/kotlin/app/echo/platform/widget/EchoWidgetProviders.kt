@@ -19,6 +19,12 @@ import app.echo.android.playback.EchoPlaybackProcessRuntime
 abstract class EchoWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = redraw(context)
 
+    override fun onDisabled(context: Context) {
+        // Re-check the remaining layouts even if the last widget was removed while paused.
+        val pending = goAsync()
+        EchoWidgetRuntime.get(context).renderNow { pending.finish() }
+    }
+
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
         redraw(context)
 
@@ -47,6 +53,7 @@ class EchoLyricsWidget : EchoWidgetProvider() {
     }
     override fun onDisabled(context: Context) {
         EchoWidgetRuntime.get(context).lyricsPlacementChanged?.invoke(false)
+        super.onDisabled(context)
     }
 }
 

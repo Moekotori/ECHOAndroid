@@ -1,16 +1,17 @@
 import 'dart:math' as math;
 
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/motion.dart';
 import '../../design/pressable.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import 'player_glyphs.dart';
 
-/// 播放/暂停键，外圈即进度。图标在两态间变形；进度每帧从时间锚点读取，
+/// 播放/暂停键，外圈即进度。图标在两态间变形，进度从时间锚点采样，
 /// 换歌时圆环平滑收回而不是跳到零。
 class PlayPauseRing extends StatefulWidget {
   const PlayPauseRing({
@@ -30,41 +31,53 @@ class PlayPauseRing extends StatefulWidget {
   State<PlayPauseRing> createState() => _PlayPauseRingState();
 }
 
-class _PlayPauseRingState extends State<PlayPauseRing>
-    with TickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
+class _PlayPauseRingState extends State<PlayPauseRing> with VisualTicks {
   late final _shown = ValueNotifier<double>(widget.progress());
-  Duration? _last;
+  bool _reduced = false;
+  VisualRate _motion = VisualRate.motion;
 
   @override
-  void initState() {
-    super.initState();
-    _ticker.start();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
+    _motion = VisualRate.animation(context);
+    _sync();
   }
 
   @override
   void didUpdateWidget(PlayPauseRing old) {
     super.didUpdateWidget(old);
-    if (!_ticker.isActive) _ticker.start();
+    _sync();
   }
 
-  void _tick(Duration elapsed) {
-    final dt = _last == null ? .016 : (elapsed - _last!).inMicroseconds / 1e6;
-    _last = elapsed;
+  void _sync() {
+    if (!TickerMode.valuesOf(context).enabled) return;
+    final target = widget.progress();
+    if (!_reduced && (target - _shown.value).abs() > .01) {
+      visualRate = _motion;
+    } else {
+      _shown.value = target;
+      visualRate = widget.playing ? VisualRate.progress : null;
+    }
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
     final target = widget.progress();
     final current = _shown.value;
-    final next = current + (target - current) * (1 - math.exp(-dt / .09));
-    _shown.value = next;
-    if (!widget.playing && (target - next).abs() < .0005) {
+    if (_reduced || (target - current).abs() < .01) {
       _shown.value = target;
-      _last = null;
-      _ticker.stop();
+      visualRate = widget.playing ? VisualRate.progress : null;
+    } else {
+      _shown.value =
+          current +
+          (target - current) * (1 - math.exp(-delta.inMicroseconds / 90000));
+      visualRate = _motion;
     }
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
     _shown.dispose();
     super.dispose();
   }
@@ -79,7 +92,7 @@ class _PlayPauseRingState extends State<PlayPauseRing>
         HapticFeedback.lightImpact();
         widget.onToggle();
       },
-      // 进度环播放时逐帧重画，单独成层，不连带重录整条播放条和底栏。
+      // 进度环单独成层，不连带重录整条播放条和底栏。
       child: RepaintBoundary(
         child: SizedBox.square(
           dimension: 44,

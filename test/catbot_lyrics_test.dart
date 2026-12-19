@@ -44,6 +44,7 @@ void main() {
     WidgetTester tester, {
     List<LyricLine> lines = _lines,
     bool loading = false,
+    bool playing = true,
     Duration at = const Duration(seconds: 12),
   }) async {
     tester.view.physicalSize = const Size(1080, 2340);
@@ -70,7 +71,7 @@ void main() {
             clock: clock,
             signal: _Quiet(),
             lyricsLoading: loading,
-            playing: true,
+            playing: playing,
             duration: const Duration(minutes: 4),
             mode: 'loop all',
             onToggle: () {},
@@ -107,6 +108,27 @@ void main() {
     expect(find.text('LYRICS  //  NO LYRICS'), findsOneWidget);
     await pump(tester, lines: const [], loading: true);
     expect(find.text('LYRICS  //  LOADING'), findsOneWidget);
+  });
+
+  testWidgets('暂停后频谱回落停帧，暂停定位和恢复播放仍会更新', (tester) async {
+    await pump(tester);
+    await pump(tester, playing: false);
+    for (var i = 0; i < 24; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final frame = tester
+        .widget<CatbotWaveform>(find.byType(CatbotWaveform))
+        .frame;
+    var updates = 0;
+    frame.addListener(() => updates++);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(updates, 0);
+    await pump(tester, playing: false, at: const Duration(seconds: 20));
+    expect(find.text('00:20.00'), findsWidgets);
+    await pump(tester);
+    updates = 0;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(updates, greaterThan(0));
   });
 
   testWidgets('tapping the waveform seeks once, on release', (tester) async {

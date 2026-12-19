@@ -1,7 +1,7 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/cover_art.dart';
@@ -11,7 +11,8 @@ import '../../../design/cover_art.dart';
 /// 本机曲目解码 128 px 封面缩到 24 px 统计色相；没有图（样例、生成封面）时按封面色相派生。
 /// 颜色统一压到适合做背景的明度和饱和度，保证白字可读。
 abstract final class CoverPalette {
-  static final _cache = <String, Future<List<Color>?>>{};
+  // 随缩略图字节一起失效，替换本地封面后不会读到旧配色。
+  static final _cache = Expando<Future<List<Color>?>>();
 
   /// 立即可用的颜色：按色相派生，真实封面读出来之前先用它。
   static List<Color> fromHue(double hue) => [
@@ -33,30 +34,31 @@ abstract final class CoverPalette {
   }
 
   /// 真实封面的颜色；没有封面或读取失败时为 null。
-  static Future<List<Color>?> of(CoverArt art) {
-    final id = art.localTrackId;
-    if (id == null) return Future.value();
-    if (_cache.length >= 24) _cache.remove(_cache.keys.first);
-    return _cache[id] ??= _read(id);
+  static Future<List<Color>?> of(CoverArt art) async {
+    if (art.localTrackId == null) return null;
+    final bytes = await CoverImage.thumbnailBytes(art);
+    if (bytes == null || bytes.isEmpty) return null;
+    return _cache[bytes] ??= _read(bytes);
   }
 
-  static Future<List<Color>?> _read(String id) async {
+  static Future<List<Color>?> _read(Uint8List bytes) async {
+    ui.Codec? codec;
+    ui.Image? image;
     try {
-      final bytes = await const LocalCollections().artwork(id, 128);
-      if (bytes == null) return null;
-      final codec = await ui.instantiateImageCodec(
+      codec = await ui.instantiateImageCodec(
         bytes,
         targetWidth: 24,
         targetHeight: 24,
       );
-      final frame = await codec.getNextFrame();
-      final data = await frame.image.toByteData();
-      frame.image.dispose();
-      codec.dispose();
+      image = (await codec.getNextFrame()).image;
+      final data = await image.toByteData();
       if (data == null) return null;
       return _extract(data.buffer.asUint8List());
     } on Object {
       return null;
+    } finally {
+      image?.dispose();
+      codec?.dispose();
     }
   }
 

@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
 import '../../design/motion.dart';
+import '../../design/visual_ticks.dart';
 
 /// 迷你播放条左侧的唱片。播放时像唱盘一样逐渐起转，暂停时缓缓停下，而不是瞬间停住。
 class SpinningDisc extends StatefulWidget {
@@ -23,36 +23,34 @@ class SpinningDisc extends StatefulWidget {
   State<SpinningDisc> createState() => _SpinningDiscState();
 }
 
-class _SpinningDiscState extends State<SpinningDisc>
-    with SingleTickerProviderStateMixin {
+class _SpinningDiscState extends State<SpinningDisc> with VisualTicks {
   static const _cruise = 2 * math.pi / 10; // 10 秒一圈
-  late final Ticker _ticker = createTicker(_tick);
   final _angle = ValueNotifier<double>(0);
-  double _velocity = 0;
-  Duration? _last;
+  late double _velocity = widget.playing ? _cruise : 0;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.playing) {
-      _velocity = _cruise;
-      _ticker.start();
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
   }
 
   @override
   void didUpdateWidget(SpinningDisc old) {
     super.didUpdateWidget(old);
-    if (widget.playing && !_ticker.isActive) _ticker.start();
+    _sync();
   }
 
-  void _tick(Duration elapsed) {
-    final dt = _last == null ? 0.0 : (elapsed - _last!).inMicroseconds / 1e6;
-    _last = elapsed;
-    if (Motion.reduced(context)) {
+  void _sync() {
+    if (Motion.reduced(context) || !TickerMode.valuesOf(context).enabled) {
       _stop();
-      return;
+    } else if (widget.playing || _velocity > 0) {
+      visualRate = VisualRate.animation(context);
     }
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
+    final dt = delta.inMicroseconds / 1e6;
     final target = widget.playing ? _cruise : 0.0;
     final tau = widget.playing ? .5 : .8;
     _velocity += (target - _velocity) * (1 - math.exp(-dt / tau));
@@ -62,13 +60,11 @@ class _SpinningDiscState extends State<SpinningDisc>
 
   void _stop() {
     _velocity = 0;
-    _last = null;
-    _ticker.stop();
+    visualRate = null;
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
     _angle.dispose();
     super.dispose();
   }

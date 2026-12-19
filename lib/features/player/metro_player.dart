@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +9,7 @@ import '../../design/cover_tint.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/toast.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../library/device_playlist_actions.dart';
 import '../library/track.dart';
@@ -50,11 +50,9 @@ class MetroPlayer extends StatefulWidget {
   State<MetroPlayer> createState() => _MetroPlayerState();
 }
 
-class _MetroPlayerState extends State<MetroPlayer>
-    with SingleTickerProviderStateMixin {
+class _MetroPlayerState extends State<MetroPlayer> with VisualTicks {
   MetroRouteSource? _route;
   PlayerController? _player;
-  late final Ticker _ticker = createTicker((_) => _tick());
   final _fraction = ValueNotifier(0.0);
   final _seconds = ValueNotifier((0, 0));
 
@@ -83,10 +81,14 @@ class _MetroPlayerState extends State<MetroPlayer>
     final player = _player!;
     final run =
         player.playing && player.duration > Duration.zero && !_scrub!.active;
-    if (run && !_ticker.isActive) _ticker.start();
-    if (!run && _ticker.isActive) _ticker.stop();
+    visualRate = run
+        ? VisualRate.forTrack(player.duration, player.speed)
+        : null;
     _tick();
   }
+
+  @override
+  void onVisualTick(Duration delta) => _tick();
 
   void _tick() {
     final player = _player!;
@@ -165,7 +167,6 @@ class _MetroPlayerState extends State<MetroPlayer>
   @override
   void dispose() {
     _scrub?.dispose();
-    _ticker.dispose();
     _route?.dispose();
     _fraction.dispose();
     _seconds.dispose();

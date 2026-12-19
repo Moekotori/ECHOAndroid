@@ -29,7 +29,9 @@ class SignalSpectrum extends StatefulWidget {
 
 class _SignalSpectrumState extends State<SignalSpectrum> {
   late final AppLifecycleListener _lifecycle;
+  final _feed = _SpectrumFeed();
   var _foreground = true;
+  var _visible = false;
   var _open = false;
 
   @override
@@ -38,14 +40,43 @@ class _SignalSpectrumState extends State<SignalSpectrum> {
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          setState(() => _foreground = state == AppLifecycleState.resumed),
+      onStateChange: (state) {
+        _foreground = state == AppLifecycleState.resumed;
+        _syncFeed();
+      },
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    _syncFeed();
+  }
+
+  @override
+  void didUpdateWidget(SignalSpectrum old) {
+    super.didUpdateWidget(old);
+    if (widget.sourceKey != old.sourceKey) _feed.reset();
+    if (widget.preview != old.preview) _feed.stop();
+    _syncFeed();
+  }
+
+  // 采集跟随可见性，不能等淡出动画销毁子树。锁屏时可能没有下一帧。
+  void _syncFeed() {
+    if (_open && _visible && _foreground && widget.playing && !widget.direct) {
+      _feed.start(widget.preview);
+    } else {
+      _feed.stop();
+    }
   }
 
   @override
   void dispose() {
     _lifecycle.dispose();
+    _feed.dispose();
     super.dispose();
   }
 
@@ -53,12 +84,14 @@ class _SignalSpectrumState extends State<SignalSpectrum> {
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final l10n = context.l10n;
-    final visible = _foreground && (ModalRoute.isCurrentOf(context) ?? true);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Pressable(
-          onTap: () => setState(() => _open = !_open),
+          onTap: () {
+            setState(() => _open = !_open);
+            _syncFeed();
+          },
           child: Semantics(
             expanded: _open,
             child: Padding(
@@ -89,7 +122,7 @@ class _SignalSpectrumState extends State<SignalSpectrum> {
             // 直通、暂停、等待与实时频谱之间淡入淡出，高度一并过渡。
             child: Swap(
               resize: true,
-              child: switch ((widget.direct, widget.playing, visible)) {
+              child: switch ((widget.direct, widget.playing, _visible)) {
                 (true, _, _) => _SpectrumNote(
                   l10n.signalSpectrumDirect,
                   key: const ValueKey('direct'),
@@ -102,10 +135,10 @@ class _SignalSpectrumState extends State<SignalSpectrum> {
                   l10n.signalSpectrumWaiting,
                   key: const ValueKey('waiting'),
                 ),
-                _ => _SpectrumFeed(
+                _ => ListenableBuilder(
                   key: const ValueKey('feed'),
-                  preview: widget.preview,
-                  sourceKey: widget.sourceKey,
+                  listenable: _feed,
+                  builder: (context, _) => _feed.build(context, widget.preview),
                 ),
               },
             ),
@@ -116,29 +149,17 @@ class _SignalSpectrumState extends State<SignalSpectrum> {
   }
 }
 
-class _SpectrumFeed extends StatefulWidget {
-  const _SpectrumFeed({super.key, required this.preview, this.sourceKey});
-
-  final bool preview;
-  final Object? sourceKey;
-
-  @override
-  State<_SpectrumFeed> createState() => _SpectrumFeedState();
-}
-
-class _SpectrumFeedState extends State<_SpectrumFeed> {
-  late final StreamSubscription<DspSpectrumFrame?> _frames;
+class _SpectrumFeed extends ChangeNotifier {
+  StreamSubscription<DspSpectrumFrame?>? _frames;
   DspSpectrumFrame? _frame;
   double? _clippedPeak;
   double _previewGain = 0;
   bool _failed = false;
   int _settling = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _frames =
-        (widget.preview
+  void start(bool preview) {
+    _frames ??=
+        (preview
                 ? Stream<DspSpectrumFrame?>.periodic(
                     const Duration(milliseconds: 100),
                     (tick) => _previewFrame(tick, _previewGain),
@@ -147,16 +168,18 @@ class _SpectrumFeedState extends State<_SpectrumFeed> {
             .listen(
               _onFrame,
               onError: (Object _) {
-                setState(() => _failed = true);
+                _failed = true;
+                notifyListeners();
               },
             );
   }
 
-  void _onFrame(DspSpectrumFrame? frame) => setState(() {
+  void _onFrame(DspSpectrumFrame? frame) {
     _frame = frame;
     _failed = false;
     if (_settling > 0) {
       _settling--;
+      notifyListeners();
       return;
     }
     final peak = frame?.outputPeakDbfs;
@@ -167,35 +190,33 @@ class _SpectrumFeedState extends State<_SpectrumFeed> {
         peak > 0) {
       _clippedPeak = math.max(_clippedPeak ?? 0, peak);
     }
-  });
-
-  @override
-  void didUpdateWidget(_SpectrumFeed oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.sourceKey != oldWidget.sourceKey) {
-      _frame = null;
-      _clippedPeak = null;
-      _settling = 3;
-    }
+    notifyListeners();
   }
 
-  void _apply(double target) {
-    final settings = SettingsScope.read(context);
-    setState(() {
-      _clippedPeak = null;
-      _settling = 3;
-    });
-    settings.set('pcmVolume', target);
+  void reset() {
+    _frame = null;
+    _clippedPeak = null;
+    _failed = false;
+    _settling = 3;
+  }
+
+  void stop() {
+    if (_frames == null) return;
+    unawaited(_frames?.cancel());
+    _frames = null;
+    _frame = null;
+    _clippedPeak = null;
+    _failed = false;
+    _settling = 0;
   }
 
   @override
   void dispose() {
-    unawaited(_frames.cancel());
+    stop();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, bool preview) {
     final l = context.l10n;
     final settings = SettingsScope.maybeOf(context);
     final gain = settings?.number('pcmVolume');
@@ -212,7 +233,7 @@ class _SpectrumFeedState extends State<_SpectrumFeed> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SpectrumChart(frame: frame, preview: widget.preview),
+        _SpectrumChart(frame: frame, preview: preview),
         if (target != null &&
             target < gain! &&
             !settings!.dspFailed &&
@@ -220,7 +241,12 @@ class _SpectrumFeedState extends State<_SpectrumFeed> {
           _ClippingAdvice(
             peak: peak!,
             target: target,
-            apply: () => _apply(target),
+            apply: () {
+              _clippedPeak = null;
+              _settling = 3;
+              notifyListeners();
+              settings.set('pcmVolume', target);
+            },
           ),
       ],
     );

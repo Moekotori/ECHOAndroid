@@ -91,6 +91,24 @@ internal data class EchoWidgetModel(
     }
 }
 
+/** Only schedule work for elements whose content can change without a playback event. */
+internal fun EchoWidgetModel.nextWidgetRefresh(
+    kinds: Set<EchoWidgetKind>, lyrics: EchoWidgetLyricState, now: Long, artworkRetryAt: Long?,
+): Long? {
+    var wait = when {
+        playbackRate != 1.0 && kinds.any { EchoWidgetPart.Times in it.parts } -> 1_000L
+        kinds.any { EchoWidgetPart.Progress in it.parts } -> 15_000L
+        else -> Long.MAX_VALUE
+    }
+    val nextLine = (lyrics as? EchoWidgetLyricState.Lines)?.nextAtMs
+    if (EchoWidgetKind.Lyrics in kinds && nextLine != null) {
+        val until = ((nextLine - positionAt(now)) / playbackRate).toLong()
+        wait = minOf(wait, (until + 60).coerceAtLeast(250))
+    }
+    if (artworkRetryAt != null) wait = minOf(wait, (artworkRetryAt - now).coerceAtLeast(250))
+    return wait.takeUnless { it == Long.MAX_VALUE }
+}
+
 internal data class EchoWidgetLyricLine(val atMs: Long, val text: String)
 
 /** Lines for one track pushed by the app. An empty list means the track has no lyrics. */

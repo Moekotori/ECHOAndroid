@@ -8,7 +8,7 @@ import 'catbot_signal.dart';
 
 /// 舞台每帧共用的读数：播放位置、圆环转角、频谱柱与峰值。
 ///
-/// 页面的 Ticker 每帧调一次 [advance]，画圆环、频谱、波形和读数的部件只监听它，
+/// 页面的动效时钟调用 [advance]，画圆环、频谱、波形和读数的部件只监听它，
 /// 不重建整页。
 class CatbotFrame extends ChangeNotifier {
   CatbotFrame(this.signal);
@@ -60,10 +60,10 @@ class CatbotFrame extends ChangeNotifier {
     if (_scrub.cancel()) notifyListeners();
   }
 
-  /// 切歌后由页面调用，作废进行中的拖动。
-  void checkScrub() => _scrub.check();
+  /// 峰值始终在柱高之上，峰值和低频脉冲消退后就能停表。
+  bool get settling => bass > .001 || peaks.any((height) => height > 0);
 
-  /// 圆环转动用的秒数，暂停时继续慢转。
+  /// 圆环转动用的秒数，暂停后随频谱一起停下。
   double rotation = 0;
 
   /// 平滑后的柱高 0–1：上冲快、回落慢，暂停时缓缓落到底。
@@ -84,7 +84,7 @@ class CatbotFrame extends ChangeNotifier {
       ? 0
       : (shown.inMicroseconds / duration.inMicroseconds).clamp(0, 1).toDouble();
 
-  /// [elapsed] 是页面 Ticker 的真实秒数，柱子的起落按它算，暂停时也照常回落。
+  /// [elapsed] 是动画累计秒数，暂停时柱子照常回落。
   void advance({
     required Duration position,
     required Duration duration,

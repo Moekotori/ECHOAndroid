@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'dart:math' as math;
 
 import '../../design/sort_motion.dart';
@@ -222,6 +221,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   List<String>? _artistAlbums;
   late final _albumCatalog = DeviceAlbumCatalog(widget.library);
   LocalScanSnapshot? _scan;
+  final _scanCount = ValueNotifier(0);
   int? _next;
   ({String query, Map<String, Object?> browse})? _loadedSongQuery;
   int _total = 0;
@@ -304,6 +304,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       _kind == LocalCollectionKind.albums && widget.parent == null;
   String get _query => _search.text.trim();
   bool get _scanning => _scan?.isScanning == true && _scan?.automatic != true;
+  String? get _scanError => _scan?.isFinished == true ? _scan?.errorCode : null;
 
   /// 首次加载等到读出标签设置之后，免得先查一个已被隐藏的分类。
   bool _started = false;
@@ -355,10 +356,17 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     _scroll.addListener(() => _frost.update(_scroll.offset));
     _scanEvents = widget.library.scanProgress.listen((scan) {
       if (!mounted) return;
+      final wasScanning = _scanning;
+      final previousError = _scanError;
       final finished =
           scan.isFinished &&
           (_scan?.id != scan.id || _scan?.isFinished != true);
-      setState(() => _scan = scan);
+      _scan = scan;
+      // 自动扫描不展示计数。手动扫描期间只让页头订阅进度。
+      if (_scanning) _scanCount.value = scan.scannedCount;
+      if (wasScanning != _scanning || previousError != _scanError) {
+        setState(() {});
+      }
       if (finished) _refresh();
     }, onError: (Object _) {});
   }
@@ -1160,7 +1168,6 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     AppLocalizations l10n,
     Map<LocalCollectionKind, String> labels,
     bool bottomSearch,
-    int? scanCount,
   ) {
     final top = MediaQuery.paddingOf(context).top;
     return SliverPersistentHeader(
@@ -1170,7 +1177,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             top +
             _bar +
             (selecting ? _selectRow : 0) +
-            (scanCount == null ? 0 : _scanRow),
+            (_scanning ? _scanRow : 0),
         grow: _reveal,
         growExtent: _searchRow,
         frost: _frost,
@@ -1218,20 +1225,23 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                   ],
                 ),
               ),
-              if (scanCount != null)
+              if (_scanning)
                 SizedBox(
                   height: _scanRow,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: Align(
                       alignment: AlignmentDirectional.centerStart,
-                      child: Text(
-                        l10n.scanningTrackCount(scanCount),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: EchoColors.of(context).fg2,
-                          fontSize: 12,
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _scanCount,
+                        builder: (context, count, _) => Text(
+                          l10n.scanningTrackCount(count),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: EchoColors.of(context).fg2,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                     ),
@@ -1261,7 +1271,21 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     );
   }
 
-  /// 首页标签下的一行小字：数量、扫描进度或出错重试。空库的扫描入口在列表占位里。
+  Widget _scanStatus(String fallback, Widget Function(String) build) {
+    if (!_scanning || _error != null) return build(fallback);
+    return ValueListenableBuilder<int>(
+      valueListenable: _scanCount,
+      builder: (context, count, _) =>
+          build(context.l10n.scanningTrackCount(count)),
+    );
+  }
+
+  Widget _statusText(String status) {
+    final style = TextStyle(fontSize: 12.5, color: EchoColors.of(context).fg3);
+    return _scanStatus(status, (text) => Text(text, style: style));
+  }
+
+  /// 首页显示数量或出错重试。扫描进度由固定页头显示。
   Widget _rootStatus(AppLocalizations l10n, String status) {
     final c = EchoColors.of(context);
     Widget link(String label, VoidCallback onTap) => Pressable(
@@ -1288,13 +1312,11 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           if (!selecting && !_blank(true))
             Text(status, style: TextStyle(fontSize: 12.5, color: c.fg3)),
           if (_error != null) link(l10n.retry, _reload),
-          if (_scan?.isFinished == true &&
-              _scan?.errorCode != null &&
-              _allSongs)
+          if (_scanError != null && _allSongs)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                _scan?.errorCode == 'partialScan'
+                _scanError == 'partialScan'
                     ? l10n.someTracksUnreadable
                     : l10n.scanFailed,
                 style: TextStyle(fontSize: 12.5, color: c.fg3),
@@ -1416,6 +1438,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     _position.dispose();
     _frost.dispose();
     unawaited(_scanEvents.cancel());
+    _scanCount.dispose();
     super.dispose();
   }
 
@@ -1576,6 +1599,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     }
     final complete = _next == null && !_loading && _error == null;
     final formats = {for (final track in _tracks) track.quality.badge};
+    final quality = complete && formats.length == 1
+        ? _tracks.first.quality
+        : null;
     final plain = _error == null && !_scanning && (_total > 0 || _loading);
     final meta = !plain
         ? status
@@ -1596,14 +1622,15 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        FolderHeading(
-          title: _folderTitle(l10n),
-          path: entry.subtitle.isEmpty ? entry.id : entry.subtitle,
-          covers: covers,
-          meta: meta,
-          quality: complete && formats.length == 1
-              ? _tracks.first.quality
-              : null,
+        _scanStatus(
+          meta,
+          (text) => FolderHeading(
+            title: _folderTitle(l10n),
+            path: entry.subtitle.isEmpty ? entry.id : entry.subtitle,
+            covers: covers,
+            meta: text,
+            quality: quality,
+          ),
         ),
         // 读取失败时重试入口展开淡入，恢复后收起。
         Presence(
@@ -1679,6 +1706,32 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     return null;
   }
 
+  Widget _trackSliver({required IndexedWidgetBuilder itemBuilder}) {
+    final rows = SliverChildBuilderDelegate(
+      itemBuilder,
+      childCount: _tracks.length,
+    );
+    // 可变行高会从首行累加到当前滚动位置。仅在单行收起和等待提交时需要它。
+    if (_leave.key == null) {
+      return SliverFixedExtentList(
+        key: _trackList,
+        itemExtent: TrackTile.extent,
+        delegate: rows,
+      );
+    }
+    return SliverVariedExtentList(
+      key: _trackList,
+      delegate: rows,
+      itemExtentBuilder: (index, _) {
+        if (index >= _tracks.length) return null;
+        final member = index < _playlistMembers.length
+            ? _playlistMembers[index]
+            : null;
+        return _leave.extentOf(member ?? _tracks[index].id, TrackTile.extent);
+      },
+    );
+  }
+
   Widget _page(BuildContext context) {
     final l10n = context.l10n;
     final c = EchoColors.of(context);
@@ -1686,9 +1739,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     final padding = MediaQuery.paddingOf(context);
     final status =
         _error ??
-        (!_root && _scanning
-            ? l10n.scanningTrackCount(_scan?.scannedCount ?? 0)
-            : _loading
+        (_loading
             ? l10n.loading
             : _total > 0 && _albumGrid
             ? l10n.libraryAlbumTotal(_total)
@@ -1727,10 +1778,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     final bottomSearch =
         _root &&
         (SettingsScope.maybeOf(context)?.flag('libraryBottomSearch') ?? false);
-    final scanCount = _root && _scan?.isScanning == true
-        ? _scan?.scannedCount
-        : null;
-    final canPull = _root && !selecting && scanCount == null && !_starting;
+    final canPull = _root && !selecting && !_scanning && !_starting;
     final content = CustomScrollView(
       controller: _scroll,
       physics: canPull ? const AlwaysScrollableScrollPhysics() : null,
@@ -1739,7 +1787,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         // 没有固定页头的子页：快照放最前，盖在各行之上。
         if (!_root && !_folderView) SortGhosts.sliver(motion: _sortMotion),
         if (_root) ...[
-          _rootHeader(l10n, labels, bottomSearch, scanCount),
+          _rootHeader(l10n, labels, bottomSearch),
           SortGhosts.sliver(motion: _sortMotion),
           if (_kind == LocalCollectionKind.folders && remote != null)
             PcLibraryFolders(
@@ -1865,10 +1913,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                   if (!selecting && !_blank(remote != null))
                     Padding(
                       padding: const EdgeInsets.only(top: 10),
-                      child: Text(
-                        status,
-                        style: TextStyle(fontSize: 12.5, color: c.fg3),
-                      ),
+                      child: _statusText(status),
                     ),
                   // 重试与扫描失败说明出现、消失时展开收起。
                   Presence(
@@ -1879,12 +1924,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                     ),
                   ),
                   Presence(
-                    visible:
-                        _scan?.isFinished == true &&
-                        _scan?.errorCode != null &&
-                        _allSongs,
+                    visible: _scanError != null && _allSongs,
                     child: Text(
-                      _scan?.errorCode == 'partialScan'
+                      _scanError == 'partialScan'
                           ? l10n.someTracksUnreadable
                           : l10n.scanFailed,
                     ),
@@ -2013,21 +2055,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         ),
         ListenableBuilder(
           listenable: _leave,
-          builder: (context, _) => SliverVariedExtentList.builder(
-            key: _trackList,
-            itemExtentBuilder: (index, _) {
-              if (_leave.key == null || index >= _tracks.length) {
-                return TrackTile.extent;
-              }
-              final member = index < _playlistMembers.length
-                  ? _playlistMembers[index]
-                  : null;
-              return _leave.extentOf(
-                member ?? _tracks[index].id,
-                TrackTile.extent,
-              );
-            },
-            itemCount: _tracks.length,
+          builder: (context, _) => _trackSliver(
             itemBuilder: (context, index) {
               final track = _tracks[index];
               final member = index < _playlistMembers.length
@@ -2227,7 +2255,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                 topInset:
                     padding.top +
                     (_root || _folderView ? _bar : 0) +
-                    (scanCount == null ? 0 : _scanRow) +
+                    (_root && _scanning ? _scanRow : 0) +
                     (searching && (_root || _folderView) ? _searchRow : 0) +
                     (_root && selecting ? _selectRow : 0),
                 bottomInset: bottom,

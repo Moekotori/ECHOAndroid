@@ -50,8 +50,13 @@ class _CatbotPlayerState extends State<CatbotPlayer> {
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          setState(() => _foreground = state == AppLifecycleState.resumed),
+      onStateChange: (state) {
+        final foreground = state == AppLifecycleState.resumed;
+        if (foreground == _foreground) return;
+        // 锁屏后可能不会再 build，立即释放原生频谱采集。
+        if (!foreground) _signal.listening = false;
+        setState(() => _foreground = foreground);
+      },
     );
   }
 
@@ -67,12 +72,22 @@ class _CatbotPlayerState extends State<CatbotPlayer> {
     final player = PlayerScope.of(context);
     final settings = SettingsScope.of(context);
     final track = player.track;
-    if (track == null) return const SizedBox.shrink();
+    if (track == null) {
+      _signal.listening = false;
+      return const SizedBox.shrink();
+    }
     final local = widget.options.target.isLocal;
-    final visible = ModalRoute.isCurrentOf(context) ?? true;
-    _signal.listening =
-        local && player.isNative && player.playing && _foreground && visible;
+    final visible =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
     final output = OutputInfo.of(context);
+    _signal.listening =
+        local &&
+        player.isNative &&
+        player.playing &&
+        _foreground &&
+        visible &&
+        !output.direct;
     final canMode = !player.isRadio && !player.isPodcast;
     return CatbotLyricsPage(
       track: CatbotTrack(

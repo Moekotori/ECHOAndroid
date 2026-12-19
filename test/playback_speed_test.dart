@@ -46,6 +46,28 @@ void main() {
     expect(find.text('-0:08'), findsOneWidget);
   });
 
+  testWidgets('长曲进度条按需刷新，倍速下仍与播放锚点对齐', (tester) async {
+    final player = _TimedPlayer(tester, duration: const Duration(minutes: 5));
+    addTearDown(player.dispose);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SeekLine(player: player, color: const Color(0xffaaaaaa)),
+      ),
+    );
+    final painter = tester
+        .widget<CustomPaint>(find.byType(CustomPaint))
+        .painter!;
+    var paints = 0;
+    painter.addListener(() => paints++);
+    for (var i = 0; i < 120; i++) {
+      await tester.pump(const Duration(microseconds: 8334));
+    }
+    expect(paints, inInclusiveRange(9, 11));
+    expect(find.text('0:02'), findsOneWidget);
+    expect(find.text('-4:57'), findsOneWidget);
+  });
+
   testWidgets('speed and pitch mode round-trip through the Android session', (
     tester,
   ) async {
@@ -129,7 +151,8 @@ void main() {
 }
 
 class _TimedPlayer extends PlayerController {
-  _TimedPlayer(this.tester) : start = tester.binding.clock.now();
+  _TimedPlayer(this.tester, {this.duration = const Duration(seconds: 10)})
+    : start = tester.binding.clock.now();
 
   final WidgetTester tester;
   final DateTime start;
@@ -138,7 +161,10 @@ class _TimedPlayer extends PlayerController {
   bool get playing => true;
 
   @override
-  Duration get duration => const Duration(seconds: 10);
+  final Duration duration;
+
+  @override
+  double get speed => 2;
 
   @override
   Duration get position =>

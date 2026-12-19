@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/colors.dart';
 import '../../../design/grain.dart';
 import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../lyrics_backdrop.dart';
 import '../lyrics_surface.dart';
 import 'cover_palette.dart';
@@ -17,8 +17,8 @@ import 'cover_palette.dart';
 ///
 /// 由 `shaders/aurora_mesh.frag` 逐像素计算：六团色块游动、整片场慢慢摆转、两层坐标扭曲让交界像液体卷动，
 /// 混色后补回彩度（互补色交界不发灰），按柔和曲线压亮度保证白字可读。着色器加载失败时退回几团径向渐变。
-/// 播放时一眼能看出在流动（色块一圈约二十秒），暂停时减速到约五分之一；每换一句歌词轻轻胀一下。
-/// 换歌时颜色在一秒多里渐变过去。约 30 fps 重绘，关闭动画时只画静止的一帧；页面被盖住时 Ticker 随 TickerMode 停走。
+/// 播放时色块一圈约二十秒，换句轻轻胀一下。暂停后减速到静止，换色结束时停表。
+/// 完整动效约 30 fps，减弱约 15 fps。关闭动画或页面被盖住时停表。
 class AuroraBackdrop extends LyricsBackdrop {
   const AuroraBackdrop();
 
@@ -62,12 +62,10 @@ class _AuroraField extends StatefulWidget {
   State<_AuroraField> createState() => _AuroraFieldState();
 }
 
-class _AuroraFieldState extends State<_AuroraField>
-    with SingleTickerProviderStateMixin {
+class _AuroraFieldState extends State<_AuroraField> with VisualTicks {
   final _field = _Field();
-  late final Ticker _ticker = createTicker(_tick);
-  Duration _last = Duration.zero;
-  double _sincePaint = 0;
+  VisualRate _rate = VisualRate.motion;
+  bool _animate = false;
 
   /// 0 停住，1 正常流速；跟随播放状态缓动，不突然停。
   double _speed = 1;
@@ -94,12 +92,25 @@ class _AuroraFieldState extends State<_AuroraField>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (Motion.reduced(context)) {
-      if (_ticker.isActive) _ticker.stop();
-      _field.notify();
-    } else if (!_ticker.isActive) {
-      _ticker.start();
+    _rate = VisualRate.animation(context);
+    _animate = !Motion.reduced(context) && TickerMode.valuesOf(context).enabled;
+    if (!_animate) {
+      visualRate = null;
+      _speed = widget.scene.playing ? 1 : 0;
+      _field
+        ..kick = 0
+        ..blend = 1
+        ..notify();
+    } else {
+      _startIfNeeded();
     }
+  }
+
+  bool get _moving =>
+      widget.scene.playing || _speed > 0 || _field.kick > 0 || _field.blend < 1;
+
+  void _startIfNeeded() {
+    visualRate = _animate && _moving ? _rate : null;
   }
 
   @override
@@ -113,6 +124,7 @@ class _AuroraFieldState extends State<_AuroraField>
       _setColors(CoverPalette.fromHue(widget.scene.cover.hue));
       _loadPalette();
     }
+    if (old.scene.playing != widget.scene.playing) _startIfNeeded();
   }
 
   void _loadPalette() {
@@ -125,37 +137,37 @@ class _AuroraFieldState extends State<_AuroraField>
     );
   }
 
-  /// 动画时钟在走就渐变过去；关闭动画时时钟停着，直接换色并重画这一帧。
+  /// 暂停时换歌也能渐变到新封面，关闭动画时直接换色。
   void _setColors(List<Color> colors) {
-    final still = !_ticker.isActive;
-    _field.setColors(colors, now: still);
-    if (still) _field.notify();
-  }
-
-  void _onLine() => _field.kick = 1;
-
-  void _tick(Duration elapsed) {
-    final dt = ((elapsed - _last).inMicroseconds / 1000).clamp(0.0, 64.0);
-    _last = elapsed;
-    final target = widget.scene.playing ? 1.0 : 0.0;
-    _speed += (target - _speed) * math.min(1, dt / 900);
-    // phase 以秒计、播放时快 1.25 倍；暂停时保留约五分之一的流速，背景不会像卡住。
-    _field
-      ..phase += dt / 1000 * 1.25 * (.2 + .8 * _speed)
-      ..kick = math.max(0, _field.kick - dt / 1100)
-      ..blend = math.min(1, _field.blend + dt / 1400);
-    _sincePaint += dt;
-    // 背景动得慢，30 fps 足够，省一半重绘。
-    if (_sincePaint >= 32) {
-      _sincePaint = 0;
+    _field.setColors(colors, now: !_animate);
+    if (_animate) {
+      _startIfNeeded();
+    } else {
       _field.notify();
     }
+  }
+
+  void _onLine() {
+    if (_animate && widget.scene.playing) _field.kick = 1;
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
+    final dt = delta.inMicroseconds / 1000;
+    _speed = widget.scene.playing
+        ? math.min(1.0, _speed + dt / 900)
+        : math.max(0.0, _speed - dt / 900);
+    _field
+      ..phase += dt / 1000 * 1.25 * _speed
+      ..kick = math.max(0, _field.kick - dt / 1100)
+      ..blend = math.min(1, _field.blend + dt / 1400)
+      ..notify();
+    if (!_moving) visualRate = null;
   }
 
   @override
   void dispose() {
     widget.scene.line.removeListener(_onLine);
-    _ticker.dispose();
     _shader?.dispose();
     _field.dispose();
     super.dispose();
@@ -189,22 +201,59 @@ class _MeshPainter extends CustomPainter {
   final _Field field;
   final ui.FragmentShader shader;
 
+  // 六个色点的中心、振幅、频率和初相位。纵坐标以半屏高度为单位。
+  static const _paths = [
+    (-.20, .42, .30, .18, .21, .17, 0.0),
+    (.28, .86, .26, .14, .17, .26, 2.1),
+    (.30, -.42, .34, .20, .24, .19, 4.2),
+    (-.24, -.70, .30, .18, .15, .23, 1.3),
+    (-.10, -.08, .40, .30, .19, .13, 5.6),
+    (.10, .30, .34, .24, .27, .16, 3.4),
+  ];
+
+  // 每个 vec4 存 RGB 和彩度。两团过渡色也在这里混合，每帧只算一次。
+  void _setColor(int slot, Color a, [Color? b, double t = 0]) {
+    final r = b == null ? a.r : a.r + (b.r - a.r) * t;
+    final g = b == null ? a.g : a.g + (b.g - a.g) * t;
+    final blue = b == null ? a.b : a.b + (b.b - a.b) * t;
+    final max = math.max(r, math.max(g, blue));
+    final min = math.min(r, math.min(g, blue));
+    shader
+      ..setFloat(slot, r)
+      ..setFloat(slot + 1, g)
+      ..setFloat(slot + 2, blue)
+      ..setFloat(slot + 3, max - min);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final colors = field.colors;
     if (colors.isEmpty || size.isEmpty) return;
+    final t = field.phase;
     shader
       ..setFloat(0, size.width)
       ..setFloat(1, size.height)
-      ..setFloat(2, field.phase)
+      ..setFloat(2, t)
       ..setFloat(3, Curves.easeOut.transform(field.kick));
     for (var i = 0; i < 4; i++) {
-      final c = colors[i % colors.length];
-      shader
-        ..setFloat(4 + i * 3, c.r)
-        ..setFloat(5 + i * 3, c.g)
-        ..setFloat(6 + i * 3, c.b);
+      _setColor(4 + i * 4, colors[i]);
     }
+    _setColor(20, colors[1], colors[2], .5 + .5 * math.sin(t * .11));
+    _setColor(24, colors[0], colors[1], .5 + .5 * math.cos(t * .09));
+    final halfHeight = .5 * size.height / size.width;
+    for (var i = 0; i < _paths.length; i++) {
+      final (x, y, dx, dy, fx, fy, seed) = _paths[i];
+      shader
+        ..setFloat(28 + i * 2, x + dx * math.sin(t * fx + seed))
+        ..setFloat(
+          29 + i * 2,
+          halfHeight * (y + dy * math.cos(t * fy + seed * 1.7)),
+        );
+    }
+    final angle = .35 * math.sin(t * .071) + t * .018;
+    shader
+      ..setFloat(40, math.cos(angle))
+      ..setFloat(41, math.sin(angle));
     canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
   }
 
@@ -227,6 +276,7 @@ class _Field extends ChangeNotifier {
   }
 
   List<Color> get colors {
+    if (blend >= 1) return _to;
     final t = Curves.easeInOut.transform(blend);
     return [
       for (var i = 0; i < _to.length; i++)

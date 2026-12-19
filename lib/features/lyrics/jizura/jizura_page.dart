@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable, mapEquals;
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/cover_art.dart';
 import '../../../design/pressable.dart';
+import '../../../design/visual_ticks.dart';
 import '../../../l10n/localization.dart';
 import '../lyric_line.dart';
 import '../lyrics_clock.dart';
@@ -72,8 +72,7 @@ class JizuraLyricsPage extends StatefulWidget {
   State<JizuraLyricsPage> createState() => _JizuraLyricsPageState();
 }
 
-class _JizuraLyricsPageState extends State<JizuraLyricsPage>
-    with SingleTickerProviderStateMixin {
+class _JizuraLyricsPageState extends State<JizuraLyricsPage> with VisualTicks {
   JizuraCall? _call;
   var _ink = const Color(0xFFFFFFFF);
   var _paper = const Color(0xFF000000);
@@ -85,8 +84,10 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
   late final AppLifecycleListener _lifecycle;
   final _position = ValueNotifier(Duration.zero);
 
-  /// 进度条只在控件可见时逐帧刷新。
-  late final Ticker _ticker = createTicker((_) => _position.value = _now);
+  bool get _active => _visible && _foreground;
+
+  @override
+  void onVisualTick(Duration delta) => _position.value = _now;
 
   Duration get _now {
     final t = widget.clock.now;
@@ -100,12 +101,14 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
     _foreground = state == null || state == AppLifecycleState.resumed;
     _lifecycle = AppLifecycleListener(
       onStateChange: (state) {
-        _foreground = state == AppLifecycleState.resumed;
+        final foreground = state == AppLifecycleState.resumed;
+        if (foreground == _foreground) return;
+        _foreground = foreground;
         _sendActive();
       },
     );
     _position.value = _now;
-    _schedule();
+    _poke();
   }
 
   @override
@@ -132,9 +135,15 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
         !mapEquals(old.options, widget.options)) {
       _sendLoad();
     }
-    if (old.playing != widget.playing || old.speed != widget.speed) {
+    final changed = old.playing != widget.playing || old.speed != widget.speed;
+    if (changed ||
+        old.trackKey != widget.trackKey ||
+        old.duration != widget.duration) {
+      _syncClock();
+      _poke();
+    } else if (!widget.playing && _active && _position.value != _now) {
+      _position.value = _now;
       _sendClock();
-      _schedule();
     }
   }
 
@@ -143,16 +152,14 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
     _hide?.cancel();
     _resync?.cancel();
     _lifecycle.dispose();
-    _ticker.dispose();
     _position.dispose();
     super.dispose();
   }
 
   void _ready(JizuraCall call) {
     _call = call;
-    _sendActive();
     _sendLoad();
-    _sendClock();
+    _sendActive();
   }
 
   void _message(JizuraMessage message) {
@@ -183,22 +190,34 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
     'rate': widget.speed,
   });
 
-  void _sendActive() => _call?.call('active', _visible && _foreground);
+  void _sendActive() {
+    _call?.call('active', _active);
+    _syncClock();
+    if (!_active) {
+      _hide?.cancel();
+      visualRate = null;
+    } else if (_chrome) {
+      _poke();
+    }
+  }
 
-  /// 播放中每两秒校一次锚点，抵消两边时钟的漂移；暂停时控件常驻。
-  void _schedule() {
+  /// 回到前台时立即校准，只有可见且播放中的宿主页需要周期校时。
+  void _syncClock() {
     _resync?.cancel();
-    _resync = widget.playing
-        ? Timer.periodic(const Duration(seconds: 2), (_) => _sendClock())
-        : null;
-    _poke();
+    _resync = null;
+    if (!_active) return;
+    _position.value = _now;
+    _sendClock();
+    if (widget.playing && _call != null) {
+      _resync = Timer.periodic(const Duration(seconds: 2), (_) => _sendClock());
+    }
   }
 
   void _poke() {
     _hide?.cancel();
     if (!_chrome) setState(() => _chrome = true);
     _syncTicker();
-    if (widget.playing) {
+    if (widget.playing && _active) {
       _hide = Timer(const Duration(milliseconds: 2800), () {
         if (!mounted) return;
         setState(() => _chrome = false);
@@ -208,9 +227,10 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage>
   }
 
   void _syncTicker() {
-    final run = _chrome && _visible;
-    if (run && !_ticker.isActive) _ticker.start();
-    if (!run && _ticker.isActive) _ticker.stop();
+    visualRate =
+        _chrome && _active && widget.playing && widget.duration > Duration.zero
+        ? VisualRate.forTrack(widget.duration, widget.speed)
+        : null;
   }
 
   void _tapCanvas() {

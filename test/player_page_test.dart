@@ -284,6 +284,26 @@ void main() {
     expect(TickerMode.valuesOf(tester.element(view)).enabled, isTrue);
     expectCurrentAligned();
 
+    final clock = lyrics.clock;
+    expect(clock.active, isFalse, reason: '暂停时仍可定位，无需轮询');
+    expect(clock.running.value, isFalse);
+    player.toggle();
+    await tester.pump();
+    expect(clock.active, isTrue);
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.paused);
+    final background = clock.active;
+    player.seek(lyrics.lines.last.at);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(clock.running.value, isTrue);
+    expect(background, isFalse);
+    expect(clock.value, lyrics.lines.length - 1);
+
     // 翻回封面页，歌词页留着但停下。
     await tester.drag(find.byType(PageView), const Offset(360, 0));
     await tester.pump();

@@ -1,14 +1,19 @@
 package app.echo.platform.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -28,11 +33,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
-import kotlin.math.min
 
 /**
  * One per process. Reads this phone's playback from the media service, takes lyrics, cover hue and
- * remote PC playback from the app, and redraws the widgets. While playing it wakes every 15 s for the
+ * remote PC playback from the app, and redraws the widgets. While interactive it wakes every 15 s for the
  * progress line, or at the next lyric line when a lyrics widget is placed; elapsed time ticks on the
  * launcher's own chronometer.
  */
@@ -52,6 +56,40 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
     private var renderRevision = 0L
     private var scheduledPausedRetry: ArtworkKey? = null
     private var pausedRetryUsed: ArtworkKey? = null
+    private var watchingScreen = false
+    private var interactive = true
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!watchingScreen) return
+            val awake = intent.action == Intent.ACTION_SCREEN_ON
+            if (interactive == awake) return
+            interactive = awake
+            if (awake) {
+                requestRender()
+            } else {
+                handler.removeCallbacks(tick)
+                scheduledPausedRetry = null
+                pending?.cancel()
+                // Discard a render that is still waiting for artwork.
+                renderRevision++
+            }
+        }
+    }
+
+    private fun watchScreen(placed: Boolean) {
+        if (watchingScreen == placed) return
+        if (placed) {
+            ContextCompat.registerReceiver(context, screen, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }, ContextCompat.RECEIVER_NOT_EXPORTED)
+            interactive = context.getSystemService(PowerManager::class.java).isInteractive
+        } else {
+            context.unregisterReceiver(screen)
+            interactive = true
+        }
+        watchingScreen = placed
+    }
 
     private var surface: EchoPlaybackSurfaceSnapshot? = null
     var lyricsPlacementChanged: ((Boolean) -> Unit)? = null
@@ -162,6 +200,7 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
 
     fun requestRender(force: Boolean = false) {
         forceNext = forceNext || force
+        if (!interactive) return
         renderRevision++
         pending?.cancel()
         pending = scope.launch {
@@ -191,6 +230,7 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
         val targets = EchoWidgetKind.entries.mapNotNull { kind ->
             manager.getAppWidgetIds(ComponentName(context, kind.provider)).takeIf { it.isNotEmpty() }?.let { kind to it }
         }
+        watchScreen(targets.isNotEmpty())
         if (targets.isEmpty()) {
             handler.removeCallbacks(tick)
             scheduledPausedRetry = null
@@ -198,6 +238,7 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
             drawn = null
             return@withLock
         }
+        if (!interactive) return@withLock
         val revision = renderRevision
         val kinds = targets.map { it.first }.toSet()
         var model = remote ?: local()
@@ -213,7 +254,7 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
             model = model.copy(hue = model.mediaId?.let(hues::get) ?: cover?.let(EchoWidgetArt::hue) ?: EchoWidgetModel.DefaultHue)
         }
         val now = SystemClock.elapsedRealtime()
-        val lyricState = lyrics.stateFor(model, now)
+        val lyricState = if (EchoWidgetKind.Lyrics in kinds) lyrics.stateFor(model, now) else EchoWidgetLyricState.Idle
         val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val visual = DrawnWidget(model.visualKey(), cover, thumbs)
@@ -248,13 +289,7 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
             return
         }
         pausedRetryUsed = null
-        val showElapsed = kinds.any { EchoWidgetPart.Times in it.parts }
-        var wait = if (showElapsed && model.playbackRate != 1.0) 1000L else 15_000L
-        val nextLine = (lyricState as? EchoWidgetLyricState.Lines)?.nextAtMs
-        if (EchoWidgetKind.Lyrics in kinds && nextLine != null) {
-            wait = min(wait, (((nextLine - model.positionAt(now)) / model.playbackRate).toLong() + 60).coerceAtLeast(250))
-        }
-        if (artworkRetryAt != null) wait = min(wait, (artworkRetryAt - now).coerceAtLeast(250))
+        val wait = model.nextWidgetRefresh(kinds, lyricState, now, artworkRetryAt) ?: return
         handler.postDelayed(tick, wait)
     }
 
