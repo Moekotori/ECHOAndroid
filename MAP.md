@@ -200,6 +200,7 @@ Android 8–9 首轮兼容验证（2026-12-01）：ARMv7 和 ARM64 调试包均�
 
 - 「设置 → 备份与恢复」调用 [Android 文档入口](packages/echo_platform/android/src/main/kotlin/app/echo/platform/LocalLibraryFiles.kt)。备份包含本机收藏、歌单、书签、听歌历史和 Flutter 偏好。音乐原文件、设备及服务凭据由各来源继续管理。支持读取旧版 JSON 或旧版 ZIP 的元数据。旧版 ZIP 的外观资源和自定义歌词存档需单独迁移。
 - 恢复先预览匹配数，再合并 Room 数据。缺少本机音源时，先扫曲库可以提高匹配率。已有记录的冲突规则沿用旧版备份仓库。
+- 在 Android 本机曲库的「曲目」「收藏」、文件夹详情或可编辑歌单中，点「多选」或长按一首歌，勾选后点顶部的「加入歌单」。在可编辑歌单内还能点「从歌单移除」，原文件会保留。滚动列表时，[多选操作栏](lib/features/library/device_track_selection.dart)固定在顶部。
 - 本机歌单的[排序页](lib/features/library/device_playlist_order_page.dart)拖动后立即生效，写入按顺序排队，按歌单成员行和版本定位。[原生成员写入](packages/echo_platform/android/src/main/kotlin/app/echo/platform/LocalPlaylistMembers.kt)只平移两者之间的行。重复曲目可分别排序、选中和移除，批量移除在一次事务中完成，批量加入仍跳过已有歌曲。恢复到同名歌单时先保留备份顺序和重复项，再追加本机额外条目。歌单详情右上角「更多」打开[操作弹层](lib/features/library/playlist_action_sheet.dart)，收拢添加歌曲（[多选页](lib/features/library/playlist_track_picker.dart)，已在歌单的歌置灰不可选）、选择歌曲、排序、导出、重命名和删除；选择模式保留封面和规格，可批量加入其他歌单或移出当前歌单。[加入歌单面板](lib/features/library/device_playlist_actions.dart)按最近修改排序并标出已包含的歌单。歌单改动后，打开着的曲库页重读已显示的范围（最多 200 行），不跳回顶部。短验运行 `flutter test test/device_playlist_test.dart`；网页样例 `flutter build web -t tool/playlist_detail_preview.dart` 后按手机尺寸看。M3U/M3U8 导入先显示匹配数量，确认后保存命中的本机歌曲；导出由系统文件保存器选择位置。短验为三首歌拖动后重开，导出再导入，并恢复一份包含收藏和听歌历史的备份。
 
 ## 本机歌曲标签编辑接线

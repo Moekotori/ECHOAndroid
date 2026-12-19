@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:echo_mobile/design/colors.dart';
 import 'package:echo_mobile/design/select_mark.dart';
+import 'package:echo_mobile/design/theme.dart';
 import 'package:echo_mobile/features/connect/connected_device.dart';
 import 'package:echo_mobile/features/library/device_library_page.dart';
 import 'package:echo_mobile/features/library/device_playlist_actions.dart';
@@ -329,9 +331,7 @@ void main() {
     },
   );
 
-  testWidgets('long-press starts selection and back leaves it first', (
-    tester,
-  ) async {
+  PlayerController devicePlayer() {
     const playback = MethodChannel('app.echo.platform/playback');
     const playerEvents = EventChannel('app.echo.platform/playback/state');
     const scanEvents = EventChannel('app.echo.platform/library/progress');
@@ -342,10 +342,6 @@ void main() {
       );
     }
     messenger.setMockMethodCallHandler(playback, (call) async => null);
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'collection') return _page(['a', 'b', 'c'], 3);
-      return null;
-    });
     final player = PlayerController(playback: LocalPlayback.device!);
     addTearDown(() {
       player.dispose();
@@ -353,6 +349,120 @@ void main() {
       for (final events in [playerEvents, scanEvents]) {
         messenger.setMockStreamHandler(events, null);
       }
+    });
+    return player;
+  }
+
+  testWidgets(
+    'folder slides over the library and adds selected songs in one write',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = devicePlayer();
+      final writes = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'collection':
+            if (call.arguments['kind'] == 'folders') {
+              return {
+                'total': 1,
+                'entries': [
+                  {
+                    'id': 'Music/song',
+                    'title': 'song',
+                    'subtitle': 'Music/song',
+                    'count': 20,
+                  },
+                ],
+              };
+            }
+            if (call.arguments['parentKind'] == 'folder') {
+              return _page(List.generate(20, (i) => i.toString()), 20);
+            }
+            return _page([], 0);
+          case 'playlistTargets':
+            return [
+              {'id': 'local:p', 'title': 'Night', 'count': 3, 'contains': 0},
+            ];
+          case 'isFavorite':
+            return false;
+          case 'collectionChange':
+            writes.add(call.arguments);
+            return {'added': 2, 'present': 0, 'skipped': 0};
+        }
+        return null;
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: echoTheme(Brightness.light),
+          localizationsDelegates: appLocalizationDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('en'),
+          builder: (_, child) => ConnectedDevice(
+            name: null,
+            sample: false,
+            child: PlayerScope(player: player, child: child!),
+          ),
+          home: Scaffold(
+            body: DeviceLibraryPage(
+              library: LocalMusicLibrary.device!,
+              startTab: LocalCollectionKind.folders,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> checkSlide() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        final detail = find.byType(DeviceLibraryPage).last;
+        expect(tester.getTopLeft(detail).dx, inExclusiveRange(0, 360));
+        expect(
+          tester.renderObject(detail),
+          paints..rect(
+            rect: Offset.zero & tester.getSize(detail),
+            color: EchoColors.light.bg,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('song'));
+      await checkSlide();
+      await tester.tap(find.text('Select'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove from playlist'), findsNothing);
+      await tester.tap(find.text('Song 0'));
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -580));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Song 10'));
+      await tester.pump();
+      await tester.tap(find.text('Add to playlist'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Night'));
+      await tester.pumpAndSettle();
+      expect(writes, [
+        {
+          'action': 'addMany',
+          'id': 'local:p',
+          'trackIds': ['0', '10'],
+        },
+      ]);
+      expect(find.byType(SelectMark), findsNothing);
+      await tester.binding.handlePopRoute();
+      await checkSlide();
+      expect(find.byType(DeviceLibraryPage), findsOneWidget);
+    },
+  );
+
+  testWidgets('long-press starts selection and back leaves it first', (
+    tester,
+  ) async {
+    final player = devicePlayer();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'collection') return _page(['a', 'b', 'c'], 3);
+      return null;
     });
     await tester.pumpWidget(
       _app(
@@ -379,8 +489,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Select'), findsOneWidget);
     await tester.longPress(find.text('Song b'));
     await tester.pumpAndSettle();
+    expect(find.text('Remove from playlist'), findsOneWidget);
     expect(find.byType(SelectMark), findsNWidgets(3));
     expect(
       tester
