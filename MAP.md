@@ -6,6 +6,20 @@ PC 协议以 D:\ECHO-GPUI 为准；已有 Android 行为与原生组件参考 D:
 
 **播放界面的刷新节奏。** [VisualTicks](lib/design/visual_ticks.dart) 供播放进度、唱片和歌词背景共用。按窗口合并帧请求，离屏或应用进入后台时暂停，播放位置来自播放器。短验 `flutter test test/artwork_rendering_test.dart test/signal_spectrum_test.dart test/sound_audition_test.dart test/catbot_lyrics_test.dart`。
 
+**Android 双屏歌词（v2.1）。** 本机播放且有可用副屏时，从首页侧边菜单搜索框下方或播放设置点「双屏歌词」。[应用外壳](lib/app/app_shell.dart)在副屏就绪后推入[只读封面和歌词](lib/features/duo/duo_display.dart)，复用 [PlayerPage](lib/features/player/player_page.dart) 的歌词加载与时钟。下屏点「退出双屏」或在主屏按系统返回键即可回到原页。空队列时先退出再用原曲库。遥控电脑或局域网投送时不接管本机播放。
+
+[Android 宿主](android/app/src/main/kotlin/app/echo/echo_mobile/DuoHost.kt)负责副屏监听、[窗口和引擎 B](android/app/src/main/kotlin/app/echo/echo_mobile/DuoWindow.kt)的创建与释放；B 不注册播放插件。手柄按钮和方向帽显式送到[下屏控制台](lib/features/duo/duo_console.dart)，与触摸共用[操作逻辑](lib/features/duo/deck_controller.dart)。[会话](lib/features/duo/duo_session.dart)只在引擎 A 调用原生播放通道，按队列版本、索引和曲目 ID 校验选曲。播放中每 500 ms 发送[进度锚点](lib/features/duo/duo_protocol.dart)，暂停、跳转或换曲时校正。副屏重建后重新握手，旧会话的请求不再生效。
+
+X 与触摸播放键共用一次待确认操作：按钮和队列当前行先显示同一目标，收到匹配回执和稳定的同曲播放意图后解除；失败或超时退回最近状态，不自动重发。进度只看实际播放。同一队列内切歌只同步当前索引。队列快照与播放锚点分帧到达时保留列表，版本和索引对齐、布局完成后才把选择行移入可见区。B 取消拖动或回到当前行。
+
+短验：`flutter test --no-pub test/duo_navigation_test.dart test/duo_display_test.dart test/duo_playback_test.dart test/duo_queue_viewport_test.dart test/duo_input_probe_test.dart test/duo_input_trace_test.dart`。[播放链测试](test/duo_playback_test.dart)检查命令次数和错误恢复；[下屏测试](test/duo_queue_viewport_test.dart)检查两个图标、13/40 首队列的实际滚动位置和行边界。见 [b3 问题与实机验收记录](docs/duo-v21-问题与实机验收记录-2026-12-17.md)。
+
+真机另验触摸和物理手柄实际播放效果、Home 后恢复、副屏移除和投送 / USB 音量键。调试包可在冷启动时传 `--ez echo_duo true` 直达双屏；`adb shell run-as app.echo.android.dev ls -t files` 中的 `duo_session_*.log` 记录会话、命令和回执，不记录曲名或播放地址。
+
+**Android 双屏手柄测试（仅 debug）。** 在装有 `.dev` 的双屏设备上用 `adb shell am start -n app.echo.android.dev/app.echo.echo_mobile.MainActivity --ez echo_duo_input true` 启动。[MainActivity](android/app/src/main/kotlin/app/echo/echo_mobile/MainActivity.kt) 通过 [DuoGamepad](android/app/src/main/kotlin/app/echo/echo_mobile/DuoGamepad.kt) 识别手柄按钮和方向帽；[DuoInputProbe](android/app/src/main/kotlin/app/echo/echo_mobile/DuoInputProbe.kt) 在不可抢焦点的副屏上运行 [lowerDeck](lib/main.dart)，每次只用专用通道或 FlutterView 其中一条路径。[下屏测试页](lib/features/duo/input_probe_page.dart) 按[统一键位](lib/features/duo/deck_key.dart)计数，不调用播放器。点「退出测试」结束。普通启动不启用测试。
+
+短验 `flutter test --no-pub test/duo_input_probe_test.dart`。真机在未触摸、触摸上屏、触摸下屏后分别按方向键、A/B/X/Y、L1/R1；切换路径再测。用 `adb shell run-as app.echo.android.dev ls -t files` 找到与面板轮次尾号对应的 `duo_input_<毫秒时间戳>.log`，对照同序号的 `host`、`B` 回执和下屏实见，检查漏键、重复、长按与快速连按。模拟消息不能替代实体手柄验收。
+
 **键盘快捷键。** 「设置 → 播放 → 键盘快捷键」默认关闭，启用后保存到应用设置。[外壳](lib/app/app_shell.dart)处理导航和焦点，[快捷键映射](lib/app/keyboard_shortcuts.dart)把播放操作交给当前本机、局域网投放或 Echo Link 输出。编辑文字和打开弹层时由当前控件处理按键。快捷键可从播放设置查看，也可在外壳按 `Ctrl + /` 打开。短验 `flutter test test/app_shell_test.dart`。
 
 **移动端音频设置。** Android「设置 → 声音与输出」可选择短暂音频焦点丢失时压低音量或暂停、静音暂停，以及从最近任务移除时停止。经 [Android 音频设置绑定](lib/features/settings/android_audio_binding.dart) 和 [原生策略](packages/echo_platform/android/src/main/kotlin/app/echo/platform/MobileAudioSettings.kt) 复用旧版媒体服务。同包名升级读取旧设置，补齐 Flutter 尚未保存的值。

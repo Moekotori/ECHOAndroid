@@ -4177,5 +4177,18 @@
   "reshuffleQueue": "Reshuffle",
   "lockQueueEdits": "Lock queue editing",
   "unlockQueueEdits": "Unlock queue editing",
-  "originalQueueOrder": "Original queue order"
+  "originalQueueOrder": "Original queue order",
+  "duoLyrics": "Dual-screen lyrics",
+  "duoUnavailable": "Second display unavailable. Returned to one screen.",
+  "duoWaiting": "Waiting for playback",
+  "duoExit": "Exit dual screen",
+  "duoControls": "↑↓ Select    A Play    B Back    X Play / pause    L/R Skip    ←→ Seek 5 s",
+  "duoQueueFailed": "Queue sync failed. Tap to retry.",
+  "duoEmpty": "Queue is empty",
+  "duoChooseSong": "Exit dual screen and choose a song from your library.",
+  "duoSyncing": "Syncing playback",
+  "duoToggleTimeout": "Playback confirmation timed out. Check the player.",
+  "duoQueueChanged": "The queue changed. Syncing again.",
+  "duoActionFailed": "Action failed. Try again.",
+  "duoTimeout": "Connection timed out. Check playback."
 }

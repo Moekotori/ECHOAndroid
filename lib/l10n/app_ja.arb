@@ -2446,5 +2446,18 @@
   "reshuffleQueue": "再シャッフル",
   "lockQueueEdits": "キューの編集をロック",
   "unlockQueueEdits": "キューの編集を解除",
-  "originalQueueOrder": "元のキュー順"
+  "originalQueueOrder": "元のキュー順",
+  "duoLyrics": "2画面歌詞",
+  "duoUnavailable": "下画面を使用できないため、1画面に戻りました",
+  "duoWaiting": "再生待ち",
+  "duoExit": "2画面を終了",
+  "duoControls": "↑↓ 選択    A 再生    B 戻る    X 再生 / 一時停止    L/R 曲送り    ←→ 5 秒移動",
+  "duoQueueFailed": "キューの同期に失敗しました。タップして再試行",
+  "duoEmpty": "キューは空です",
+  "duoChooseSong": "2画面を終了してライブラリから曲を選んでください",
+  "duoSyncing": "再生状態を同期中",
+  "duoToggleTimeout": "再生の確認がタイムアウトしました。再生状態を確認してください",
+  "duoQueueChanged": "キューが変更されたため再同期しています",
+  "duoActionFailed": "操作できませんでした。もう一度お試しください",
+  "duoTimeout": "接続がタイムアウトしました。再生状態を確認してください"
 }

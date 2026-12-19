@@ -252,6 +252,17 @@ class _SideMenuState extends State<SideMenu>
             },
           ),
         ),
+      if (_options.duo case final duo?)
+        ListenableBuilder(
+          listenable: duo,
+          builder: (context, _) => duo.available
+              ? _Row(
+                  icon: Icons.devices_rounded,
+                  label: l10n.duoLyrics,
+                  onTap: () => _switchTab(duo.start),
+                )
+              : const SizedBox.shrink(),
+        ),
       if (widget.services.devices case final dir?)
         enter(
           _Devices(

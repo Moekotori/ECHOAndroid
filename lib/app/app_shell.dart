@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/duo/duo_session.dart';
 import '../design/adaptive_layout.dart';
 import '../design/colors.dart';
 import '../design/cover_tint.dart';
@@ -219,10 +222,50 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  DuoSession? _duo;
+  Route<void>? _duoRoute;
+
+  void _displayDuo(bool visible) {
+    if (!mounted) return;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (!visible) {
+      final route = _duoRoute;
+      _duoRoute = null;
+      if (route != null && route.isActive) navigator.removeRoute(route);
+      return;
+    }
+    if (_duoRoute != null) return;
+    _cancelPlayerRestore();
+    final route = PageRouteBuilder<void>(
+      settings: const RouteSettings(name: 'duo/display'),
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
+      // System Back must still exit when the second display has no touch input.
+      pageBuilder: (context, _, _) => PlayerPage(
+        displayOnly: true,
+        config: PlayerPageConfig(
+          options: _playerOptions,
+          lyrics: widget.lyrics,
+          onOpenLink: () {},
+        ),
+      ),
+    );
+    _duoRoute = route;
+    unawaited(
+      navigator.push(route).whenComplete(() {
+        if (mounted && _duoRoute == route) {
+          _duoRoute = null;
+          _duo?.exit();
+        }
+      }),
+    );
+  }
+
   PlayerOptions get _playerOptions => _options ??= PlayerOptions(
     player: PlayerScope.read(context),
     targets: widget.castTargets,
     lanCast: widget.lanCast,
+    duo: _duo,
   );
 
   /// 侧边菜单顶部的本机曲目数：真实曲库查一次分页总数，样例读样例曲库。
@@ -310,6 +353,23 @@ class _AppShellState extends State<AppShell> {
       _memory?.write('android-library/pc', null);
       _memory?.write('local/main/kind', 'songs');
     }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final player = PlayerScope.read(context);
+      final playback = LocalPlayback.device;
+      if (player.isNative && playback != null) {
+        _duo = DuoSession(
+          player: player,
+          playback: playback,
+          output: Listenable.merge([widget.remote, widget.lanCast]),
+          isLocal: () =>
+              !widget.remote.remoteMode && widget.lanCast?.active == null,
+          onDisplay: _displayDuo,
+          onFailure: () {
+            if (mounted) showEchoToast(context, context.l10n.duoUnavailable);
+          },
+        );
+      }
+    }
     if (_memory?.read<bool>('player/open') == true) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _memory?.read<bool>('player/open') != true) return;
@@ -321,6 +381,12 @@ class _AppShellState extends State<AppShell> {
         _restorePlayer();
       });
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _duo?.localeTag = Localizations.localeOf(context).toLanguageTag();
   }
 
   @override
@@ -362,6 +428,7 @@ class _AppShellState extends State<AppShell> {
     FocusManager.instance.removeLateKeyEventHandler(_handleKeyboardShortcut);
     widget.openLink?.removeListener(_openLink);
     _cancelPlayerRestore();
+    _duo?.dispose();
     _options?.dispose();
     _dockCollapsed.dispose();
     _menuProgress.dispose();

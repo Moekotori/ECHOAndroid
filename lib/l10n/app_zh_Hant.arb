@@ -2584,5 +2584,18 @@
   "reshuffleQueue": "重新隨機",
   "lockQueueEdits": "鎖定佇列編輯",
   "unlockQueueEdits": "解除佇列編輯鎖定",
-  "originalQueueOrder": "原始佇列順序"
+  "originalQueueOrder": "原始佇列順序",
+  "duoLyrics": "雙螢幕歌詞",
+  "duoUnavailable": "下螢幕暫時無法使用，已返回單螢幕",
+  "duoWaiting": "等待播放",
+  "duoExit": "退出雙螢幕",
+  "duoControls": "↑↓  選擇     A  播放     B  返回     X  播放 / 暫停     L/R  切歌     ←→  快轉倒轉 5 秒",
+  "duoQueueFailed": "佇列同步失敗，點此重試",
+  "duoEmpty": "佇列為空",
+  "duoChooseSong": "退出雙螢幕後，在曲庫中選擇歌曲",
+  "duoSyncing": "正在同步播放狀態",
+  "duoToggleTimeout": "播放狀態確認逾時，請檢查實際播放狀態",
+  "duoQueueChanged": "佇列有變化，正在重新同步",
+  "duoActionFailed": "操作未完成，請重試",
+  "duoTimeout": "連線逾時，請檢查播放狀態"
 }

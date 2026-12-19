@@ -22,6 +22,7 @@ import '../../design/cover_tint.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/sheet_pull.dart';
+import '../duo/duo_display.dart';
 import '../library/track.dart';
 import '../lyrics/backdrops/ambient_backdrop.dart';
 import '../lyrics/backdrops/poster_palette.dart';
@@ -357,8 +358,14 @@ class PlayerPageConfig {
 }
 
 class PlayerPage extends StatefulWidget {
-  const PlayerPage({super.key, required this.config, this.route});
+  const PlayerPage({
+    super.key,
+    required this.config,
+    this.route,
+    this.displayOnly = false,
+  });
   final PlayerPageConfig config;
+  final bool displayOnly;
 
   /// 承载这一页的路由；下拉时通知它露出背后的外壳。不经路由直接放置时为空。
   final PlayerPageRoute? route;
@@ -592,7 +599,12 @@ class _PlayerPageState extends State<PlayerPage>
   void _syncClock() {
     if (!mounted) return;
     _clock?.active =
-        _canTick && (_coverLine || _ownsPage || _splitLyrics || _lyricsT > 0);
+        _canTick &&
+        (widget.displayOnly ||
+            _coverLine ||
+            _ownsPage ||
+            _splitLyrics ||
+            _lyricsT > 0);
   }
 
   void _syncPage() {
@@ -800,6 +812,17 @@ class _PlayerPageState extends State<PlayerPage>
     final split = !ownsPage && useLandscapeLayout(context, minWidth: 520);
     final clock = _clock;
 
+    if (widget.displayOnly) {
+      return DuoDisplay(
+        track: track,
+        clock: clock,
+        lines: _lines,
+        loading: _lyricsLoading,
+        style: look.style.ownsPlayer
+            ? LyricsAppearance.styles.first
+            : look.style,
+      );
+    }
     if (track == null || clock == null) return const SizedBox.shrink();
     // 换歌时封面色过渡九百毫秒，逐帧变化的只有强调色和少数背景。整页和歌词用目标
     // 色相直接取色（歌词在同一刻换成新歌的，不必跟着渐变）；背景和旧版样式的

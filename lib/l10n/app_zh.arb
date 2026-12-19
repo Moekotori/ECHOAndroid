@@ -2584,5 +2584,18 @@
   "reshuffleQueue": "重新随机",
   "lockQueueEdits": "锁定队列编辑",
   "unlockQueueEdits": "解锁队列编辑",
-  "originalQueueOrder": "原始队列顺序"
+  "originalQueueOrder": "原始队列顺序",
+  "duoLyrics": "双屏歌词",
+  "duoUnavailable": "下屏暂不可用，已返回单屏",
+  "duoWaiting": "等待播放",
+  "duoExit": "退出双屏",
+  "duoControls": "↑↓  选择     A  播放     B  返回     X  播放 / 暂停     L/R  切歌     ←→  快进退 5 秒",
+  "duoQueueFailed": "队列同步失败，点此重试",
+  "duoEmpty": "队列为空",
+  "duoChooseSong": "退出双屏后，在曲库中选择歌曲",
+  "duoSyncing": "正在同步播放状态",
+  "duoToggleTimeout": "播放状态确认超时，请检查实际播放状态",
+  "duoQueueChanged": "队列有变化，正在重新同步",
+  "duoActionFailed": "操作未完成，请重试",
+  "duoTimeout": "连接超时，请检查播放状态"
 }
