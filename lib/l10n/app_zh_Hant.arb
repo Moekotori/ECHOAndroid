@@ -1860,6 +1860,7 @@
   "playlistContainsSome": "已有 {count} 首",
   "playlistAddSongs": "新增歌曲",
   "playlistSelectSongs": "選擇歌曲",
+  "libraryMultiSelect": "多選",
   "playlistRemoveCount": "移除 {count} 首",
   "playlistRemovedCount": "已移除 {count} 首",
   "playlistAddCount": "加入 {count} 首",

@@ -1733,6 +1733,7 @@
   "playlistContainsSome": "{count} 曲は追加済み",
   "playlistAddSongs": "曲を追加",
   "playlistSelectSongs": "選択した曲",
+  "libraryMultiSelect": "複数選択",
   "playlistRemoveCount": "{count} 曲を削除",
   "playlistRemovedCount": "{count} 曲を削除しました",
   "playlistAddCount": "{count} 曲を追加",

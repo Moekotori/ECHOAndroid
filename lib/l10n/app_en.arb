@@ -3085,6 +3085,7 @@
   },
   "playlistAddSongs": "Add songs",
   "playlistSelectSongs": "Select songs",
+  "libraryMultiSelect": "Select",
   "playlistRemoveCount": "{count, plural, one{Remove {count} track} other{Remove {count} tracks}}",
   "@playlistRemoveCount": {
     "placeholders": {

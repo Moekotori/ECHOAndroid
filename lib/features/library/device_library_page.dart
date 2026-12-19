@@ -5,6 +5,7 @@ import '../../design/sort_motion.dart';
 import '../../design/remembered_scroll.dart';
 
 import '../../design/page_memory.dart';
+import '../../design/page_surface.dart';
 
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +40,7 @@ import 'device_album_catalog.dart';
 import 'device_folders_page.dart';
 import 'device_playlist_actions.dart';
 import 'device_playlist_order_page.dart';
+import 'device_track_selection.dart';
 import 'device_track.dart';
 import 'folder_heading.dart';
 import 'pc_library_folders.dart';
@@ -803,12 +805,24 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     selected.clear();
   });
 
-  /// 能多选的列表（全部歌曲、我喜欢、可编辑歌单）里，长按曲目直接进入多选并选中它。
+  /// 选曲器只返回一首。文件夹可批量加入歌单，移除只针对可编辑歌单的成员。
   bool get _canSelect =>
       widget.onSelectTrack == null &&
       (_allSongs ||
           _kind == LocalCollectionKind.liked ||
-          widget.entry?.editable == true);
+          _folderId != null ||
+          _editablePlaylist != null);
+
+  LocalCollectionEntry? get _editablePlaylist =>
+      widget.parent == LocalCollectionParent.playlist &&
+          widget.entry?.editable == true
+      ? widget.entry
+      : null;
+
+  void _startSelection() => setState(() {
+    selecting = true;
+    selected.clear();
+  });
 
   void _selectFrom(Track track, Object key) {
     HapticFeedback.mediumImpact();
@@ -948,10 +962,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           unawaited(_addSongs(entry));
         }
       case PlaylistAction.select:
-        setState(() {
-          selecting = true;
-          selected.clear();
-        });
+        _startSelection();
       case PlaylistAction.order:
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -1023,49 +1034,29 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     }
   }
 
-  Widget _selectionBar(AppLocalizations l10n, LocalCollectionEntry? entry) {
-    final c = EchoColors.of(context);
-    final ink = selected.isEmpty ? c.fg3 : c.fg;
-    Widget action(IconData icon, String label, VoidCallback onTap) =>
-        EchoIconButton(
-          icon: icon,
-          label: label,
-          iconSize: 22,
-          color: ink,
-          onTap: selected.isEmpty ? null : onTap,
-        );
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              l10n.playlistSelectedCount(selected.length),
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: c.fg,
-              ),
-            ),
+  Widget _selectionHeader(double top) {
+    final playlist = _editablePlaylist;
+    return PinnedHeaderSliver(
+      child: FrostedBar(
+        frost: _frost,
+        child: Padding(
+          padding: EdgeInsets.only(top: top),
+          child: DeviceTrackSelectionBar(
+            count: selected.length,
+            onAdd: _addSelected,
+            onRemove: playlist == null ? null : () => _removeSelected(playlist),
+            onEdit: _editSelectedTags,
+            onCancel: _endSelection,
           ),
-          action(Icons.playlist_add_rounded, l10n.addToPlaylist, _addSelected),
-          if (entry?.editable == true)
-            action(
-              Icons.playlist_remove_rounded,
-              l10n.libraryRemoveFromPlaylist,
-              () => _removeSelected(entry!),
-            ),
-          action(Icons.edit_outlined, l10n.editTags, _editSelectedTags),
-          EchoIconButton(
-            icon: Icons.close_rounded,
-            label: l10n.cancel,
-            iconSize: 22,
-            onTap: _endSelection,
-          ),
-        ],
+        ),
       ),
     );
   }
+
+  Widget _selectButton(AppLocalizations l10n) => TrackSelectionButton(
+    label: l10n.libraryMultiSelect,
+    onTap: _startSelection,
+  );
 
   /// 首页标签：顺序和显示与否来自设置「曲库 · 曲库标签」，见 [LibraryTabLayout]。
   List<LocalCollectionKind> _tabs = [
@@ -1073,7 +1064,6 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   ];
   static const _bar = 52.0,
       _searchRow = SearchRevealRow.extent,
-      _selectRow = 48.0,
       _scanRow = 26.0;
 
   void _selectKind(LocalCollectionKind kind) {
@@ -1107,7 +1097,6 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   Future<void> _moreActions() async {
     final l10n = context.l10n;
     final playlists = _kind == LocalCollectionKind.playlists;
-    final canSelect = _allSongs || _kind == LocalCollectionKind.liked;
     final action = await showActionSheet<String>(
       context,
       title: l10n.localLibrary,
@@ -1118,7 +1107,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           ('files', Icons.description_outlined, l10n.libraryFileList),
           ('m3u', Icons.file_download_outlined, l10n.playlistM3uImport),
         ],
-        if (canSelect)
+        if (_canSelect && !selecting)
           ('select', Icons.checklist_rounded, l10n.playlistSelectSongs),
         ('unified', Icons.travel_explore_rounded, l10n.libraryUnifiedSearch),
         if (_scanning && _scan?.id != null)
@@ -1140,10 +1129,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       case 'm3u':
         unawaited(importM3uPlaylist(context));
       case 'select':
-        setState(() {
-          selecting = true;
-          selected.clear();
-        });
+        _startSelection();
       case 'unified':
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -1163,7 +1149,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   }
 
   /// 曲库首页的页头：吸顶毛玻璃，一行标签 + 排序 / 搜索 / 更多，
-  /// 搜索框和多选栏按需展开。与 [LibraryPage] 的页头同一套做法。
+  /// 搜索框按需展开。与 [LibraryPage] 的页头同一套做法。
   Widget _rootHeader(
     AppLocalizations l10n,
     Map<LocalCollectionKind, String> labels,
@@ -1173,11 +1159,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     return SliverPersistentHeader(
       pinned: true,
       delegate: FrostedHeaderDelegate(
-        extent:
-            top +
-            _bar +
-            (selecting ? _selectRow : 0) +
-            (_scanning ? _scanRow : 0),
+        extent: top + _bar + (_scanning ? _scanRow : 0),
         grow: _reveal,
         growExtent: _searchRow,
         frost: _frost,
@@ -1257,13 +1239,6 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                   maxLength: 256,
                 ),
               ),
-              Presence(
-                visible: selecting,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: _selectionBar(l10n, null),
-                ),
-              ),
             ],
           ),
         ),
@@ -1310,7 +1285,17 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (!selecting && !_blank(true))
-            Text(status, style: TextStyle(fontSize: 12.5, color: c.fg3)),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    status,
+                    style: TextStyle(fontSize: 12.5, color: c.fg3),
+                  ),
+                ),
+                if (_canSelect && _tracks.isNotEmpty) _selectButton(l10n),
+              ],
+            ),
           if (_error != null) link(l10n.retry, _reload),
           if (_scanError != null && _allSongs)
             Padding(
@@ -1453,7 +1438,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       persist: _memory != null && _query.isEmpty,
       loadMore: next == null ? null : () => _load(more: next),
     );
-    return _buildPage(context);
+    // 根页由 TabNavigator 铺底。推入的详情页没有 Scaffold，滑动时也要遮住下层列表。
+    final page = _buildPage(context);
+    return _root ? page : PageSurface(child: page);
   }
 
   Widget _buildPage(BuildContext context) => ValueListenableBuilder<bool>(
@@ -1533,6 +1520,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                         ),
                       ),
                     ),
+                    if (!selecting && _tracks.isNotEmpty) _selectButton(l10n),
                     if (_choices.containsKey(_kind))
                       EchoIconButton(
                         label: l10n.libraryOriginalOrder,
@@ -1784,11 +1772,13 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       physics: canPull ? const AlwaysScrollableScrollPhysics() : null,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       slivers: [
-        // 没有固定页头的子页：快照放最前，盖在各行之上。
-        if (!_root && !_folderView) SortGhosts.sliver(motion: _sortMotion),
+        if (_root)
+          _rootHeader(l10n, labels, bottomSearch)
+        else if (_folderView)
+          _folderHeader(l10n),
+        if (selecting) _selectionHeader(_root || _folderView ? 0 : padding.top),
+        SortGhosts.sliver(motion: _sortMotion),
         if (_root) ...[
-          _rootHeader(l10n, labels, bottomSearch),
-          SortGhosts.sliver(motion: _sortMotion),
           if (_kind == LocalCollectionKind.folders && remote != null)
             PcLibraryFolders(
               remote: remote,
@@ -1796,81 +1786,86 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
               library: widget.library,
             ),
           SliverToBoxAdapter(child: _rootStatus(l10n, status)),
-        ] else if (_folderView) ...[
-          _folderHeader(l10n),
-          SortGhosts.sliver(motion: _sortMotion),
-          SliverToBoxAdapter(child: _folderSummary(l10n, status)),
-        ] else
+        ] else if (_folderView)
+          SliverToBoxAdapter(child: _folderSummary(l10n, status))
+        else
           SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(20, padding.top + 12, 20, 12),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                selecting ? 0 : padding.top + 12,
+                20,
+                12,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      if (!_root)
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(end: 2),
-                          child: EchoIconButton(
-                            icon: Icons.chevron_left_rounded,
-                            iconSize: 32,
-                            label: l10n.back,
-                            onTap: () => Navigator.of(context).maybePop(),
+                  if (!selecting)
+                    Row(
+                      children: [
+                        if (!_root)
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(end: 2),
+                            child: EchoIconButton(
+                              icon: Icons.chevron_left_rounded,
+                              iconSize: 32,
+                              label: l10n.back,
+                              onTap: () => Navigator.of(context).maybePop(),
+                            ),
+                          ),
+                        Expanded(
+                          child: Text(
+                            _entryTitle ??
+                                (widget.parent ==
+                                            LocalCollectionParent.folder &&
+                                        entry?.title.isEmpty == true
+                                    ? l10n.libraryRootFolder
+                                    : entry?.title) ??
+                                homeTitle ??
+                                l10n.localLibrary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -.3,
+                              color: c.fg,
+                            ),
                           ),
                         ),
-                      Expanded(
-                        child: Text(
-                          _entryTitle ??
-                              (widget.parent == LocalCollectionParent.folder &&
-                                      entry?.title.isEmpty == true
-                                  ? l10n.libraryRootFolder
-                                  : entry?.title) ??
-                              homeTitle ??
-                              l10n.localLibrary,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -.3,
-                            color: c.fg,
+                        if (_canSelect && _tracks.isNotEmpty)
+                          _selectButton(l10n),
+                        if (entry != null && _canManagePlaylist(entry))
+                          EchoIconButton(
+                            icon: Icons.more_horiz_rounded,
+                            label: l10n.moreActions,
+                            onTap: () => _playlistActions(entry),
                           ),
-                        ),
-                      ),
-                      if (entry != null &&
-                          _canManagePlaylist(entry) &&
-                          !selecting)
-                        EchoIconButton(
-                          icon: Icons.more_horiz_rounded,
-                          label: l10n.moreActions,
-                          onTap: () => _playlistActions(entry),
-                        ),
-                      if (_scopedSongs && _choices.containsKey(_kind))
-                        EchoIconButton(
-                          label: l10n.libraryOriginalOrder,
-                          icon: Icons.restore_rounded,
-                          onTap: () {
-                            _rememberOptions(_kind, null);
-                            _playRequest++;
-                            _reload();
-                          },
-                        ),
-                      if (_allSongs ||
-                          _albumGrid ||
-                          _groupList ||
-                          _playlistList ||
-                          _scopedSongs)
-                        LibraryBrowseButton(
-                          active:
-                              (_scopedSongs && _choices.containsKey(_kind)) ||
-                              _browse.filtered ||
-                              _browse.sort != _defaultSort ||
-                              _browse.descending,
-                          onTap: _browseOptions,
-                        ),
-                    ],
-                  ),
+                        if (_scopedSongs && _choices.containsKey(_kind))
+                          EchoIconButton(
+                            label: l10n.libraryOriginalOrder,
+                            icon: Icons.restore_rounded,
+                            onTap: () {
+                              _rememberOptions(_kind, null);
+                              _playRequest++;
+                              _reload();
+                            },
+                          ),
+                        if (_allSongs ||
+                            _albumGrid ||
+                            _groupList ||
+                            _playlistList ||
+                            _scopedSongs)
+                          LibraryBrowseButton(
+                            active:
+                                (_scopedSongs && _choices.containsKey(_kind)) ||
+                                _browse.filtered ||
+                                _browse.sort != _defaultSort ||
+                                _browse.descending,
+                            onTap: _browseOptions,
+                          ),
+                      ],
+                    ),
                   const SizedBox(height: 8),
                   EchoSearchField(
                     controller: _search,
@@ -1878,10 +1873,6 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                     onChanged: _onQueryChanged,
                     autofocus: widget.focusSearch,
                     maxLength: 256,
-                  ),
-                  Presence(
-                    visible: selecting,
-                    child: _selectionBar(l10n, entry),
                   ),
                   if (_kind == LocalCollectionKind.playlists)
                     Wrap(
@@ -2229,40 +2220,41 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             child: content,
           )
         : content;
-    if (selecting || _tracks.isEmpty) return list;
-    final current = player.track;
+    // 多选时只隐藏浮钮，保留滚动列表和长按时所在的位置。
+    final showJump = !selecting && _tracks.isNotEmpty;
+    final current = showJump ? player.track : null;
     final index = current == null ? -1 : _tracks.indexOf(current);
     return Stack(
       children: [
         list,
         // 键盘高度和搜索开关只由浮钮这一块订阅。
-        ValueListenableBuilder<bool>(
-          valueListenable: _searchOpen,
-          builder: (context, searching, _) {
-            final bottom =
-                padding.bottom + MediaQuery.viewInsetsOf(context).bottom;
-            return Positioned(
-              right: 14,
-              bottom: bottom + 12,
-              child: ListJumpButtons(
-                scroll: _scroll,
-                list: _trackList,
-                itemExtent: TrackTile.extent,
-                current: index < 0 ? null : index,
-                reveal: index < 0 && current != null && _next != null
-                    ? _revealCurrent
-                    : null,
-                topInset:
-                    padding.top +
-                    (_root || _folderView ? _bar : 0) +
-                    (_root && _scanning ? _scanRow : 0) +
-                    (searching && (_root || _folderView) ? _searchRow : 0) +
-                    (_root && selecting ? _selectRow : 0),
-                bottomInset: bottom,
-              ),
-            );
-          },
-        ),
+        if (showJump)
+          ValueListenableBuilder<bool>(
+            valueListenable: _searchOpen,
+            builder: (context, searching, _) {
+              final bottom =
+                  padding.bottom + MediaQuery.viewInsetsOf(context).bottom;
+              return Positioned(
+                right: 14,
+                bottom: bottom + 12,
+                child: ListJumpButtons(
+                  scroll: _scroll,
+                  list: _trackList,
+                  itemExtent: TrackTile.extent,
+                  current: index < 0 ? null : index,
+                  reveal: index < 0 && current != null && _next != null
+                      ? _revealCurrent
+                      : null,
+                  topInset:
+                      padding.top +
+                      (_root || _folderView ? _bar : 0) +
+                      (_root && _scanning ? _scanRow : 0) +
+                      (searching && (_root || _folderView) ? _searchRow : 0),
+                  bottomInset: bottom,
+                ),
+              );
+            },
+          ),
       ],
     );
   }
