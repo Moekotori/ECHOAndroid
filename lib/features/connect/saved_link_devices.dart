@@ -64,18 +64,35 @@ class SavedLinkDevices {
 
   /// 电脑换了地址（路由器重新分配 IP）：记录和配对凭据一起搬到新地址，不用重新配对。
   /// 读不到旧凭据时返回 null，交给正常的配对流程。
-  Future<SavedLinkDevice?> move(SavedLinkDevice entry, Uri origin) async {
+  Future<SavedLinkDevice?> move(
+    SavedLinkDevice entry,
+    Uri origin, {
+    required bool Function() current,
+  }) async {
     if (entry.origin == origin) return entry;
+    // 换设备、忘记电脑或新地址已被占用时，保留原有记录和授权。
+    bool canMove() {
+      if (!current()) return false;
+      final devices = entries;
+      return !devices.any((item) => item.origin == origin) &&
+          devices.any(
+            (item) =>
+                item.origin == entry.origin &&
+                item.deviceId == entry.deviceId &&
+                item.role == entry.role,
+          );
+    }
+
     if (entry.paired) {
       try {
         final credential = await credentials.load(entry.origin);
-        if (credential == null) return null;
+        if (credential == null || !canMove()) return null;
         await credentials.save(origin, credential);
-        await credentials.remove(entry.origin);
       } on Object {
         return null;
       }
     }
+    if (!canMove()) return null;
     final next = SavedLinkDevice(
       origin,
       entry.name,
@@ -87,12 +104,17 @@ class SavedLinkDevices {
       _key,
       jsonEncode([
         for (final item in entries)
-          if (item.origin == entry.origin)
-            next.toJson()
-          else if (item.origin != origin)
-            item.toJson(),
+          if (item.origin == entry.origin) next.toJson() else item.toJson(),
       ]),
     );
+    if (entry.paired) {
+      // 新记录已生效。旧地址清理失败也不退回已迁走的地址。
+      try {
+        await credentials.remove(entry.origin);
+      } on Exception {
+        // 原生存储不可用时保留新地址和已保存的授权。
+      }
+    }
     return next;
   }
 

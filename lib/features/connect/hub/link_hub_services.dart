@@ -67,9 +67,10 @@ String peerSubtitle(BuildContext context, LinkPeer peer) {
 String? linkAddLabel(BuildContext context, LinkAddResult result, String name) {
   final l10n = context.l10n;
   return switch (result) {
-    LinkAddResult.connected => null,
+    LinkAddResult.connected || LinkAddResult.superseded => null,
     LinkAddResult.needsPairing => l10n.linkPairRequired,
     LinkAddResult.pairingRejected => l10n.linkPairExpired,
+    LinkAddResult.accessDenied => l10n.linkTestAuthorizeAgain,
     LinkAddResult.localNetworkDenied => l10n.castLocalNetworkPermission,
     LinkAddResult.invalid => l10n.computerAddressHint,
     LinkAddResult.unreachable => l10n.deviceUnreachable(name),

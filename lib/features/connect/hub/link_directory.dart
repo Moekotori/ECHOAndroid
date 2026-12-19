@@ -6,11 +6,15 @@ import 'hub_models.dart';
 enum LinkAddResult {
   connected,
 
+  /// 已换设备或取消连接，旧请求无需提示。
+  superseded,
+
   /// 电脑要求授权：需要电脑生成的配对链接。
   needsPairing,
 
   /// 配对链接无效或已过期。
   pairingRejected,
+  accessDenied,
   localNetworkDenied,
   unreachable,
   invalid,

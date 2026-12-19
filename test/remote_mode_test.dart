@@ -140,8 +140,40 @@ void main() {
     remote.open(session, sample: false);
     await tester.pump();
     expect(remote.requiresPairing, isTrue);
+    remote.setForeground(false);
+    remote.setForeground(true);
     await tester.pump(const Duration(seconds: 16));
     expect(requests, 1);
+  });
+
+  testWidgets('只读电脑拒绝授权后停止轮询和前台重试', (tester) async {
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    var requests = 0;
+    final session = CompanionSession(
+      LinkTarget.discovered(
+        Uri.parse('http://192.168.1.2'),
+        LinkRole.libraryOnly,
+      ),
+      client: MockClient((_) async {
+        if (++requests > 1) return http.Response('{}', 403);
+        return http.Response(
+          '{"device":{"name":"PC"},"capabilities":{"playbackControl":false}}',
+          200,
+        );
+      }),
+    );
+    remote.open(session, sample: false);
+    await tester.pump();
+    expect(remote.connectedDevice?.name, 'PC');
+    await tester.pump(const Duration(seconds: 8));
+    expect(remote.hasError, isTrue);
+    await tester.pump(const Duration(seconds: 8));
+    remote.setForeground(false);
+    remote.setForeground(true);
+    await tester.pump();
+    expect(requests, 2);
+    remote.disconnect();
   });
 
   test('遥控模式归会话所有：点播送到电脑，断开后复位', () async {

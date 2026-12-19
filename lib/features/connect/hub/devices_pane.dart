@@ -132,7 +132,7 @@ class _DevicesPaneState extends State<DevicesPane> {
 
   Future<void> _connect(LinkPeer peer) async {
     final result = await _dir.connect(peer.id);
-    if (!mounted) return;
+    if (!mounted || result == LinkAddResult.superseded) return;
     // 连接时会暂停搜索；页面还在前台就接着搜，其他电脑留在列表里。
     if (_visible) _dir.rescan();
     if (result == LinkAddResult.needsPairing) {
@@ -219,8 +219,10 @@ class _DevicesPaneState extends State<DevicesPane> {
       if (peer.state != PeerState.connected) {
         final result = await _dir.connect(id);
         if (!mounted) return;
-        if (linkAddLabel(context, result, peer.name) case final message?) {
-          showEchoToast(context, message);
+        if (result != LinkAddResult.connected) {
+          if (linkAddLabel(context, result, peer.name) case final message?) {
+            showEchoToast(context, message);
+          }
           return;
         }
       }

@@ -240,13 +240,9 @@ class _PairingBodyState extends State<_PairingBody> {
     setState(() {
       _busy = false;
       _error = switch (result) {
-        LinkAddResult.localNetworkDenied => l10n.castLocalNetworkPermission,
-        LinkAddResult.needsPairing when _manual => l10n.linkPairRequired,
-        LinkAddResult.pairingRejected ||
-        LinkAddResult.needsPairing => l10n.linkPairExpired,
-        LinkAddResult.invalid =>
-          _manual ? l10n.computerAddressHint : l10n.linkPairNeedLink,
-        _ => l10n.deviceUnreachable(name),
+        LinkAddResult.needsPairing when !_manual => l10n.linkPairExpired,
+        LinkAddResult.invalid when !_manual => l10n.linkPairNeedLink,
+        _ => linkAddLabel(context, result, name),
       };
     });
   }

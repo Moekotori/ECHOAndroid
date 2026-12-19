@@ -19,12 +19,14 @@ void main() {
   late Completer<bool> prompt;
   late bool granted;
   var requests = 0;
+  var status = 200;
   final paths = <String>[];
 
   setUp(() {
     granted = false;
     prompt = Completer<bool>();
     requests = 0;
+    status = 200;
     paths.clear();
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'hasLocalNetworkAccess') {
@@ -64,7 +66,7 @@ void main() {
           }
           return http.Response(
             '{"device":{"name":"PC"},"playback":{"state":"idle","positionMs":0,"durationMs":0}}',
-            200,
+            status,
           );
         }),
       ),
@@ -114,6 +116,70 @@ void main() {
     expect(paths, isEmpty);
     prompt.complete(true);
     expect(await result, LinkAddResult.connected);
+    expect(paths, ['/echo-link/v1/status']);
+  });
+
+  test('搜索中权限被撤销，拒绝后停搜，设置授权后重新搜索', () async {
+    granted = true;
+    directory.rescan();
+    await pumpEventQueue();
+    expect(directory.scanning, isTrue);
+    granted = false;
+    prompt.complete(false);
+    expect(
+      await directory.connect(directory.peers.single.id),
+      LinkAddResult.localNetworkDenied,
+    );
+    expect(directory.scanning, isFalse);
+    expect(directory.permissionRequired, isTrue);
+    granted = true;
+    directory.restore();
+    await pumpEventQueue();
+    expect(directory.permissionRequired, isFalse);
+    expect(directory.scanning, isTrue);
+    expect(requests, 1);
+    expect(paths, isEmpty);
+  });
+
+  test('配对后首次读取失败，重试先申请权限并沿用已换取的授权', () async {
+    granted = true;
+    status = 503;
+    expect(await directory.add(pairing), LinkAddResult.unreachable);
+    status = 200;
+    granted = false;
+    final retry = directory.connect(directory.peers.single.id);
+    await pumpEventQueue();
+    expect(requests, 1);
+    expect(paths, ['/echo-link/v2/pair', '/echo-link/v2/status']);
+    prompt.complete(true);
+    expect(await retry, LinkAddResult.connected);
+    expect(await directory.add(pairing), LinkAddResult.connected);
+    expect(paths, [
+      '/echo-link/v2/pair',
+      '/echo-link/v2/status',
+      '/echo-link/v2/status',
+    ]);
+  });
+
+  test('电脑拒绝访问时明确告知用户，和手机缺少权限分开处理', () async {
+    granted = true;
+    status = 403;
+    expect(await directory.add('192.168.2.10'), LinkAddResult.accessDenied);
+    expect(directory.permissionRequired, isFalse);
+    expect(requests, 0);
+  });
+
+  test('确认权限前已切到另一台电脑，旧配对不再发出或报错', () async {
+    final first = directory.add(pairing);
+    await pumpEventQueue();
+    expect(requests, 1);
+    expect(
+      await directory.add('https://music.example'),
+      LinkAddResult.connected,
+    );
+    prompt.complete(true);
+    expect(await first, LinkAddResult.superseded);
+    expect(directory.connected?.id, 'https://music.example');
     expect(paths, ['/echo-link/v1/status']);
   });
 

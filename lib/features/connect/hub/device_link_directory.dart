@@ -43,9 +43,6 @@ class DeviceLinkDirectory extends LinkDirectory {
   bool _resumeDiscovery = false;
   bool _permissionRequired = false;
 
-  /// 正在把已保存的电脑搬到新地址，期间不重复触发。
-  bool _relocating = false;
-
   static String _key(Uri origin) => origin.toString();
 
   @override
@@ -64,7 +61,10 @@ class DeviceLinkDirectory extends LinkDirectory {
     try {
       if (await access.hasLocalNetworkAccess(origin: origin)) {
         // 公网地址能访问不代表局域网已获授权。
-        if (origin == null && current()) {
+        final lanGranted =
+            origin == null ||
+            (_permissionRequired && await access.hasLocalNetworkAccess());
+        if (lanGranted && current()) {
           _setPermissionRequired(false);
           onNetworkGranted?.call();
         }
@@ -86,13 +86,19 @@ class DeviceLinkDirectory extends LinkDirectory {
   void _setPermissionRequired(bool value) {
     if (_permissionRequired == value || _disposed) return;
     _permissionRequired = value;
+    if (value && scanning) {
+      pause();
+      _resumeDiscovery = true;
+      return;
+    }
     notifyListeners();
   }
 
   @override
   List<LinkPeer> get peers {
     final out = <String, LinkPeer>{};
-    for (final entry in saved?.entries ?? const <SavedLinkDevice>[]) {
+    final entries = saved?.entries ?? const <SavedLinkDevice>[];
+    for (final entry in entries) {
       final key = _key(entry.origin);
       out[key] = LinkPeer(
         id: key,
@@ -107,14 +113,18 @@ class DeviceLinkDirectory extends LinkDirectory {
     for (final device in _found) {
       var key = _key(device.origin);
       var known = out[key];
+      // DHCP 可能把旧地址分给另一台电脑。不能将旧名称和配对状态套在新设备上。
+      final conflict =
+          known != null && entries.any((e) => _conflicts(e, device));
+      if (conflict) known = null;
       // 换了地址的已保存电脑并进原来那一行，显示新地址，仍算已配对。
-      if (known == null) {
-        if (_savedAt(device) case final entry?) {
+      if (known == null && !conflict) {
+        if (_savedAt(device, entries) case final entry?) {
           key = _key(entry.origin);
           known = out[key];
         }
       }
-      final state = _needsPairing(device) && known?.paired != true
+      final state = conflict || (_needsPairing(device) && known?.paired != true)
           ? PeerState.discovered
           : PeerState.available;
       out[key] =
@@ -136,7 +146,7 @@ class DeviceLinkDirectory extends LinkDirectory {
           ? PeerState.connected
           : remote.busy
           ? PeerState.connecting
-          : remote.requiresPairing
+          : remote.requiresPairing || !active.canRetryConnect
           ? PeerState.discovered
           : PeerState.offline;
       out[key] = LinkPeer(
@@ -161,13 +171,21 @@ class DeviceLinkDirectory extends LinkDirectory {
       device.requiresPairing && device.role == LinkRole.player;
 
   static bool _sameDevice(SavedLinkDevice entry, DiscoveredLinkDevice device) =>
-      entry.deviceId != null &&
+      entry.deviceId?.isNotEmpty == true &&
       entry.deviceId == device.id &&
       entry.role == device.role;
 
+  static bool _conflicts(SavedLinkDevice entry, DiscoveredLinkDevice device) =>
+      entry.origin == device.origin &&
+      entry.deviceId?.isNotEmpty == true &&
+      device.txt['deviceid']?.isNotEmpty == true &&
+      entry.deviceId != device.id;
+
   /// 局域网里这台电脑对应的已保存记录，但记录里还是旧地址。
-  SavedLinkDevice? _savedAt(DiscoveredLinkDevice device) {
-    final entries = saved?.entries ?? const <SavedLinkDevice>[];
+  SavedLinkDevice? _savedAt(
+    DiscoveredLinkDevice device,
+    List<SavedLinkDevice> entries,
+  ) {
     if (entries.any((e) => e.origin == device.origin)) return null;
     return entries
         .where((e) => e.origin != device.origin && _sameDevice(e, device))
@@ -177,23 +195,12 @@ class DeviceLinkDirectory extends LinkDirectory {
   /// 已保存的电脑在局域网里出现在了别的地址（旧地址没再出现）。
   DiscoveredLinkDevice? _movedTo(SavedLinkDevice entry) {
     if (_found.any((d) => d.origin == entry.origin)) return null;
-    return _found
-        .where((d) => d.origin != entry.origin && _sameDevice(entry, d))
-        .firstOrNull;
-  }
-
-  /// 把已保存的电脑和凭据搬到新地址后连接。凭据读不到时返回 null。
-  Future<LinkAddResult?> _relocate(SavedLinkDevice entry, Uri origin) async {
-    final store = saved;
-    if (store == null || _relocating) return null;
-    _relocating = true;
-    try {
-      final moved = await store.move(entry, origin);
-      if (moved == null || _disposed) return null;
-      return await _open(moved.target);
-    } finally {
-      _relocating = false;
+    final moved = _found.where((d) => _sameDevice(entry, d)).firstOrNull;
+    if (moved == null ||
+        _savedAt(moved, saved!.entries)?.origin != entry.origin) {
+      return null;
     }
+    return moved;
   }
 
   @override
@@ -227,6 +234,16 @@ class DeviceLinkDirectory extends LinkDirectory {
     var waiting = origin != null && !_found.any((d) => d.origin == origin);
     _discovery = discover().listen((devices) {
       _found = devices;
+      // 续连失败后才收到新设备的公告，取消原地址上的静默重试。
+      if (active != null &&
+          active.target.useSavedCredential &&
+          identical(remote.companion, active) &&
+          remote.hasError &&
+          remote.connectedDevice == null &&
+          !remote.busy &&
+          _addressConflict(active.target.origin)) {
+        remote.disconnect();
+      }
       _maybeReconnect();
       if (waiting && devices.any((d) => d.origin == origin)) {
         waiting = false;
@@ -266,7 +283,7 @@ class DeviceLinkDirectory extends LinkDirectory {
       if (remote.connectedDevice == null &&
           remote.hasSession &&
           remote.hasError &&
-          !remote.requiresPairing) {
+          remote.canAutoReconnect) {
         rescan();
       }
       return;
@@ -287,15 +304,16 @@ class DeviceLinkDirectory extends LinkDirectory {
   /// 上次的电脑换了地址时，搬过去再连（包括启动续连正打在旧地址上的情况）。
   void _maybeReconnect() {
     final last = saved?.reconnectTarget;
-    if (last == null || _relocating || _connectionCheck != null) return;
-    if (_movedTo(last) case final moved?) {
+    if (last == null || _connectionCheck != null) return;
+    if (_movedTo(last) != null) {
       final active = remote.companion;
       final stale =
           active != null &&
           active.target.origin == last.origin &&
+          remote.canAutoReconnect &&
           remote.connectedDevice == null;
       if (stale || (!_autoChecked && active == null)) {
-        unawaited(_relocate(last, moved.origin));
+        unawaited(_connectTarget(last.target, entry: last, request: false));
       }
       return;
     }
@@ -320,10 +338,22 @@ class DeviceLinkDirectory extends LinkDirectory {
     return null;
   }
 
+  bool _addressConflict(Uri origin) {
+    if (_found.isEmpty) return false;
+    final entry = saved?.entries.where((e) => e.origin == origin).firstOrNull;
+    return entry != null && _found.any((device) => _conflicts(entry, device));
+  }
+
   /// 连接并等到首个状态读取结束，按结果给出界面提示。
   @override
   Future<LinkAddResult> connect(String id) async {
-    final target = _targetFor(id);
+    final active = remote.companion;
+    // 手动输入的电脑在首次连上前可能只有会话，没有保存记录或发现结果。
+    final target =
+        _targetFor(id) ??
+        (active != null && _key(active.target.origin) == id
+            ? LinkTarget.parse(id)
+            : null);
     if (target == null) return LinkAddResult.unreachable;
     final entry = saved?.entries.where((e) => _key(e.origin) == id).firstOrNull;
     return _connectTarget(target, entry: entry);
@@ -334,30 +364,54 @@ class DeviceLinkDirectory extends LinkDirectory {
     SavedLinkDevice? entry,
     bool request = true,
   }) async {
-    if (_disposed) return LinkAddResult.unreachable;
+    if (_disposed) return LinkAddResult.superseded;
     final moved = entry == null ? null : _movedTo(entry);
-    if (permissions != null) {
-      final check = _connectionCheck = Object();
-      bool current() => identical(check, _connectionCheck);
-      final allowed = await _allowNetwork(
-        origin: moved?.origin ?? target.origin,
-        request: request,
-        current: current,
-      );
-      if (!current()) return LinkAddResult.unreachable;
-      _connectionCheck = null;
-      if (!allowed) return LinkAddResult.localNetworkDenied;
-    }
-    if (entry != null && moved != null) {
-      if (await _relocate(entry, moved.origin) case final result?) {
-        return result;
+    final check = _connectionCheck = Object();
+    bool current() => identical(check, _connectionCheck);
+    try {
+      if (permissions != null) {
+        final allowed = await _allowNetwork(
+          origin: moved?.origin ?? target.origin,
+          request: request,
+          current: current,
+        );
+        if (!current()) return LinkAddResult.superseded;
+        if (!allowed) return LinkAddResult.localNetworkDenied;
       }
+      if (target.pairingId == null &&
+          target.token == null &&
+          _addressConflict(target.origin)) {
+        return LinkAddResult.needsPairing;
+      }
+      if (entry != null && moved != null) {
+        final next = await saved!.move(entry, moved.origin, current: current);
+        if (!current()) return LinkAddResult.superseded;
+        if (next == null) return LinkAddResult.needsPairing;
+        target = next.target;
+      }
+    } finally {
+      if (current()) _connectionCheck = null;
     }
-    if (_disposed) return LinkAddResult.unreachable;
     return _open(target);
   }
 
   Future<LinkAddResult> _open(LinkTarget target) {
+    final active = remote.companion;
+    if (active != null && active.target.origin == target.origin) {
+      final samePairing =
+          target.pairingId != null &&
+          target.pairingId == active.target.pairingId &&
+          target.secret == active.target.secret;
+      final addressOnly = target.pairingId == null && target.token == null;
+      if (samePairing || (addressOnly && (remote.busy || remote.hasError))) {
+        // 配对成功后状态读取仍可能失败。沿用会话中的授权，不能重发一次性链接。
+        if (remote.hasError && active.canRetryConnect) {
+          pause();
+          remote.refresh();
+        }
+        return _outcome(active, pairing: samePairing);
+      }
+    }
     _autoChecked = true;
     pause();
     final next = session(target);
@@ -372,8 +426,8 @@ class DeviceLinkDirectory extends LinkDirectory {
     final done = Completer<LinkAddResult>();
     void check() {
       if (done.isCompleted) return;
-      if (!identical(remote.companion, next)) {
-        done.complete(LinkAddResult.unreachable);
+      if (_disposed || !identical(remote.companion, next)) {
+        done.complete(LinkAddResult.superseded);
       } else if (remote.busy) {
         return;
       } else if (next.currentDevice != null && !remote.hasError) {
@@ -382,6 +436,8 @@ class DeviceLinkDirectory extends LinkDirectory {
         done.complete(
           pairing ? LinkAddResult.pairingRejected : LinkAddResult.needsPairing,
         );
+      } else if (remote.accessDenied) {
+        done.complete(LinkAddResult.accessDenied);
       } else if (remote.hasError) {
         done.complete(LinkAddResult.unreachable);
       }
@@ -394,9 +450,10 @@ class DeviceLinkDirectory extends LinkDirectory {
         const Duration(seconds: 20),
         onTimeout: () {
           // 包括系统凭据读写在内的总时限。只结束仍在等待的这次连接。
-          if (identical(remote.companion, next) && remote.busy) {
-            remote.disconnect();
+          if (_disposed || !identical(remote.companion, next)) {
+            return LinkAddResult.superseded;
           }
+          if (remote.busy) remote.disconnect();
           return LinkAddResult.unreachable;
         },
       );

@@ -39,10 +39,17 @@ class RemoteController extends ChangeNotifier {
   LinkException? _error;
   bool get hasError => _error != null;
   bool get requiresPairing =>
-      _error?.status == 401 || _error?.code == 'credential_missing';
+      _error?.code == 'credential_missing' ||
+      (_error?.status == 401 &&
+          _error?.code != 'invalid_or_expired_event_ticket');
+  bool get accessDenied => _error?.status == 403;
+  bool get canAutoReconnect =>
+      !requiresPairing && !accessDenied && companion?.canRetryConnect != false;
 
   String? errorLabel(AppLocalizations l10n) => switch (_error) {
-    LinkException(code: 'mobileRemoteDisconnected') =>
+    LinkException(
+      code: 'mobileRemoteDisconnected' || 'invalid_or_expired_event_ticket',
+    ) =>
       l10n.remoteConnectionInterrupted,
     LinkException(code: 'mobileNoTrackToResume') => l10n.noTrackToResume,
     LinkException(code: 'mobileTrackChanged') => l10n.remoteTrackChanged,
@@ -183,7 +190,7 @@ class RemoteController extends ChangeNotifier {
       _timer?.cancel();
       _stopWatching();
     }
-    if (value && !busy) refresh();
+    if (value && !busy && canAutoReconnect) refresh();
   }
 
   void refresh() {
@@ -355,7 +362,9 @@ class RemoteController extends ChangeNotifier {
     } finally {
       if (revision == _revision) {
         busy = false;
-        if (_foreground) {
+        if (!canAutoReconnect) {
+          _stopWatching();
+        } else if (_foreground) {
           final session = _session;
           if (session is CompanionSession) {
             if (session.currentDevice?.canControlPlayback == true) {
@@ -392,7 +401,14 @@ class RemoteController extends ChangeNotifier {
         notifyListeners();
       },
       onError: (Object problem) {
-        if (!_foreground || busy || !identical(_session, session)) return;
+        if (!_foreground || !identical(_session, session)) return;
+        // 电脑拒绝授权后会话已停止推送。清掉订阅，手动重连成功后才能重新监听。
+        if (problem is LinkException &&
+            problem.authorizationRejected &&
+            problem.code != 'invalid_or_expired_event_ticket') {
+          _stopWatching();
+        }
+        if (busy) return;
         _reachable = false;
         _error = problem is LinkException
             ? problem

@@ -70,9 +70,13 @@ Future<HttpServer> _pc({
 /// 内存里的配对凭据，代替 Keystore / 钥匙串。
 class _Credentials implements LinkCredentialStore {
   final byOrigin = <String, LinkCredential>{};
+  Completer<void>? loading;
 
   @override
-  Future<LinkCredential?> load(Uri origin) async => byOrigin[origin.origin];
+  Future<LinkCredential?> load(Uri origin) async {
+    await loading?.future;
+    return byOrigin[origin.origin];
+  }
 
   @override
   Future<void> save(Uri origin, LinkCredential credential) async =>
@@ -152,6 +156,57 @@ void main() {
     directory.disconnect(connected.id);
     expect(directory.connected, isNull);
     expect(remote.hasSession, isFalse);
+  });
+
+  test('手动地址首次直连失败后，点离线卡片立即重试', () async {
+    var status = 503;
+    final server = await _pc(responseStatus: () => status);
+    addTearDown(() => server.close(force: true));
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: CompanionSession.new,
+    );
+    addTearDown(directory.dispose);
+    expect(
+      await directory.add('127.0.0.1:${server.port}'),
+      LinkAddResult.unreachable,
+    );
+    final peer = directory.peers.single;
+    expect(peer.state, PeerState.offline);
+    status = 200;
+    expect(await directory.connect(peer.id), LinkAddResult.connected);
+    expect(directory.connected?.name, '书房 PC');
+  });
+
+  test('切换电脑后旧请求静默结束，不影响新电脑', () async {
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final delayed = Completer<http.Response>();
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      session: (target) => CompanionSession(
+        target,
+        client: MockClient((request) async {
+          if (request.url.port == 1111) return delayed.future;
+          return http.Response(
+            '{"device":{"name":"PC 2"},"playback":{"state":"idle","positionMs":0,"durationMs":0}}',
+            200,
+          );
+        }),
+      ),
+    );
+    addTearDown(directory.dispose);
+    final previous = directory.add('127.0.0.1:1111');
+    await pumpEventQueue();
+    expect(remote.busy, isTrue);
+    expect(await directory.add('127.0.0.1:2222'), LinkAddResult.connected);
+    delayed.complete(http.Response('{}', 401));
+    expect(await previous, LinkAddResult.superseded);
+    await pumpEventQueue();
+    expect(directory.connected?.name, 'PC 2');
+    expect(remote.hasError, isFalse);
   });
 
   test('直连失败后恢复搜索，重复公告不会让设备卡重新转圈', () async {
@@ -315,7 +370,13 @@ void main() {
   });
 
   test('电脑要求授权时提示配对，过期配对链接单独报告', () async {
-    final server = await _pc(status: null);
+    var requests = 0;
+    final server = await _pc(
+      responseStatus: () {
+        requests++;
+        return 401;
+      },
+    );
     addTearDown(() => server.close(force: true));
     final remote = RemoteController();
     addTearDown(remote.dispose);
@@ -339,6 +400,8 @@ void main() {
       },
     );
     expect(await directory.add(link.toString()), LinkAddResult.pairingRejected);
+    expect(await directory.add(link.toString()), LinkAddResult.pairingRejected);
+    expect(requests, 2, reason: '首次直连与配对各一次，不重发已拒绝的一次性链接');
     expect(await directory.add('::not an address'), LinkAddResult.invalid);
   });
 
@@ -402,6 +465,82 @@ void main() {
     expect(credentials.byOrigin[newOrigin.origin]?.token, 'secret');
     // 设备列表里只有一行，不会多出一台「待配对」的同名电脑。
     expect(directory.peers.single.state, PeerState.connected);
+  });
+
+  test('地址冲突和切换电脑都不会让旧迁移覆盖已保存的设备', () async {
+    final original = _found('PC A', 1111);
+    final other = _found('PC B', 2222);
+    final settings = SettingsController(
+      initial: {
+        'linkSavedDevices': jsonEncode([
+          for (final pc in [original, other])
+            SavedLinkDevice(
+              pc.origin,
+              pc.name,
+              pc.role,
+              true,
+              deviceId: pc.id,
+            ).toJson(),
+        ]),
+      },
+    );
+    addTearDown(settings.dispose);
+    final credentials = _Credentials();
+    for (final pc in [original, other]) {
+      await credentials.save(
+        pc.origin,
+        LinkCredential(token: pc.id, authorization: LinkAuthorization.paired),
+      );
+    }
+    final saved = SavedLinkDevices(settings, credentials: credentials);
+    final remote = RemoteController()..setForeground(false);
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>();
+    addTearDown(feed.close);
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      saved: saved,
+      discover: () => feed.stream,
+      session: (target) => CompanionSession(
+        target,
+        client: MockClient(
+          (_) async => http.Response(
+            '{"device":{"name":"PC C"},"playback":{"state":"idle","positionMs":0,"durationMs":0}}',
+            200,
+          ),
+        ),
+      ),
+    );
+    addTearDown(directory.dispose);
+    directory.rescan();
+    feed.add([_found('PC A', 2222)]);
+    await pumpEventQueue();
+    expect(remote.hasSession, isFalse);
+    final conflict = directory.peers.singleWhere(
+      (p) => p.id == other.origin.toString(),
+    );
+    expect(conflict.name, 'PC A');
+    expect(conflict.paired, isFalse);
+    expect(conflict.state, PeerState.discovered);
+    expect(await directory.connect(conflict.id), LinkAddResult.needsPairing);
+    expect(
+      await directory.add('192.168.1.20:2222'),
+      LinkAddResult.needsPairing,
+    );
+    expect(remote.hasSession, isFalse);
+    expect(credentials.byOrigin[other.origin.origin]?.token, 'PC B');
+    final loading = credentials.loading = Completer<void>();
+    feed.add([_found('PC A', 3333)]);
+    await pumpEventQueue();
+    expect(await directory.add('192.168.1.20:4444'), LinkAddResult.connected);
+    loading.complete();
+    await pumpEventQueue();
+    expect(directory.connected?.name, 'PC C');
+    expect(saved.entries.map((e) => e.origin), [original.origin, other.origin]);
+    expect(credentials.byOrigin.keys, [
+      original.origin.origin,
+      other.origin.origin,
+    ]);
   });
 
   test('已保存的电脑换了地址时并进原来那一行，点一下即连，无需重新配对', () async {

@@ -21,6 +21,8 @@ Android「互联 → 设备」按 GPUI `discovery.rs` 公告的设备 ID 合并�
 
 Android 在进入设备页、点选局域网电脑和提交配对链接时检查局域网权限。需要授权时，搜索、配对和投屏共用一次系统申请。拒绝后保留设置入口，返回前台重新检查。后台续连只检查权限，公网地址可独立连接。[权限用例](test/link_permission_test.dart)模拟系统回调，真机授权弹窗和厂商网络限制待验证。
 
+Flutter 手机端手动地址首次连接失败后可点离线卡片重试。配对成功后读取状态失败时，同一会话沿用已有授权。扫码失败会显示原因，切换电脑后忽略旧连接和旧权限回调。按 GPUI `wire.rs` 的鉴权结果，401 或 403 停止自动续连，临时事件票据过期仍由会话重新申请。已发现的设备 ID 与原地址记录冲突时需重新配对，迁移不会覆盖另一台已保存的电脑。[设备目录](test/link_hub_test.dart)和[会话用例](test/remote_mode_test.dart)使用本机 HTTP 与模拟响应，扫码弹窗、真机切网及双端重连待验。
+
 ### 第一阶段后端接入
 
 PC → 手机重叠歌词沿用 `GET /echo-link/peer/v1/lyrics`，由 PC `peer/lyrics.rs` 发送 `endMs`、`agentId` 和 `backgroundVocals`，通过已连接曲库的读取授权进入 [手机歌词装配](lib/features/connect/pc_lyrics.dart)。旧端省略和声或行尾时继续按普通时间轴显示。Flutter 契约短验模拟 PC 响应，真实 PC 输出与手机同步待双端验收。

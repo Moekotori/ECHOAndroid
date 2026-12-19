@@ -837,7 +837,27 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       if (!mounted || accepted != true) return;
       final result = _linkDirectory.add(address);
       _linkOpen.value++;
-      await result;
+      final outcome = await result;
+      // 局域网授权入口已在设备页显示。其余错误只展示电脑地址，不回显配对参数。
+      if (!mounted ||
+          !context.mounted ||
+          outcome == LinkAddResult.localNetworkDenied) {
+        return;
+      }
+      final message = linkAddLabel(context, outcome, target.origin.authority);
+      if (message == null) return;
+      await showEchoDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(l10n.close),
+            ),
+          ],
+        ),
+      );
     } finally {
       _pairingPrompt = false;
     }
