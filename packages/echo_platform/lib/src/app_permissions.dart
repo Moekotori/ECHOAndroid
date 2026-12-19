@@ -26,6 +26,18 @@ class AppPermissions {
     await _channel.invokeMethod<bool>('requestNotifications');
   }
 
-  Future<bool> requestLocalNetwork() async =>
-      await _channel.invokeMethod<bool>('requestLocalNetwork') ?? false;
+  /// Android 按系统版本和目标地址判断，不弹窗。只传 origin，不传配对参数。
+  Future<bool> hasLocalNetworkAccess({Uri? origin}) async =>
+      await _channel.invokeMethod<bool>('hasLocalNetworkAccess', {
+        if (origin != null) 'origin': origin.origin,
+      }) ??
+      false;
+
+  // 同一 Activity 同时只能显示一个权限框。搜索、配对和投屏共用本次结果。
+  static Future<bool>? _networkRequest;
+
+  Future<bool> requestLocalNetwork() => _networkRequest ??= _channel
+      .invokeMethod<bool>('requestLocalNetwork')
+      .then((granted) => granted == true)
+      .whenComplete(() => _networkRequest = null);
 }

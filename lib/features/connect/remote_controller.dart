@@ -58,6 +58,7 @@ class RemoteController extends ChangeNotifier {
     ) =>
       l10n.linkPairRequired,
     LinkException(status: 401) => l10n.linkPairRequired,
+    LinkException(status: 403) => l10n.linkTestAuthorizeAgain,
     LinkException(code: 'stale_playback') => l10n.remoteTrackChanged,
     LinkException(code: 'hqplayer_unavailable') => l10n.linkHqPlayerUnavailable,
     LinkException() =>
@@ -199,7 +200,19 @@ class RemoteController extends ChangeNotifier {
     }
   }
 
-  /// 定时重试不占用 [busy]：电脑不在线时界面保持离线，不每隔几秒闪一次「连接中」。
+  /// 续连中的电脑首次出现在局域网里，提前做一次静默重试。
+  void retryWhenSeen() {
+    if (busy ||
+        _reachable ||
+        !_transientConnectionError ||
+        companion?.canRetryConnect != true) {
+      return;
+    }
+    _stopWatching();
+    _retry();
+  }
+
+  /// 自动重试不占用 [busy]：电脑不在线时界面保持离线，不每隔几秒闪一次「连接中」。
   void _retry() {
     final session = _session;
     if (session == null || busy) return;

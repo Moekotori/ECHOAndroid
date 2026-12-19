@@ -89,6 +89,11 @@ class CastOutputs extends ChangeNotifier {
     unawaited(_cast.scan());
   }
 
+  /// Echo Link 与投屏共用局域网权限，授权后恢复仍在前台的投屏搜索。
+  void onNetworkGranted() {
+    if (!_disposed && _discoveryUsers > 0 && permissionRequired) scan();
+  }
+
   Future<bool> requestNetworkAccess() async {
     // An explicit tap requests access. Discovery can be stopped while the dialog is open.
     try {

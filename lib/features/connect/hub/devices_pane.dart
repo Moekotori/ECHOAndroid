@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:echo_link/echo_link.dart';
+import 'package:echo_platform/echo_platform.dart' show AppPermissions;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/adaptive_layout.dart';
@@ -81,7 +82,7 @@ class _DevicesPaneState extends State<DevicesPane> {
       _searching = visible;
       if (visible) {
         // 已连着电脑也搜：其他电脑一直列在下面，点一下就切换。
-        _dir.rescan();
+        _dir.rescan(requestPermission: !_dir.permissionRequired);
         _stopCastDiscovery ??= _cast?.startDiscovery();
       } else {
         _dir.pause();
@@ -136,6 +137,14 @@ class _DevicesPaneState extends State<DevicesPane> {
     if (_visible) _dir.rescan();
     if (result == LinkAddResult.needsPairing) {
       unawaited(_pair(peer));
+    } else if (result == LinkAddResult.unreachable) {
+      final l10n = context.l10n;
+      showEchoToast(
+        context,
+        l10n.deviceUnreachable(peer.name),
+        icon: linkPeerIcon(peer.kind),
+        detail: widget.remote.errorLabel(l10n) ?? l10n.remoteReadFailed,
+      );
     } else if (linkAddLabel(context, result, peer.name) case final message?) {
       showEchoToast(context, message);
     }
@@ -264,7 +273,7 @@ class _DevicesPaneState extends State<DevicesPane> {
               top: 8,
               trailing: _ScanStatus(
                 scanning: _dir.scanning,
-                onRescan: _dir.rescan,
+                onRescan: () => _dir.rescan(requestPermission: true),
               ),
               child: AnimatedSwitcher(
                 duration: Motion.of(context, Motion.medium),
@@ -300,6 +309,13 @@ class _DevicesPaneState extends State<DevicesPane> {
                     subtitle: p.address ?? '',
                     busy: true,
                   ),
+                  null when _dir.permissionRequired => _HeroPlaceholder(
+                    key: const ValueKey('permission'),
+                    icon: Icons.wifi_rounded,
+                    title: l10n.permissionNeeded,
+                    subtitle: l10n.castLocalNetworkPermission,
+                    busy: false,
+                  ),
                   null => _HeroPlaceholder(
                     key: const ValueKey('empty'),
                     icon: Icons.wifi_find_rounded,
@@ -325,6 +341,13 @@ class _DevicesPaneState extends State<DevicesPane> {
                 alignment: Alignment.topCenter,
                 child: HubCard(
                   children: [
+                    if (_dir.permissionRequired)
+                      HubRow(
+                        leading: HubIconTile(icon: Icons.settings_rounded),
+                        title: l10n.openAppPermissionSettings,
+                        subtitle: l10n.hubLocalNetwork,
+                        onTap: const AppPermissions().openSettings,
+                      ),
                     for (final peer in others)
                       StaggerIn(
                         key: ValueKey('peer-${peer.id}'),
@@ -371,7 +394,10 @@ class _DevicesPaneState extends State<DevicesPane> {
                         scanning: cast.scanning,
                         label: l10n.castSearching,
                         onRescan: cast.permissionRequired
-                            ? () => requestCastNetworkAccess(context, cast)
+                            ? () async {
+                                await requestCastNetworkAccess(context, cast);
+                                if (mounted && _visible) _dir.rescan();
+                              }
                             : cast.scan,
                       ),
                 footer: cast == null

@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import app.echo.android.connect.echoAddressNeedsLocalNetworkAccess
 import app.echo.android.connect.hasEchoLocalNetworkAccess
 import app.echo.android.data.EmbeddedTagWriteResult
 import app.echo.android.data.EchoSearchHistoryStore
@@ -598,10 +599,18 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             }
             "requestAudioAccess" -> requestAudioAccess(result)
             "requestNotifications" -> requestNotifications(result)
+            "hasLocalNetworkAccess" -> {
+                val origin = call.argument<String>("origin")
+                result.success(appContext.hasEchoLocalNetworkAccess() ||
+                    (origin != null && !echoAddressNeedsLocalNetworkAccess(origin)))
+            }
             "requestLocalNetwork" -> {
-                val activity = activityForRequest(result) ?: return
-                if (activity.hasEchoLocalNetworkAccess()) result.success(true)
-                else requestAppPermission(activity, Manifest.permission.ACCESS_LOCAL_NETWORK, result)
+                if (appContext.hasEchoLocalNetworkAccess()) {
+                    result.success(true)
+                } else {
+                    val activity = activityForRequest(result) ?: return
+                    requestAppPermission(activity, Manifest.permission.ACCESS_LOCAL_NETWORK, result)
+                }
             }
             "readTrackDetails" -> reply(result) {
                 library.readTrackDetails(requireNotNull(call.argument<String>("trackId")))

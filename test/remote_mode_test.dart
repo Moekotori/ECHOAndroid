@@ -100,6 +100,31 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('建连卡住时按时结束等待，迟到的成功响应不会恢复旧状态', (tester) async {
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    final pending = Completer<http.Response>();
+    final session = CompanionSession(
+      LinkTarget.parse('192.168.2.10'),
+      client: MockClient((_) => pending.future),
+    );
+    remote.open(session, sample: false);
+    await tester.pump();
+    expect(remote.busy, isTrue);
+    await tester.pump(const Duration(seconds: 6));
+    expect(remote.busy, isFalse);
+    expect(remote.hasError, isTrue);
+    pending.complete(
+      http.Response(
+        '{"device":{"name":"PC"},"playback":{"state":"idle","positionMs":0,"durationMs":0}}',
+        200,
+      ),
+    );
+    await tester.pump();
+    expect(session.currentDevice, isNull);
+    remote.disconnect();
+  });
+
   testWidgets('does not retry a rejected first status read', (tester) async {
     final remote = RemoteController();
     addTearDown(remote.dispose);

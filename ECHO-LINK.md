@@ -15,7 +15,11 @@ PC 路径以下相对 D:\ECHO-GPUI\crates\echo-bridge\src\echo_link。下表定�
 | Web 遥控及大屏相关互通 | wire.rs、remote/、v2/big-screen、big-screen/lyrics、artwork/current | 验证手机打开 PC 提供的入口、配对链接正确处理、事件更新、歌词时间与当前曲目一致。移动原生遥控走 Echo Link |
 | Core 工作区与其他互联 | core_control.rs、core_control/；旧 Android core/connect 的系统投送、DLNA、Chromecast 及 Wi-Fi 传输入口 | 逐项登记原有用户流程、端点所属协议、方向与授权。验证连接到 Core 工作区时的实际可用能力。第三方接收器按对应协议联调，PC 遥控入口始终走 Echo Link |
 
-手机首次读取 PC 状态遇到临时故障时，[会话控制器](lib/features/connect/remote_controller.dart)在前台每 8 秒重试 v1 或 v2 状态读取。配对链接仍只交换一次，已有凭据和直连沿用各自的授权，读取被拒绝时保留原有错误提示。定向用例模拟服务从 503 恢复，以及 401 后停止重试。真实 PC 断线恢复待双端验证。
+Android「互联 → 设备」按 GPUI `discovery.rs` 公告的设备 ID 合并地址。系统 NSD 和本轮 mDNS 查询结果冲突时，优先采用本轮应答的地址和端口。直连和已配对会话分别读取 `companion.rs` 的 v1 状态与 `wire.rs` 的 v2 状态，授权方式不变。单次状态请求的 6 秒时限包含建连，配对链接只交换一次。
+
+首次读取遇到临时故障时，[会话控制器](lib/features/connect/remote_controller.dart)在前台等待 8 秒后静默重试。恢复搜索时，重复公告不会让设备卡再次显示「正在连接」。先前未发现的电脑上线后可提前重试一次。定向测试覆盖地址冲突、超时后迟到的响应、重复公告、503 恢复和 401 停止重试。真实手机和 PC 的局域网连接待双端验证。
+
+Android 在进入设备页、点选局域网电脑和提交配对链接时检查局域网权限。需要授权时，搜索、配对和投屏共用一次系统申请。拒绝后保留设置入口，返回前台重新检查。后台续连只检查权限，公网地址可独立连接。[权限用例](test/link_permission_test.dart)模拟系统回调，真机授权弹窗和厂商网络限制待验证。
 
 ### 第一阶段后端接入
 

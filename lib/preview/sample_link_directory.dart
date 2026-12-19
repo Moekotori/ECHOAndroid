@@ -80,7 +80,7 @@ class SampleLinkDirectory extends LinkDirectory {
       _timers.add(Timer(Duration(milliseconds: ms), f));
 
   @override
-  void rescan() {
+  void rescan({bool requestPermission = false}) {
     if (_scanning) return;
     _scanning = true;
     notifyListeners();

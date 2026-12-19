@@ -11,6 +11,8 @@ import 'package:echo_mobile/features/connect/saved_link_devices.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 DiscoveredLinkDevice _found(
   String name,
@@ -150,6 +152,47 @@ void main() {
     directory.disconnect(connected.id);
     expect(directory.connected, isNull);
     expect(remote.hasSession, isFalse);
+  });
+
+  test('直连失败后恢复搜索，重复公告不会让设备卡重新转圈', () async {
+    final remote = RemoteController();
+    addTearDown(remote.dispose);
+    final feed = StreamController<List<DiscoveredLinkDevice>>.broadcast();
+    addTearDown(feed.close);
+    final pc = _found('书房 PC', 26789, direct: true);
+    var attempts = 0;
+    final directory = DeviceLinkDirectory(
+      remote: remote,
+      discover: () => feed.stream,
+      session: (target) => CompanionSession(
+        target,
+        client: MockClient((_) async {
+          attempts++;
+          return http.Response('{}', 503);
+        }),
+      ),
+    );
+    addTearDown(directory.dispose);
+    directory.rescan();
+    feed.add([pc]);
+    await pumpEventQueue();
+    expect(
+      await directory.connect(directory.peers.single.id),
+      LinkAddResult.unreachable,
+    );
+
+    // 设备页在提示失败后马上恢复搜索，NSD 先发空列表再回报原电脑。
+    directory.rescan();
+    feed.add([]);
+    feed.add([pc]);
+    await pumpEventQueue();
+    feed.add([pc, _found('另一台', 26790)]);
+    await pumpEventQueue();
+    expect(attempts, 1);
+    expect(
+      directory.peers.singleWhere((p) => p.name == pc.name).state,
+      PeerState.offline,
+    );
   });
 
   test('电脑连不上后设备卡不再显示旧会话为已连接', () async {

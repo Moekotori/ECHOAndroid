@@ -60,14 +60,15 @@ Stream<List<DiscoveredLinkDevice>> mergeLinkDiscovery(
 
   void emit() {
     final merged = <String, DiscoveredLinkDevice>{};
-    for (final raw in [...fromProbe, ...fromNative]) {
+    // NSD 可能还缓存着旧 IP、端口或另一张网卡。相同 ID 以本轮 mDNS 应答为准。
+    for (final raw in [...fromNative, ...fromProbe]) {
       final DiscoveredLinkDevice device;
       try {
         device = DiscoveredLinkDevice.fromPlatform(raw);
       } on TypeError {
         continue;
       }
-      merged[device.txt['deviceid'] ?? device.origin.toString()] = device;
+      merged[device.id] = device;
     }
     out.add(List.unmodifiable(merged.values));
   }

@@ -240,6 +240,7 @@ class _PairingBodyState extends State<_PairingBody> {
     setState(() {
       _busy = false;
       _error = switch (result) {
+        LinkAddResult.localNetworkDenied => l10n.castLocalNetworkPermission,
         LinkAddResult.needsPairing when _manual => l10n.linkPairRequired,
         LinkAddResult.pairingRejected ||
         LinkAddResult.needsPairing => l10n.linkPairExpired,

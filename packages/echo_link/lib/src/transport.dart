@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' show IOClient;
 
 import 'connection.dart';
 
@@ -25,7 +27,7 @@ class LinkTransport {
     this.credentials,
     required this.clientName,
     this.platform,
-  }) : _http = client ?? http.Client();
+  }) : _http = client ?? _createClient();
 
   final LinkTarget target;
   final LinkCredentialStore? credentials;
@@ -41,6 +43,14 @@ class LinkTransport {
   static const readTimeout = Duration(seconds: 6);
   static const commandTimeout = Duration(seconds: 20);
   static const _maxJsonBytes = 2 * 1024 * 1024;
+
+  static http.Client _createClient() {
+    // IOClient 在 openUrl 返回后才监听 abortTrigger，建连本身也要有截止时间。
+    if (const bool.fromEnvironment('dart.library.io')) {
+      return IOClient(HttpClient()..connectionTimeout = readTimeout);
+    }
+    return http.Client();
+  }
 
   bool get canRetryAuthorization =>
       target.pairingId == null || _credential != null;
@@ -184,16 +194,19 @@ class LinkTransport {
       request.headers['Content-Type'] = 'application/json; charset=utf-8';
       request.body = jsonEncode(body);
     }
-    final timer = Timer(timeout, cancel.complete);
+    Future<Map<String, dynamic>> exchange() async => readJson(
+      await send(request),
+      allowNoContent: allowNoContent,
+      maxBytes: maxBytes,
+    );
+
     try {
-      return await readJson(
-        await send(request),
-        allowNoContent: allowNoContent,
-        maxBytes: maxBytes,
+      return await exchange().timeout(
+        timeout,
+        onTimeout: () => throw const LinkException('连接电脑超时'),
       );
     } finally {
-      timer.cancel();
-      if (!cancel.isCompleted) cancel.complete();
+      cancel.complete();
     }
   }
 

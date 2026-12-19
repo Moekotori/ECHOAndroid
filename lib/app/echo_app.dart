@@ -117,6 +117,10 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
   bool get _iosRemote =>
       !widget.preview && !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   bool get _nativeLink => !widget.preview && EchoLinkPlatform.supported;
+  AppPermissions? get _linkPermissions =>
+      _nativeLink && defaultTargetPlatform == TargetPlatform.android
+      ? const AppPermissions()
+      : null;
   late final _remote = RemoteController(
     pcOutputOnly: _iosRemote && _playback == null,
   );
@@ -298,6 +302,8 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       DeviceLinkDirectory(
         remote: _remote,
         session: _session,
+        permissions: _linkPermissions,
+        onNetworkGranted: () => _cast?.onNetworkGranted(),
         saved: _nativeLink ? _savedLinkDevices : null,
         discover: _nativeLink ? () => EchoLinkPlatform.devices : null,
       );
@@ -360,6 +366,13 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
           ? 'device:$savedId'
           : 'origin:${saved.origin}';
       if (savedSource != sourceKey) return null;
+      if (_linkPermissions case final access?) {
+        if (!await access.hasLocalNetworkAccess(origin: saved.origin) ||
+            !mounted ||
+            _remote.hasSession) {
+          return null;
+        }
+      }
       session = _session(saved.target);
       _remote.open(session, sample: false);
     }
@@ -822,8 +835,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
         ),
       );
       if (!mounted || accepted != true) return;
-      _remote.open(_session(target), sample: false);
+      final result = _linkDirectory.add(address);
       _linkOpen.value++;
+      await result;
     } finally {
       _pairingPrompt = false;
     }

@@ -11,6 +11,7 @@ enum LinkAddResult {
 
   /// 配对链接无效或已过期。
   pairingRejected,
+  localNetworkDenied,
   unreachable,
   invalid,
 }
@@ -35,7 +36,10 @@ abstract class LinkDirectory extends ChangeNotifier {
   LinkPeer? get connected =>
       peers.where((p) => p.state == PeerState.connected).firstOrNull;
 
-  void rescan();
+  bool get permissionRequired => false;
+
+  /// 非用户发起的搜索只检查权限，不弹出系统授权框。
+  void rescan({bool requestPermission = false});
 
   /// 页面离屏时停止搜索，节省电量与组播锁。
   void pause() {}

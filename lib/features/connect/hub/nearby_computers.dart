@@ -44,7 +44,11 @@ class _NearbyComputersState extends State<NearbyComputers> {
       () {
         if (!mounted || _visible != visible) return;
         _searching = visible;
-        visible ? _dir?.rescan() : _dir?.pause();
+        if (visible) {
+          _dir?.rescan(requestPermission: _dir?.permissionRequired == false);
+        } else {
+          _dir?.pause();
+        }
       },
     );
   }
@@ -138,16 +142,21 @@ class _NearbyComputersState extends State<NearbyComputers> {
           // 搜索状态：搜索中转圈；停下后可以重新搜索。
           PressHighlight(
             key: const ValueKey('scan'),
-            onTap: scanning ? null : dir.rescan,
+            onTap: scanning ? null : () => dir.rescan(requestPermission: true),
             semanticLabel: scanning
                 ? l10n.searchingLocalNetwork
                 : l10n.searchAgain,
             child: SettingRowBody(
               label: scanning
                   ? l10n.searchingLocalNetwork
+                  : dir.permissionRequired
+                  ? l10n.permissionNeeded
                   : peers.isEmpty
                   ? l10n.noComputersFound
                   : l10n.searchAgain,
+              sub: dir.permissionRequired
+                  ? l10n.castLocalNetworkPermission
+                  : null,
               labelColor: scanning || peers.isEmpty
                   ? c.fg3
                   : settingsAccent(context),
@@ -169,7 +178,9 @@ class _NearbyComputersState extends State<NearbyComputers> {
                   ? Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: Text(
-                        l10n.searchAgain,
+                        dir.permissionRequired
+                            ? l10n.requestAppPermission
+                            : l10n.searchAgain,
                         style: TextStyle(
                           fontSize: 15,
                           color: settingsAccent(context),

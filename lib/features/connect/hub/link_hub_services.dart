@@ -70,6 +70,7 @@ String? linkAddLabel(BuildContext context, LinkAddResult result, String name) {
     LinkAddResult.connected => null,
     LinkAddResult.needsPairing => l10n.linkPairRequired,
     LinkAddResult.pairingRejected => l10n.linkPairExpired,
+    LinkAddResult.localNetworkDenied => l10n.castLocalNetworkPermission,
     LinkAddResult.invalid => l10n.computerAddressHint,
     LinkAddResult.unreachable => l10n.deviceUnreachable(name),
   };

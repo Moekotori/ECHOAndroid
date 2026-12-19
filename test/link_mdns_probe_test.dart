@@ -97,7 +97,7 @@ void main() {
       await sub.cancel();
     });
 
-    test('shows one row per device found by both paths', () async {
+    test('a cached NSD address cannot replace a live mDNS reply', () async {
       final native = StreamController<List<Map<Object?, Object?>>>();
       final probe = StreamController<List<Map<String, Object?>>>();
       final seen = <List<DiscoveredLinkDevice>>[];
@@ -105,13 +105,16 @@ void main() {
         seen.add,
       );
 
+      final cached = {...reply.single, 'host': '192.168.2.10', 'port': 12345};
+      native.add([cached]);
+      await pumpEventQueue();
+      expect(seen.last.single.origin.host, '192.168.2.10');
       probe.add(reply);
-      native.add([
-        {...reply.single, 'serviceName': 'PC ECHO (35b56634551a)'},
-      ]);
+      await pumpEventQueue();
+      native.add([cached]);
       await pumpEventQueue();
 
-      expect(seen.last, hasLength(1));
+      expect(seen.last.single.origin, Uri.parse('http://192.168.1.10:26789'));
       await sub.cancel();
     });
 
