@@ -276,7 +276,8 @@ void main() {
       const playerEvents = EventChannel('app.echo.platform/playback/state');
       const scanEvents = EventChannel('app.echo.platform/library/progress');
       final requests = <MethodCall>[];
-      final playbackWindow = Completer<void>();
+      final refresh = Completer<void>();
+      var filteredReads = 0;
       for (final events in [playerEvents, scanEvents]) {
         messenger.setMockStreamHandler(
           events,
@@ -290,12 +291,14 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method != 'tracks') return null;
         final count = call.arguments['limit'] as int;
-        if (count == 200) await playbackWindow.future;
+        final replacing =
+            call.arguments['query'] == 'Live' && ++filteredReads > 1;
+        if (replacing) await refresh.future;
         return {
           'tracks': [
             for (var i = 0; i < count; i++)
               {
-                'id': 'song-$i',
+                'id': replacing ? 'new-$i' : 'song-$i',
                 'title': 'Live $i',
                 'artist': 'Band',
                 'durationMs': 10000,
@@ -337,18 +340,23 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       await tester.ensureVisible(find.text('Live 0'));
-      await tester.tap(find.text('Live 0'));
-      await tester.pump();
-      expect(requests.where((call) => call.method == 'play'), isEmpty);
       localCollectionChanges.value++;
       await tester.pump();
-      playbackWindow.complete();
+      expect(filteredReads, 2);
+      await tester.tap(find.text('Live 0'));
       await tester.pump();
       final play = requests.singleWhere((c) => c.method == 'play');
-      expect(play.arguments['trackIds'], hasLength(200));
+      expect(play.arguments['trackIds'], List.generate(50, (i) => 'song-$i'));
       expect(play.arguments['continuation']['query'], 'Live');
-      expect(play.arguments['continuation']['cursor'], 200);
+      expect(play.arguments['continuation']['cursor'], 50);
       expect(play.arguments['continuation']['browse']['sort'], 'Title');
+      refresh.complete();
+      await tester.pumpAndSettle();
+      expect(filteredReads, 2, reason: '点播直接复用正在显示的结果');
+      expect(requests.where((c) => c.method == 'play'), hasLength(1));
+      await tester.tap(find.text('Live 0'));
+      await tester.pump();
+      expect(requests.last.arguments['trackId'], 'new-0');
     },
   );
 

@@ -1,9 +1,14 @@
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
 import 'page_surface.dart';
+
+/// Android 用系统默认字族，避免 Material 指定 Roboto。iOS 保留平台自带的系统字体映射。
+String? get systemFontFamily =>
+    defaultTargetPlatform == TargetPlatform.android ? 'sans-serif' : null;
 
 ThemeData echoTheme(Brightness brightness, {EchoColors? palette}) {
   final c =
@@ -25,7 +30,7 @@ ThemeData echoTheme(Brightness brightness, {EchoColors? palette}) {
     brightness: brightness,
     colorScheme: scheme,
     scaffoldBackgroundColor: c.bg,
-    fontFamilyFallback: const ['EchoUiSC'],
+    fontFamily: systemFontFamily,
     // 不要水波；按下时铺一层与 PressHighlight 相同的淡色，让 ListTile、菜单项也有按下反馈。
     splashFactory: NoSplash.splashFactory,
     highlightColor: c.fg.withValues(alpha: .06),
@@ -43,12 +48,6 @@ ThemeData echoTheme(Brightness brightness, {EchoColors? palette}) {
     ),
   );
 }
-
-/// Let the platform select Japanese glyphs ahead of the bundled SC subset.
-ThemeData withSystemFontFallback(ThemeData theme) => theme.copyWith(
-  textTheme: theme.textTheme.apply(fontFamilyFallback: const []),
-  primaryTextTheme: theme.primaryTextTheme.apply(fontFamilyFallback: const []),
-);
 
 /// 应用此刻装配的浅色、深色两套色板（含插件覆盖）。
 ///

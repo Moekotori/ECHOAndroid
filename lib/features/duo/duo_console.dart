@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/theme.dart';
 import '../../l10n/localization.dart';
 import 'deck_controller.dart';
 import 'duo_protocol.dart';
@@ -91,7 +92,7 @@ class _DuoConsoleState extends State<DuoConsole> {
       localeListResolutionCallback: resolveAppLocale,
       theme: ThemeData(
         brightness: Brightness.dark,
-        fontFamily: 'EchoUiSC',
+        fontFamily: systemFontFamily,
         colorScheme: ColorScheme.fromSeed(
           seedColor: _mint,
           brightness: Brightness.dark,
@@ -266,7 +267,6 @@ class _DuoConsoleState extends State<DuoConsole> {
                                         '${index + 1}',
                                         style: const TextStyle(
                                           color: _muted,
-                                          fontFamily: 'EchoMono',
                                           fontSize: 13,
                                         ),
                                       ),
@@ -308,7 +308,6 @@ class _DuoConsoleState extends State<DuoConsole> {
                                     : '—',
                                 textAlign: TextAlign.end,
                                 style: const TextStyle(
-                                  fontFamily: 'EchoMono',
                                   color: _muted,
                                   fontSize: 13,
                                 ),
@@ -450,11 +449,7 @@ class _TransportState extends State<_Transport>
                       final limit = duration > 0 ? duration : 1;
                       final position = (deck.scrub ?? anchor?.position ?? 0)
                           .clamp(0, limit);
-                      const text = TextStyle(
-                        fontFamily: 'EchoMono',
-                        fontSize: 13,
-                        color: _muted,
-                      );
+                      const text = TextStyle(fontSize: 13, color: _muted);
                       return Row(
                         children: [
                           Text(_time(position), style: text),

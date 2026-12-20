@@ -69,12 +69,6 @@ class RetroPlayerLyrics extends LyricsStyle {
             : current
             ? FontWeight.w800
             : FontWeight.w600,
-        fontFamily: switch (look) {
-          RetroPlayerLook.terminal => 'EchoMono',
-          RetroPlayerLook.sleeve => 'EchoSleeveSerif',
-          _ => null,
-        },
-        fontFamilyFallback: const ['EchoUiSC'],
       );
 
   @override
@@ -94,11 +88,8 @@ class RetroPlayerLyrics extends LyricsStyle {
 
   @override
   TextStyle? get lineCaptionStyle => switch (look) {
-    RetroPlayerLook.metro || RetroPlayerLook.terminal => const TextStyle(
-      fontFamily: 'monospace',
-      fontSize: 10,
-      height: 1.2,
-    ),
+    RetroPlayerLook.metro ||
+    RetroPlayerLook.terminal => const TextStyle(fontSize: 10, height: 1.2),
     _ => null,
   };
 

@@ -75,7 +75,6 @@ class _StationList extends StatelessWidget {
                 child: Text(
                   s.frequency ?? 'NET',
                   style: TextStyle(
-                    fontFamily: 'EchoMono',
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
                     color: playing ? accent : c.fg2,
@@ -172,7 +171,6 @@ class _OnAirLog extends StatelessWidget {
                       child: Text(
                         clockTime(entry.at),
                         style: TextStyle(
-                          fontFamily: 'EchoMono',
                           fontSize: 12,
                           color: i == 0 ? accent : c.fg3,
                         ),

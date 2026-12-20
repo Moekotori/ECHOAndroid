@@ -64,13 +64,24 @@ List<String?> alignLyricCompanion(
   for (final index in timedLead) {
     matches[index] = take(lines[index].at.inMilliseconds);
   }
+  if (timed.isEmpty || toleranceMs <= 0) return matches;
+  // 配对前不修改时间表。每行在有序时间里二分到容差左端，兼容乱序原文。
+  final times = timed.keys.toList(growable: false);
   final pairs = <(int, int, int)>[];
   for (final index in timedLead) {
     if (matches[index] != null) continue;
     final at = lines[index].at.inMilliseconds;
-    for (final time in timed.keys) {
-      final distance = (time - at).abs();
-      if (distance <= toleranceMs) pairs.add((distance, index, time));
+    var low = 0, high = times.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (times[mid] < at - toleranceMs) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    for (var i = low; i < times.length && times[i] <= at + toleranceMs; i++) {
+      pairs.add(((times[i] - at).abs(), index, times[i]));
     }
   }
   pairs.sort((a, b) => a.$1 != b.$1 ? a.$1 - b.$1 : a.$2 - b.$2);

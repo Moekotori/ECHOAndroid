@@ -204,6 +204,7 @@ final class LocalPlaybackSnapshot {
     this.hasNext = false,
     this.hasPrevious = false,
     this.shuffledNext,
+    this.shuffledNextIndex,
     this.previousTitle,
     this.nextTitle,
     this.exclusive = false,
@@ -292,6 +293,7 @@ final class LocalPlaybackSnapshot {
         hasPrevious: value['hasPrevious'] as bool,
         previousTitle: value['previousTitle'] as String?,
         nextTitle: value['nextTitle'] as String?,
+        shuffledNextIndex: value['shuffledNextIndex'] as int?,
         shuffledNext: switch (value['shuffledNext']) {
           final Map<Object?, Object?> next => (
             id: next['id'] as String,
@@ -356,6 +358,7 @@ final class LocalPlaybackSnapshot {
   final String? artworkUrl;
   final bool playing, buffering, ended, hasNext, hasPrevious, exclusive;
   final LocalUpcomingTrack? shuffledNext;
+  final int? shuffledNextIndex;
   final String? previousTitle, nextTitle;
   final Duration position, duration;
   final double speed;

@@ -8,9 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/duo/duo_session.dart';
+import '../design/action_sheet.dart';
 import '../design/adaptive_layout.dart';
 import '../design/colors.dart';
 import '../design/cover_tint.dart';
+import '../design/glass.dart';
 import '../design/motion.dart';
 import '../design/page_surface.dart';
 import '../design/toast.dart';
@@ -97,7 +99,7 @@ class AppShell extends StatefulWidget {
   final ListeningHistorySource? history;
   final WidgetBuilder linkPage;
   final int initialTab;
-  final Listenable? openLink;
+  final ValueNotifier<int>? openLink;
 
   /// 样例入口：设置标签启动后直接打开的子页面。
   final String? initialSettingsPage;
@@ -136,6 +138,40 @@ class _AppShellState extends State<AppShell> {
   /// 每个标签子树的根，再点当前标签时在里面找导航栈或列表。
   final _tabKeys = [for (var i = 0; i < 4; i++) GlobalKey()];
   final _dockCollapsed = ValueNotifier(false);
+  final _dockGlass = BackdropKey();
+  bool _foldedByList = false;
+  double _listTravel = 0;
+
+  void _expandAfterBrowsing() {
+    _listTravel = 0;
+    if (!_foldedByList) return;
+    _foldedByList = false;
+    _dockCollapsed.value = false;
+  }
+
+  // 只跟随用户在曲库的纵向拖动。恢复位置、自动定位和横滑不收起导航。
+  bool _browseScroll(ScrollNotification event) {
+    if (_tab != 1 || event.metrics.axis != Axis.vertical || event.depth != 0) {
+      return false;
+    }
+    if (event is ScrollStartNotification) _listTravel = 0;
+    if (event is! ScrollUpdateNotification || event.dragDetails == null) {
+      return false;
+    }
+    final delta = event.scrollDelta ?? 0;
+    if (delta * _listTravel < 0) _listTravel = 0;
+    _listTravel += delta;
+    if (_listTravel < -20 || event.metrics.extentBefore <= 8) {
+      _expandAfterBrowsing();
+    } else if (!_dockCollapsed.value &&
+        _listTravel >= 56 &&
+        event.metrics.extentBefore > 72 &&
+        event.metrics.maxScrollExtent > event.metrics.viewportDimension) {
+      _foldedByList = true;
+      _dockCollapsed.value = true;
+    }
+    return false;
+  }
 
   /// 侧边菜单露出的比例：外壳整体跟着右移一点，像被面板推开。
   final _menuProgress = ValueNotifier(0.0);
@@ -185,7 +221,7 @@ class _AppShellState extends State<AppShell> {
           options: _playerOptions,
           lyrics: widget.lyrics,
           onLyricsChanged: widget.onLyricsChanged,
-          onOpenLink: () => _select(2),
+          onOpenLink: _showDevices,
           broadcasts: widget.broadcasts,
           addToPlaylist: _addToPlaylist,
         ),
@@ -423,6 +459,58 @@ class _AppShellState extends State<AppShell> {
 
   void _openLink() => _select(2);
 
+  void _showDevices() {
+    // 和配对入口共用设备页定位，普通点击「互联」仍保留子页和滚动位置。
+    _memory?.setOffset('link/devices', 0);
+    final request = widget.openLink;
+    if (request == null) return _openLink();
+    request.value++;
+  }
+
+  Future<void> _chooseControls() async {
+    final remote = widget.remote;
+    final pc = remote.connectedPlayback;
+    if (!remote.canUseRemoteMode || pc == null || remote.pcOutputOnly) return;
+    final session = remote.companion;
+    final player = PlayerScope.read(context);
+    final l = context.l10n;
+    String status(String name, String? track, bool playing) => [
+      name,
+      if (track != null && track.isNotEmpty) ...[
+        playing ? l.playing : l.paused,
+        track,
+      ],
+    ].join(' · ');
+    final selected = await showActionSheet<bool>(
+      context,
+      title: l.controlPlaybackOn,
+      note: l.controlPlaybackHint,
+      rows: [
+        (
+          false,
+          remote.remoteMode ? Icons.smartphone_rounded : Icons.check_rounded,
+          status(l.thisPhone, player.track?.title, player.playing),
+        ),
+        (
+          true,
+          remote.remoteMode
+              ? Icons.check_rounded
+              : Icons.desktop_windows_rounded,
+          status(pc.device, pc.title, pc.playing),
+        ),
+      ],
+    );
+    if (!mounted ||
+        selected == null ||
+        !identical(remote, widget.remote) ||
+        !identical(session, remote.companion) ||
+        !remote.canUseRemoteMode ||
+        widget.lanCast?.active != null) {
+      return;
+    }
+    remote.setRemoteMode(selected);
+  }
+
   @override
   void dispose() {
     FocusManager.instance.removeLateKeyEventHandler(_handleKeyboardShortcut);
@@ -437,6 +525,7 @@ class _AppShellState extends State<AppShell> {
 
   void _select(int i) {
     if (i == _tab) return;
+    _expandAfterBrowsing();
     if (!_playerOpen && _memory?.read<bool>('player/open') == true) {
       _cancelPlayerRestore();
       _memory?.write('player/open', null);
@@ -476,7 +565,7 @@ class _AppShellState extends State<AppShell> {
         deviceLibrary: widget.deviceLibrary,
         history: widget.history,
         onOpenLibrary: () => _select(1),
-        onOpenRemote: () => _select(2),
+        onOpenRemote: _showDevices,
         onOpenSearch: _openSearch,
         menu: SideMenuServices(
           playerOptions: () => _playerOptions,
@@ -593,10 +682,22 @@ class _AppShellState extends State<AppShell> {
                 children: [
                   Padding(
                     padding: sideInsets,
-                    child: _TabMedia(
-                      landscape: landscape,
-                      contentBottom: contentBottom,
-                      child: _tabs(),
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _dockCollapsed,
+                      builder: (_, collapsed, child) => _TabMedia(
+                        landscape: landscape,
+                        contentBottom:
+                            collapsed && dockVisible && !horizontalDock
+                            ? contentBottom - EchoNavBar.height - PlayerDock.gap
+                            : contentBottom,
+                        child: child!,
+                      ),
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: horizontalDock || !dockVisible
+                            ? null
+                            : _browseScroll,
+                        child: _tabs(),
+                      ),
                     ),
                   ),
                   if (dockVisible)
@@ -631,9 +732,15 @@ class _AppShellState extends State<AppShell> {
                         builder: (context, _) {
                           // 遥控模式：迷你栏显示并控制电脑，点开进入互联页的设备卡片。
                           final casting = widget.lanCast?.active != null;
-                          final remote =
-                              ConnectedDevice.of(context).remoteMode &&
-                              !casting;
+                          final device = ConnectedDevice.of(context);
+                          final remote = device.remoteMode && !casting;
+                          final chooseControls =
+                              !casting &&
+                                  !widget.remote.pcOutputOnly &&
+                                  device.name != null &&
+                                  widget.remote.canUseRemoteMode
+                              ? _chooseControls
+                              : null;
                           void open() => unawaited(_openPlayer(context));
                           Widget player(Widget? trailing) => _MiniSwap(
                             remote: remote,
@@ -641,12 +748,15 @@ class _AppShellState extends State<AppShell> {
                                 ? RemoteMiniPlayer(
                                     key: const ValueKey('remote'),
                                     remote: widget.remote,
-                                    onOpen: () => _select(2),
+                                    onOpen: _showDevices,
+                                    onChooseControls: chooseControls,
                                     trailing: trailing,
                                   )
                                 : MiniPlayer(
                                     key: const ValueKey('local'),
                                     onOpen: open,
+                                    onChooseControls: chooseControls,
+                                    onBrowse: () => _select(1),
                                     cast: widget.lanCast,
                                     lyrics: widget.lyrics,
                                     onQueue: casting
@@ -664,25 +774,30 @@ class _AppShellState extends State<AppShell> {
                             onReselect: _reselect,
                             trailing: trailing,
                           );
-                          if (horizontalDock) {
-                            return Row(
-                              children: [
-                                Expanded(child: player(null)),
-                                const SizedBox(width: PlayerDock.gap),
-                                SizedBox(width: 208, child: nav(null)),
-                              ],
-                            );
-                          }
-                          return PlayerDock(
-                            collapsed: _dockCollapsed,
-                            onOpenPlayer: remote
-                                ? () => _select(2)
-                                : !casting &&
-                                      PlayerScope.of(context).track == null
-                                ? null
-                                : open,
-                            player: player,
-                            nav: nav,
+                          // 两块互不重叠的磨砂胶囊只读取一次背景，和页面卡片分组。
+                          return GlassSurfaceGroup(
+                            backdropKey: _dockGlass,
+                            child: horizontalDock
+                                ? Row(
+                                    children: [
+                                      Expanded(child: player(null)),
+                                      const SizedBox(width: PlayerDock.gap),
+                                      SizedBox(width: 208, child: nav(null)),
+                                    ],
+                                  )
+                                : PlayerDock(
+                                    collapsed: _dockCollapsed,
+                                    onManualFold: () => _foldedByList = false,
+                                    onOpenPlayer: remote
+                                        ? _showDevices
+                                        : !casting &&
+                                              PlayerScope.of(context).track ==
+                                                  null
+                                        ? null
+                                        : open,
+                                    player: player,
+                                    nav: nav,
+                                  ),
                           );
                         },
                       ),
@@ -937,7 +1052,10 @@ class _AppShellState extends State<AppShell> {
             child: remote
                 ? RemoteMiniPlayer(
                     remote: widget.remote,
-                    onOpen: () => _select(2),
+                    onOpen: _showDevices,
+                    onChooseControls: widget.remote.pcOutputOnly
+                        ? null
+                        : _chooseControls,
                   )
                 : MiniPlayer(
                     onOpen: open,
@@ -998,7 +1116,10 @@ class _MiniSwap extends StatelessWidget {
                 ..translateByDouble(0, (1 - t) * 14 * dir, 0, 1)
                 ..rotateX((1 - t) * .5 * dir)
                 ..scaleByDouble(.94 + .06 * t, .94 + .06 * t, 1, 1),
-              child: child,
+              child: IgnorePointer(
+                ignoring: animation.status == AnimationStatus.reverse,
+                child: child,
+              ),
             ),
           );
         },

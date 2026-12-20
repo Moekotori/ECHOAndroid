@@ -218,7 +218,7 @@ void main() {
     expect(Localizations.localeOf(japaneseContext), const Locale('ja'));
     expect(
       Theme.of(japaneseContext).textTheme.bodyMedium?.fontFamilyFallback,
-      isEmpty,
+      isNull,
     );
     final japanese = japaneseContext.l10n;
     expect(japanese.trackCount(1234), '1,234 曲');

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:echo_mobile/app/echo_app.dart';
@@ -5,6 +6,7 @@ import 'package:echo_mobile/design/colors.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/design/eq_bars.dart';
 import 'package:echo_mobile/design/motion.dart';
+import 'package:echo_mobile/design/page_memory.dart';
 import 'package:echo_mobile/features/lyrics/backdrops/artwork_print.dart';
 import 'package:echo_mobile/features/lyrics/backdrops/aurora_backdrop.dart';
 import 'package:echo_mobile/features/lyrics/backdrops/cover_palette.dart';
@@ -21,6 +23,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('换图后晚到的旧封面不会覆盖新的缓存', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('app.echo.platform/library');
+    final responses = <Completer<Uint8List>>[];
+    messenger.setMockMethodCallHandler(channel, (call) {
+      expect(call.method, 'artwork');
+      final pending = Completer<Uint8List>();
+      responses.add(pending);
+      return pending.future;
+    });
+    const art = CoverArt(77, localTrackId: 'pending-cover');
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      CoverImage.invalidateLocal('pending-cover');
+    });
+    final old = CoverImage.thumbnailBytes(art);
+    CoverImage.invalidateLocal('pending-cover');
+    final current = CoverImage.thumbnailBytes(art);
+    expect(responses, hasLength(2));
+    responses.last.complete(Uint8List.fromList([2]));
+    expect(await current, [2]);
+    responses.first.complete(Uint8List.fromList([1]));
+    expect(await old, [1]);
+    expect(await CoverImage.thumbnailBytes(art), [2]);
+    expect(responses, hasLength(2));
+  });
+
+  test('超过 48 张未完成封面时，回到首行仍复用同一读取', () async {
+    final pending = List.generate(64, (_) => Completer<Uint8List?>());
+    var reads = 0;
+    final covers = List.generate(
+      64,
+      (i) => CoverArt(
+        i,
+        loadBytes: (_) {
+          reads++;
+          return pending[i].future;
+        },
+      ),
+    );
+    final first = covers.map(CoverImage.thumbnailBytes).toList();
+    final back = CoverImage.thumbnailBytes(covers.first);
+    expect(back, same(first.first));
+    expect(reads, 64);
+    for (final request in pending) {
+      request.complete(null);
+    }
+    await Future.wait(first);
+    await CoverImage.thumbnailBytes(covers.last);
+    expect(reads, 64);
+    await CoverImage.thumbnailBytes(covers.first);
+    expect(reads, 65, reason: '完成后仍按容量淘汰');
+  });
+
   // pump 只在已有请求时绘制。用 120 个时间片观察这组控件实际请求的帧。
   Future<int> framesInSecond(WidgetTester tester) async {
     var frames = 0;
@@ -44,7 +100,13 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     tester.platformDispatcher.localesTestValue = const [Locale('zh')];
     addTearDown(tester.platformDispatcher.clearLocalesTestValue);
-    await tester.pumpWidget(const EchoApp(preview: true));
+    // 稳态采样不包含初次进入播放页时手势提示的定时淡出。
+    await tester.pumpWidget(
+      EchoApp(
+        preview: true,
+        pageMemory: PageMemory(values: const {'player/gestures-shown': true}),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     final mini = find.byType(MiniPlayer);

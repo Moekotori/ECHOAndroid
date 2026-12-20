@@ -196,6 +196,33 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     });
 
+    testWidgets('关闭动画后点回到最新直接回到最后一条消息', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pump(
+        tester,
+        lines: [
+          for (var i = 0; i < 30; i++)
+            LyricLine(Duration(seconds: i), '第$i条消息'),
+        ],
+      );
+      final list = tester.widget<SingleChildScrollView>(
+        find.byType(SingleChildScrollView),
+      );
+      final scroll = list.controller!;
+      scroll.jumpTo(180);
+      await tester.pump();
+      await tester.pump();
+      expect(scroll.offset, greaterThan(60));
+      await tester.tap(find.text('回到最新'));
+      await tester.pump();
+      expect(scroll.offset, 0);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('读取中与没有歌词', (tester) async {
       await pump(tester, lines: const [], loading: true);
       expect(find.text('正在读取歌词…'), findsOneWidget);

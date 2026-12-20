@@ -3,6 +3,7 @@ package app.echo.platform
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import app.echo.android.playback.queueContext
+import app.echo.android.playback.queueShuffleOrder
 import io.flutter.plugin.common.MethodCall
 
 /** Media3 owns the ordered occurrences. Flutter submits indices against a specific playlist revision. */
@@ -15,8 +16,25 @@ internal class LocalPlaybackQueue {
         revision++
     }
 
-    fun snapshot(player: Player): Map<String, Any?> = mapOf(
+    // The controller preserves playlist indices but may omit ExoPlayer's custom shuffle order.
+    // Only expose the traversal when both timelines still describe the same occurrences.
+    private fun shuffleOrder(player: Player, engine: Player?): List<Int>? {
+        if (!player.shuffleModeEnabled || engine?.shuffleModeEnabled != true ||
+            player.mediaItemCount != engine.mediaItemCount ||
+            player.currentMediaItemIndex != engine.currentMediaItemIndex) return null
+        val order = engine.queueShuffleOrder()
+        if (order.size != player.mediaItemCount) return null
+        for (index in order) {
+            val row = player.getMediaItemAt(index)
+            val native = engine.getMediaItemAt(index)
+            if (row.mediaId != native.mediaId || row.queueContext()?.entryId != native.queueContext()?.entryId) return null
+        }
+        return order
+    }
+
+    fun snapshot(player: Player, engine: Player? = null): Map<String, Any?> = mapOf(
         "revision" to revision,
+        "shuffleOrder" to shuffleOrder(player, engine),
         "items" to List(player.mediaItemCount) { index ->
             val item = player.getMediaItemAt(index)
             val data = item.mediaMetadata

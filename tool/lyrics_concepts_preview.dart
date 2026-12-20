@@ -30,7 +30,6 @@ const _album = '冬天很短';
 const _length = Duration(minutes: 3, seconds: 52);
 const _statusBar = 44.0, _homeBar = 26.0;
 const _mono = TextStyle(
-  fontFamily: 'EchoMono',
   fontSize: 11,
   letterSpacing: .4,
   fontFeatures: [FontFeature.tabularFigures()],
@@ -188,7 +187,6 @@ class _Raster extends ChangeNotifier {
           height: 1,
           fontWeight: weight,
           color: const Color(0xFFFFFFFF),
-          fontFamilyFallback: const ['EchoUiSC'],
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -444,7 +442,6 @@ class _Board extends StatelessWidget {
                   child: Text(
                     'DEPARTURES',
                     style: TextStyle(
-                      fontFamily: 'EchoMono',
                       fontSize: 12,
                       letterSpacing: 3,
                       fontWeight: FontWeight.w700,

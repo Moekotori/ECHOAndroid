@@ -21,6 +21,7 @@ class PlayerController extends ChangeNotifier {
     LocalPlayback? playback,
     List<Track> sampleLibrary = const [],
     this.onExclusiveChanged,
+    this.onLocalPlay,
   }) : _sampleOutput = output,
        _sampleLibrary = sampleLibrary,
        _playback = playback {
@@ -31,6 +32,9 @@ class PlayerController extends ChangeNotifier {
   final List<Track> _sampleLibrary;
   final LocalPlayback? _playback;
   final ValueChanged<bool>? onExclusiveChanged;
+
+  /// 只有主动点播才切换控制目标，队列自然换曲和后台回执不抢遥控。
+  final VoidCallback? onLocalPlay;
   bool? _reportedExclusive;
   StreamSubscription<LocalPlaybackSnapshot>? _subscription;
   LocalPlaybackSnapshot _native = const LocalPlaybackSnapshot();
@@ -355,6 +359,7 @@ class PlayerController extends ChangeNotifier {
     Duration from = Duration.zero,
     Map<String, Object?>? continuation,
   }) {
+    onLocalPlay?.call();
     final tracks = queue != null && queue.contains(track) ? queue : [track];
     final sameObject = tracks.indexWhere((item) => identical(item, track));
     final selected =
@@ -437,6 +442,7 @@ class PlayerController extends ChangeNotifier {
       );
       return;
     }
+    onLocalPlay?.call();
     final offset = entireQueue ? 0 : math.max(0, index - 50);
     final window = entireQueue
         ? tracks
@@ -572,6 +578,7 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final playback = _playback;
     if (playback == null) throw StateError('Local playback is unavailable');
+    onLocalPlay?.call();
     _command++;
     if (_commandError != null) {
       _commandError = null;
@@ -586,6 +593,7 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final playback = _playback;
     if (playback == null) throw StateError('Local playback is unavailable');
+    onLocalPlay?.call();
     _command++;
     if (_commandError != null) {
       _commandError = null;
@@ -853,6 +861,8 @@ class PlayerController extends ChangeNotifier {
         old.hasNext != snapshot.hasNext ||
         old.hasPrevious != snapshot.hasPrevious ||
         old.shuffledNext != snapshot.shuffledNext ||
+        old.shuffledNextIndex != snapshot.shuffledNextIndex ||
+        old.shuffle != snapshot.shuffle ||
         old.nextTitle != snapshot.nextTitle ||
         old.previousTitle != snapshot.previousTitle ||
         old.position != snapshot.position && !_playing) {

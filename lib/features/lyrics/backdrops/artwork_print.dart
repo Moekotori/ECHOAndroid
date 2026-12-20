@@ -281,11 +281,7 @@ class _PrintPainter extends CustomPainter {
             textDirection: TextDirection.ltr,
             text: TextSpan(
               text: char,
-              style: TextStyle(
-                color: color,
-                fontSize: cells.height * .98,
-                fontFamily: 'EchoMono',
-              ),
+              style: TextStyle(color: color, fontSize: cells.height * .98),
             ),
           )..layout(),
         );

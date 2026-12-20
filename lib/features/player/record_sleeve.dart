@@ -9,8 +9,6 @@ import '../../l10n/localization.dart';
 const recordSleeveRule = Color(0xFFB49A9F);
 const recordSleeveRail = Color(0xFFD5C4C7);
 const _wine = Color(0xFF78364B);
-const recordSleeveBody = 'EchoSleeve';
-const recordSleeveSerif = 'EchoSleeveSerif';
 
 /// The cover side reserves its remaining space for the square artwork. On
 /// short screens the sleeve scrolls as a whole, including the controls.
@@ -64,7 +62,6 @@ class RecordSleeveCover extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: ink,
-                          fontFamily: recordSleeveBody,
                           fontSize: 11,
                           height: 17 / 11,
                           letterSpacing: 2.5,
@@ -129,8 +126,6 @@ class RecordSleeveTrackText extends StatelessWidget {
                   final text = parts?.group(1) ?? title;
                   final base = TextStyle(
                     color: colors.fg,
-                    fontFamily: recordSleeveSerif,
-                    fontFamilyFallback: const ['EchoUiSC'],
                     fontWeight: FontWeight.w500,
                     height: 1.08,
                     letterSpacing: -.5,
@@ -183,12 +178,7 @@ class RecordSleeveTrackText extends StatelessWidget {
             edition,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: colors.fg,
-              fontFamily: recordSleeveBody,
-              fontSize: 12,
-              height: 17 / 12,
-            ),
+            style: TextStyle(color: colors.fg, fontSize: 12, height: 17 / 12),
           ),
         const SizedBox(height: 8),
         Text(
@@ -197,7 +187,6 @@ class RecordSleeveTrackText extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: colors.fg,
-            fontFamily: recordSleeveBody,
             fontSize: compact ? 16 : 20,
             height: 1.3,
           ),
@@ -232,8 +221,6 @@ class RecordSleeveLyricsHeading extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: colors.fg,
-              fontFamily: recordSleeveSerif,
-              fontFamilyFallback: const ['EchoUiSC'],
               fontWeight: FontWeight.w600,
               fontSize: 23,
             ),
@@ -245,11 +232,7 @@ class RecordSleeveLyricsHeading extends StatelessWidget {
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: colors.fg2,
-                fontFamily: recordSleeveBody,
-                fontSize: 14,
-              ),
+              style: TextStyle(color: colors.fg2, fontSize: 14),
             ),
           ],
           const SizedBox(height: 20),

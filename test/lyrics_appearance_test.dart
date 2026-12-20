@@ -8,6 +8,20 @@ import 'package:echo_mobile/features/lyrics/styles/jizura_style.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('内置歌词样式不覆盖系统字体和缺字回退', () {
+    for (final style in LyricsAppearance.styles) {
+      for (final text in [
+        style.lineTextStyle(22, current: true),
+        style.lineTextStyle(22, current: false),
+        style.alternateTextStyle(22),
+        ?style.lineCaptionStyle,
+      ]) {
+        expect(text.fontFamily, isNull, reason: style.name);
+        expect(text.fontFamilyFallback, isNull, reason: style.name);
+      }
+    }
+  });
+
   test('背景由样式自带', () {
     final aurora = LyricsAppearance.resolve(style: '流光');
     expect(aurora.backdrop, isA<AuroraBackdrop>());

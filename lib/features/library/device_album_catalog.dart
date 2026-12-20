@@ -38,7 +38,7 @@ final class DeviceAlbumCatalog implements LibraryCatalog, AsyncAlbumCatalog {
 
   @override
   Future<List<Track>> loadAlbumTracks(LibrarySource source, Album album) async {
-    final id = album.id ?? await _findId(album);
+    final id = (await resolve(album))?.id;
     if (id == null) return const [];
     final rows = await library.albumTracks(id);
     final tracks = List<Track>.unmodifiable(rows.map(displayDeviceTrack));
@@ -48,15 +48,39 @@ final class DeviceAlbumCatalog implements LibraryCatalog, AsyncAlbumCatalog {
     return tracks;
   }
 
-  /// 按名字归组、没有专辑键的专辑（来自艺人页）按名字到 Room 里找回键。
-  Future<String?> _findId(Album album) async {
+  /// 优先使用曲目所属专辑键。旧缓存只有名字时，不猜测同名的其他发行版本。
+  Future<Album?> resolve(Album album) async {
+    if (album.id?.isNotEmpty == true) return album;
+    final lead = album.lead;
+    if (lead.albumId?.isNotEmpty == true) {
+      return Album(
+        id: lead.albumId,
+        title: album.title,
+        artist: lead.albumArtist ?? album.artist,
+        lead: lead,
+        year: album.year,
+      );
+    }
     if (album.title.isEmpty) return null;
     final page = await library.albums(query: album.title, limit: 20);
-    final owner = album.lead.albumArtist ?? album.artist;
-    final titled = page.albums.where((row) => row.title == album.title);
-    return (titled.where((row) => row.albumArtist == owner).firstOrNull ??
-            titled.firstOrNull)
-        ?.id;
+    final owner = lead.albumArtist ?? album.artist;
+    final matches = page.albums.where(
+      (row) => row.title == album.title && row.albumArtist == owner,
+    );
+    final exact = matches.where((row) => row.lead?.id == lead.id).firstOrNull;
+    final match =
+        exact ??
+        (matches.length == 1 && page.nextOffset == null
+            ? matches.single
+            : null);
+    if (match == null) return null;
+    return Album(
+      id: match.id,
+      title: match.title,
+      artist: match.albumArtist,
+      lead: lead,
+      year: match.year ?? album.year,
+    );
   }
 
   @override

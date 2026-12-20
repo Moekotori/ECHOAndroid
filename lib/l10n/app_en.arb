@@ -1,4 +1,23 @@
 {
+  "controlPlaybackOn": "Control playback on",
+  "controlPlaybackHint": "Choose what the player controls. Music stays on its current device.",
+  "scanPermissionNeeded": "Allow music and audio access or choose a folder to scan.",
+  "allowAndScan": "Allow and scan",
+  "searchWithin": "Search {scope}",
+  "searchEverywhere": "All libraries",
+  "playerGestures": "Player gestures",
+  "gestureFavorite": "Double-tap the cover to add to favorites",
+  "gestureModes": "Hold the play mode button to choose a mode",
+  "gestureQueue": "Swipe up on the cover to open the queue",
+  "gestureLyrics": "Swipe left to see lyrics",
+  "lyricsUndoEdit": "Restore previous lyrics",
+  "lyricsUndoConfirm": "Replace the current lyrics and timing calibration with the previous version?",
+  "lyricsEditWarning": "Some lines no longer match the original. Saving may remove word timing, translations or timing calibration. You can restore the previous version in Manage lyrics.",
+  "lyricsSaveVersion": "Save new version",
+  "lyricsKeepDraft": "Keep in tag draft",
+  "lyricsDraftDetail": "You can keep these lyrics in the tag editor and save them with the other changes.",
+  "lyricsMixedTiming": "Add a timestamp to each line or remove all timestamps.",
+  "lyricsEditFailed": "Could not save. Your changes are still here. Try again.",
   "tagBatchOperationsHint": "Choose which fields to keep, replace, or clear. Review the changes before saving.",
   "tagBatchKeep": "Keep",
   "tagBatchReplace": "Replace",
@@ -2956,6 +2975,84 @@
       }
     }
   },
+  "hiddenTracks": "Hidden songs",
+  "noHiddenTracks": "No hidden songs",
+  "hideTrack": "Hide from library",
+  "hideTrackDetail": "Your file, favorites and playlist entries stay intact. Restore the song under Library → Hidden songs.",
+  "restoreHiddenTrack": "Unhide song",
+  "restoreAllHidden": "Unhide all",
+  "restoreAllHiddenConfirm": "Show all hidden songs in the library?",
+  "trackRatingStars": "{count} / 5",
+  "@trackRatingStars": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clearTrackRating": "Clear rating",
+  "ratingFromFile": "Read rating from file",
+  "trackUnrated": "Unrated",
+  "backupRanges": "Available A–B clips · {count}",
+  "@backupRanges": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupLyricsCount": "Songs with lyrics or timing to restore · {count}",
+  "@backupLyricsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupAlbumCount": "Favorite albums to restore · {count}",
+  "@backupAlbumCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupFileAccess": "{count} files in file playlists are unavailable. Grant access to the music folder and try again.",
+  "@backupFileAccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupAppearance": "Includes a custom background or lyrics font",
+  "backupSkippedAssets": "Unsupported appearance files · {count}. Existing settings for them will stay in place.",
+  "@backupSkippedAssets": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupRelink": "Relink folder",
+  "backupRestoreFailed": "Restore incomplete. Check the file and free space, then try again.",
+  "backupOtherSkipped": "Other unmatched or conflicting items · {count}. Local data will be kept.",
+  "@backupOtherSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupPartial": "Available data restored. Skipped items · {count}",
+  "@backupPartial": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "showIntroImage": "Show restored image at startup",
   "libraryRepair": "Relink missing tracks",
   "libraryNoMissing": "No missing tracks found",
   "libraryBatchTags": "Edit tags in bulk",
@@ -4170,7 +4267,8 @@
   "mediaStopButton": "Show Stop in media controls",
   "systemMediaLayout": "Android controls button placement and visibility. Stop ends playback and dismisses the notification.",
   "scrollMiniLyrics": "Scroll long lyrics in the mini player",
-  "outsideTranslation": "Show translations in the mini player and media controls",
+  "miniTranslation": "Show translations below lyrics in the mini player",
+  "outsideTranslation": "Show translations in notifications and on the lock screen",
   "estimateWordTiming": "Estimate word timing",
   "estimateWordTimingDetail": "Estimate timing for line-synced lyrics only. The singing may differ.",
   "highlightRomanization": "Highlight romanization in sync",

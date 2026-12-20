@@ -263,11 +263,7 @@ class _TopBar extends StatelessWidget {
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: colors.ink,
-                fontFamily: radioSans,
-                fontSize: 15,
-              ),
+              style: TextStyle(color: colors.ink, fontSize: 15),
             ),
           ),
           Row(
@@ -326,7 +322,6 @@ class _StationHeader extends StatelessWidget {
           'CH ${number.toString().padLeft(2, '0')} · $band',
           style: TextStyle(
             color: colors.accent,
-            fontFamily: radioSans,
             fontSize: 11,
             letterSpacing: 3.5,
           ),
@@ -336,7 +331,6 @@ class _StationHeader extends StatelessWidget {
           builder: (context, box) {
             final style = DefaultTextStyle.of(context).style.copyWith(
               color: colors.ink,
-              fontFamily: radioSerif,
               fontWeight: FontWeight.w500,
               fontSize: 68,
               letterSpacing: -1,
@@ -365,12 +359,7 @@ class _StationHeader extends StatelessWidget {
             subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: colors.muted,
-              fontFamily: radioSerif,
-              fontSize: 25,
-              height: 1.12,
-            ),
+            style: TextStyle(color: colors.muted, fontSize: 25, height: 1.12),
           ),
         if (frequency != null) ...[
           const SizedBox(height: 24),
@@ -396,7 +385,6 @@ class _StationHeader extends StatelessWidget {
                       frequency,
                       style: TextStyle(
                         color: colors.accent,
-                        fontFamily: radioSerif,
                         fontSize: 98,
                         height: .92,
                         letterSpacing: -2,
@@ -408,18 +396,13 @@ class _StationHeader extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   'FM',
-                  style: TextStyle(
-                    color: colors.accent,
-                    fontFamily: radioSerif,
-                    fontSize: 20,
-                  ),
+                  style: TextStyle(color: colors.accent, fontSize: 20),
                 ),
                 const Spacer(),
                 Text(
                   'MHz',
                   style: TextStyle(
                     color: colors.muted,
-                    fontFamily: radioSans,
                     fontSize: 10,
                     letterSpacing: 2,
                   ),
@@ -471,11 +454,7 @@ class _Program extends StatelessWidget {
       if (rate != null && rate > 0)
         '${(rate / 1000).toStringAsFixed(rate % 1000 == 0 ? 0 : 1)} kHz',
     ].join(' · ');
-    final secondary = TextStyle(
-      color: colors.muted,
-      fontFamily: radioSans,
-      fontSize: 13,
-    );
+    final secondary = TextStyle(color: colors.muted, fontSize: 13);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
@@ -488,7 +467,6 @@ class _Program extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: colors.ink,
-                fontFamily: radioSerif,
                 fontWeight: FontWeight.w500,
                 fontSize: 25,
                 height: 1.16,
@@ -652,11 +630,7 @@ class _ListeningActions extends StatelessWidget {
                 Flexible(
                   child: Text(
                     l10n.internetRadio,
-                    style: TextStyle(
-                      color: colors.ink,
-                      fontFamily: radioSans,
-                      fontSize: 14,
-                    ),
+                    style: TextStyle(color: colors.ink, fontSize: 14),
                   ),
                 ),
               ],
@@ -771,22 +745,11 @@ class _TextAction extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color: color,
-                        fontFamily: radioSans,
-                        fontSize: 14,
-                      ),
-                    ),
+                    Text(label, style: TextStyle(color: color, fontSize: 14)),
                     if (caption case final caption?)
                       Text(
                         caption,
-                        style: TextStyle(
-                          color: color,
-                          fontFamily: radioSans,
-                          fontSize: 12,
-                        ),
+                        style: TextStyle(color: color, fontSize: 12),
                       ),
                   ],
                 ),

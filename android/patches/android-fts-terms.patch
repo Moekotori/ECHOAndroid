@@ -1,0 +1,124 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryFtsSearch.kt b/core/data/src/main/java/app/echo/android/data/LibraryFtsSearch.kt
+index 1e14aba5..82916bd6 100644
+--- a/core/data/src/main/java/app/echo/android/data/LibraryFtsSearch.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryFtsSearch.kt
+@@ -2,6 +2,8 @@ package app.echo.android.data
+ 
+ private val SearchTokenRegex = Regex("[\\p{L}\\p{M}\\p{N}]+")
+ 
++// Whitespace means AND in both FTS4 grammars. Android builds without the enhanced
++// parser would search for the literal word AND and silently return no rows.
+ internal fun sanitizeFtsQuery(rawQuery: String): String? {
+     val tokens = SearchTokenRegex.findAll(rawQuery.trim().lowercase())
+         .flatMap { match -> match.value.toFtsTokens().asSequence() }
+@@ -9,7 +11,7 @@ internal fun sanitizeFtsQuery(rawQuery: String): String? {
+         .map { token -> "$token*" }
+         .toList()
+ 
+-    return tokens.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
++    return tokens.takeIf { it.isNotEmpty() }?.joinToString(" ")
+ }
+ 
+ /** Whitespace separates terms; punctuation and wildcard characters remain literal text. */
+@@ -19,7 +21,7 @@ internal fun librarySearchTerms(query: String): List<String> =
+ /** Contains candidates use indexed ASCII trigrams and CJK characters, followed by exact verification. */
+ internal fun substringFtsQuery(query: String): String? =
+     (LibrarySubstringIndex.tokens(listOf(query)) + query.filter(Char::isCjk).map { "$it*" })
+-        .takeIf { it.isNotEmpty() }?.joinToString(" AND ")
++        .takeIf { it.isNotEmpty() }?.joinToString(" ")
+ 
+ internal fun ftsRankQuery(rawQuery: String): String =
+     "%${rawQuery.trim().lowercase()}%"
+diff --git a/core/data/src/test/java/app/echo/android/data/LibraryFtsSearchTest.kt b/core/data/src/test/java/app/echo/android/data/LibraryFtsSearchTest.kt
+index 47f40bc6..169927ca 100644
+--- a/core/data/src/test/java/app/echo/android/data/LibraryFtsSearchTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibraryFtsSearchTest.kt
+@@ -14,23 +14,23 @@ class LibraryFtsSearchTest {
+ 
+     @Test
+     fun titleQueryUsesPrefixMatch() {
+-        assertEquals("hotel* AND california*", sanitizeFtsQuery("Hotel California"))
++        assertEquals("hotel* california*", sanitizeFtsQuery("Hotel California"))
+     }
+ 
+     @Test
+     fun artistQueryKeepsLettersAndNumbers() {
+-        assertEquals("artist* AND 2026*", sanitizeFtsQuery("Artist #2026!"))
++        assertEquals("artist* 2026*", sanitizeFtsQuery("Artist #2026!"))
+     }
+ 
+     @Test
+     fun albumQueryDropsFtsReservedCharacters() {
+-        assertEquals("echo* AND final*", sanitizeFtsQuery("echo + final : * \""))
++        assertEquals("echo* final*", sanitizeFtsQuery("echo + final : * \""))
+     }
+ 
+     @Test
+     fun chineseQueryUsesCharacterTokens() {
+         assertEquals(
+-            "\u9752* AND \u82b1* AND \u74f7*",
++            "\u9752* \u82b1* \u74f7*",
+             sanitizeFtsQuery("\u9752\u82b1\u74f7"),
+         )
+     }
+@@ -119,7 +119,7 @@ class LibraryFtsSearchTest {
+     @Test fun substringCandidatesNeverRequireAnAsciiWordPrefix() {
+         assertEquals("eg3ody", substringFtsQuery("ody"))
+         assertTrue(substringFtsQuery("qingtian")!!.contains("eg3ing"))
+-        assertEquals("eg3ody AND 晴* AND 天*", substringFtsQuery("晴天 ody"))
++        assertEquals("eg3ody 晴* 天*", substringFtsQuery("晴天 ody"))
+         assertNull(substringFtsQuery("ab"))
+         assertEquals(listOf("ac/dc", "%_", "晴天"), librarySearchTerms("AC/DC  %_ 晴天"))
+     }
+diff --git a/core/data/src/test/java/app/echo/android/data/LibrarySubstringIndexTest.kt b/core/data/src/test/java/app/echo/android/data/LibrarySubstringIndexTest.kt
+index d1be4acc..b95403d7 100644
+--- a/core/data/src/test/java/app/echo/android/data/LibrarySubstringIndexTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/LibrarySubstringIndexTest.kt
+@@ -20,7 +20,7 @@ class LibrarySubstringIndexTest {
+     @Test fun punctuationAndShortTermsKeepTheExistingFallback() {
+         assertTrue(LibrarySubstringIndex.tokens(listOf("ab cd", "晴天", "%_")).isEmpty())
+         assertEquals(setOf("eg3ody"), LibrarySubstringIndex.tokens(listOf("ODY", "ody", "ody!")))
+-        assertEquals("eg3ody AND 晴* AND 天*", substringFtsQuery("晴天 ody"))
++        assertEquals("eg3ody 晴* 天*", substringFtsQuery("晴天 ody"))
+     }
+ 
+     @Test fun scanAndMigrationTextIncludeInternalEnglishAndPinyinTokens() {
+diff --git a/core/data/src/androidTest/java/app/echo/android/data/LocalSearchAndroidTest.kt b/core/data/src/androidTest/java/app/echo/android/data/LocalSearchAndroidTest.kt
+new file mode 100644
+index 00000000..f6ab7c2f
+--- /dev/null
++++ b/core/data/src/androidTest/java/app/echo/android/data/LocalSearchAndroidTest.kt
+@@ -0,0 +1,33 @@
++package app.echo.android.data
++
++import androidx.room.Room
++import androidx.test.platform.app.InstrumentationRegistry
++import app.echo.android.model.library.LibraryTrackFilter
++import app.echo.android.model.library.LibraryTrackSortMode
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class LocalSearchAndroidTest {
++    @Test fun multipleFtsTokensMatchChineseTitlesAndInitials() = runBlocking {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        val db = Room.inMemoryDatabaseBuilder(context, EchoLibraryDatabase::class.java).build()
++        try {
++            fun song(id: String, title: String) = LibraryTrackEntity(
++                id = id, contentUri = "file:///$id.flac", title = title, artist = "BEYOND",
++                album = null, albumArtist = null, artworkUri = null, durationMs = 20000,
++                trackNumber = null, discNumber = null, year = null, mimeType = "audio/flac",
++                sizeBytes = 50000, dateModifiedSeconds = 15000, source = "saf",
++            ).withScanMetadata()
++            db.trackDao().upsertScanBatch(listOf(song("a", "真的爱你"), song("b", "真心的歌")))
++            for (query in listOf("真的", "爱你", "ZDAN", "zhende", "beyond 真的")) {
++                val (rows, total) = db.localBrowsePage(query, 0, 50, LibraryTrackSortMode.Title, LibraryTrackFilter())
++                assertEquals(query, 1, total)
++                assertEquals(query, "a", rows.single().id)
++                assertEquals(query, "a", db.localSearchWindow(query, 0, 5).single().id)
++            }
++        } finally {
++            db.close()
++        }
++    }
++}

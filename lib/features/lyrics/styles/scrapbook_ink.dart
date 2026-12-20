@@ -16,9 +16,6 @@ abstract final class ScrapbookInk {
   static const rule = Color(0x2E2F5FA8);
   static const margin = Color(0x73D4553A);
 
-  static const hand = 'EchoHand';
-  static const handFallback = ['EchoUiSC'];
-
   static Color soft(double alpha) => ink.withValues(alpha: alpha);
 }
 

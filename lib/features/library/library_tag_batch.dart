@@ -12,10 +12,12 @@ class LibraryTagBatch extends StatefulWidget {
     super.key,
     required this.tracks,
     required this.library,
+    this.onApplied,
   });
 
   final List<Track> tracks;
   final LocalMusicLibrary library;
+  final ValueChanged<Set<String>>? onApplied;
 
   @override
   State<LibraryTagBatch> createState() => _BatchState();
@@ -42,8 +44,9 @@ class _BatchState extends State<LibraryTagBatch> {
   }
 
   void _review() {
-    if (_operations.keys.any((key) => _problem(context.l10n, key) != null))
+    if (_operations.keys.any((key) => _problem(context.l10n, key) != null)) {
       return;
+    }
     FocusScope.of(context).unfocus();
     final patch = <String, Object>{
       for (final entry in _operations.entries)
@@ -57,7 +60,7 @@ class _BatchState extends State<LibraryTagBatch> {
     };
     reviewDeviceTagChanges(context, widget.library, [
       for (final track in widget.tracks) (track: track, patch: patch),
-    ]);
+    ], onApplied: widget.onApplied);
   }
 
   @override
@@ -104,7 +107,7 @@ class _BatchState extends State<LibraryTagBatch> {
                 ),
                 const SizedBox(width: 8),
                 DropdownButton<_TagOperation>(
-                  key: ValueKey('tag-operation-' + field.key),
+                  key: ValueKey('tag-operation-${field.key}'),
                   value: _operation(field.key),
                   items: [
                     DropdownMenuItem(
@@ -122,8 +125,9 @@ class _BatchState extends State<LibraryTagBatch> {
                       ),
                   ],
                   onChanged: (value) {
-                    if (value != null)
+                    if (value != null) {
                       setState(() => _operations[field.key] = value);
+                    }
                   },
                 ),
               ],

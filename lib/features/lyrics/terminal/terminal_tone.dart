@@ -53,17 +53,12 @@ class TerminalTone {
   final Color glow;
 }
 
-/// 等宽正文；中日文字落到应用自带的界面字体。
-const terminalFont = 'EchoMono';
-const terminalFallback = ['monospace', 'Menlo', 'EchoUiSC'];
-
 TextStyle terminalText(double size, Color color, {FontWeight? weight}) =>
     TextStyle(
-      fontFamily: terminalFont,
-      fontFamilyFallback: terminalFallback,
       fontSize: size,
       height: 1.45,
       color: color,
       fontWeight: weight,
       letterSpacing: 0,
+      fontFeatures: const [FontFeature.tabularFigures()],
     );

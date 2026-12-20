@@ -273,7 +273,7 @@ class _JizuraLyricsPageState extends State<JizuraLyricsPage> with VisualTicks {
         : null;
     final pad = MediaQuery.paddingOf(context);
     final ink = _ink;
-    final text = TextStyle(color: ink, fontFamilyFallback: const ['EchoUiSC']);
+    final text = TextStyle(color: ink);
     return Material(
       color: _paper,
       child: Stack(

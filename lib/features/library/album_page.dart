@@ -96,7 +96,7 @@ Route<void>? restoreAlbumRoute(
         .where((source) => source.id == sourceId)
         .firstOrNull;
     if (source == null || source.kind != SourceKind.device) return null;
-    final album = catalog is DeviceAlbumCatalog && id != null
+    final album = catalog is DeviceAlbumCatalog
         ? Album(
             id: id,
             title: title,
@@ -160,7 +160,9 @@ class _AlbumPageState extends State<AlbumPage> {
     widget.catalog.tracksOf(widget.source),
   ).where((a) => a.artist == widget.album.artist && a != widget.album).toList();
   Duration get _total => _tracks.fold(Duration.zero, (s, t) => s + t.duration);
-  late bool _favorite = _allFavorite;
+  late Album _album = widget.album;
+  bool _favorite = false;
+  bool _favoriteLoaded = false;
   bool _savingFavorite = false;
   bool _loadedTracks = false;
   int _loadRequest = 0;
@@ -170,14 +172,12 @@ class _AlbumPageState extends State<AlbumPage> {
       setState(() => _favorite = !_favorite);
       return;
     }
-    if (_savingFavorite || !_loadedTracks || _tracks.isEmpty) return;
+    final albumId = _album.id;
+    if (_savingFavorite || !_favoriteLoaded || albumId == null) return;
     final favorite = !_favorite;
     setState(() => _savingFavorite = true);
     try {
-      await const LocalCollections().setAlbumFavorite(
-        widget.album.id!,
-        favorite,
-      );
+      await const LocalCollections().setAlbumFavorite(albumId, favorite);
       localCollectionChanges.value++;
       if (mounted) setState(() => _favorite = favorite);
     } on Exception {
@@ -187,11 +187,9 @@ class _AlbumPageState extends State<AlbumPage> {
     }
   }
 
-  /// 异步曲库还没有艺人页的数据来源，不提供跳转。
-  bool get _browsable => widget.catalog is! AsyncAlbumCatalog;
-
-  bool get _allFavorite =>
-      _tracks.isNotEmpty && _tracks.every((t) => t.favorite);
+  bool get _browsable =>
+      widget.catalog is DeviceAlbumCatalog ||
+      widget.catalog is! AsyncAlbumCatalog;
 
   @override
   void initState() {
@@ -212,15 +210,30 @@ class _AlbumPageState extends State<AlbumPage> {
 
   Future<void> _load(AsyncAlbumCatalog catalog) async {
     final request = ++_loadRequest;
-    final tracks = catalog.loadAlbumTracks(widget.source, widget.album);
     try {
-      final loaded = await tracks;
+      if (catalog is DeviceAlbumCatalog) {
+        final resolved = await catalog.resolve(_album);
+        if (!mounted || request != _loadRequest) return;
+        if (resolved == null) {
+          showEchoToast(context, context.l10n.libraryActionFailed);
+          return;
+        }
+        _album = resolved;
+      }
+      final loaded = await catalog.loadAlbumTracks(widget.source, _album);
       if (!mounted || request != _loadRequest) return;
       setState(() {
         _loadedTracks = true;
         _tracks = loaded;
-        _favorite = _allFavorite;
       });
+      if (_album.id case final String id when catalog is DeviceAlbumCatalog) {
+        final favorite = await const LocalCollections().isAlbumFavorite(id);
+        if (!mounted || request != _loadRequest) return;
+        setState(() {
+          _favoriteLoaded = favorite != null;
+          _favorite = favorite == true;
+        });
+      }
     } on Exception {
       if (mounted && request == _loadRequest) {
         showEchoToast(context, context.l10n.libraryActionFailed);
@@ -228,7 +241,7 @@ class _AlbumPageState extends State<AlbumPage> {
     }
     if (!mounted || request != _loadRequest) return;
     try {
-      final loaded = await catalog.loadMoreAlbums(widget.source, widget.album);
+      final loaded = await catalog.loadMoreAlbums(widget.source, _album);
       if (mounted && request == _loadRequest) setState(() => _more = loaded);
     } on Exception {
       // The shelf is optional; the album itself stays usable.
@@ -308,7 +321,7 @@ class _AlbumPageState extends State<AlbumPage> {
         ? collectionArtworkSize(context)
         : math.min(width - 120, 280.0);
     final player = PlayerScope.of(context);
-    final album = widget.album;
+    final album = _album;
     final quality = album.lead.quality;
 
     final lead = CollectionHeading.leading(context);
@@ -530,7 +543,9 @@ class _AlbumPageState extends State<AlbumPage> {
                         onTap:
                             _savingFavorite ||
                                 (widget.catalog is DeviceAlbumCatalog &&
-                                    (!_loadedTracks || _tracks.isEmpty))
+                                    (!_favoriteLoaded ||
+                                        !_loadedTracks ||
+                                        _tracks.isEmpty))
                             ? null
                             : _toggleFavorite,
                       ),

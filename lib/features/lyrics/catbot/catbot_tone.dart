@@ -49,9 +49,7 @@ Color _invert(Color c) {
   return Color(v | 0xFF000000);
 }
 
-/// 舞台文字用 Outfit，中日文字落到应用自带的界面字体，数字等宽便于读数不跳。
-const catbotFont = 'EchoOutfit';
-
+/// 数字等宽，播放时间变化时读数不跳动。
 TextStyle catbotText(
   double size,
   Color color, {
@@ -59,8 +57,6 @@ TextStyle catbotText(
   double height = 1.2,
   double spacing = 0,
 }) => TextStyle(
-  fontFamily: catbotFont,
-  fontFamilyFallback: const ['EchoUiSC'],
   fontSize: size,
   height: height,
   color: color,

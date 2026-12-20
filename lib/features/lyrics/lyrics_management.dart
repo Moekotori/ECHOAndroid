@@ -8,6 +8,8 @@ import '../../l10n/localization.dart';
 import '../player/player_sheet.dart';
 import 'lyric_line.dart';
 import 'lyric_calibration.dart';
+import 'lyrics_edit.dart';
+import '../tag_editor/discard_sheet.dart';
 import 'lyrics_calibration_dialog.dart';
 import 'track_lyrics_search.dart';
 import '../../design/echo_dialog.dart';
@@ -64,6 +66,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   int? _offset;
   LyricCalibration? _calibration;
   bool _busy = true;
+  bool _hasPrevious = false;
 
   @override
   void initState() {
@@ -78,6 +81,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
       _calibration = LyricCalibration.fromMap(
         await _files.lyricsCalibration(widget.trackId),
       );
+      _hasPrevious = await _files.hasPreviousLyrics(widget.trackId);
     } on Exception {
       if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
     } finally {
@@ -173,44 +177,65 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   }
 
   Future<bool> _edit() async {
+    final draft = LyricsEdit(
+      selected: _selection?.preview,
+      current: widget.current,
+      originalTime: _originalTime,
+      calibration: _calibration,
+    );
+    return await showEchoDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _LyricsEditor(
+            draft: draft,
+            save: (json) async {
+              final preview = await widget.library.previewLyrics(
+                json,
+                fileName: 'Lyrics.json',
+              );
+              if (!mounted ||
+                  preview.lines.every((line) => line.text.trim().isEmpty)) {
+                throw const FormatException('empty');
+              }
+              await _files.saveLyricsSelection(
+                widget.trackId,
+                json,
+                'Lyrics.json',
+                edited: true,
+              );
+            },
+            position: () {
+              final position = widget.position();
+              if (position == null) return null;
+              final ms = _originalTime(position.inMilliseconds);
+              return Duration(milliseconds: ms < 0 ? 0 : ms);
+            },
+          ),
+        ) ??
+        false;
+  }
+
+  Future<bool> _restorePrevious() async {
     final l = context.l10n;
-    final original = _selection?.preview;
-    final initial = original == null
-        ? widget.current
-              .map(
-                (line) => line.at.isNegative
-                    ? line.text
-                    : '${_lrcTime(_sourceTime(line).clamp(0, 0x7fffffff))}${line.text}',
-              )
-              .join('\n')
-        : original.lines
-              .where((line) => !line.background)
-              .map(
-                (line) =>
-                    '${line.startMs == null ? '' : _lrcTime(line.startMs!)}${line.text}',
-              )
-              .join('\n');
-    final text = await showEchoDialog<String>(
+    final restore = await showEchoDialog<bool>(
       context: context,
-      builder: (_) => _LyricsEditor(
-        initial: initial,
-        position: () {
-          final position = widget.position();
-          if (position == null) return null;
-          final ms = _originalTime(position.inMilliseconds);
-          return Duration(milliseconds: ms < 0 ? 0 : ms);
-        },
+      builder: (context) => AlertDialog(
+        title: Text(l.lyricsUndoEdit),
+        content: Text(l.lyricsUndoConfirm),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.lyricsUndoEdit),
+          ),
+        ],
       ),
     );
-    if (text == null || text == initial || text.trim().isEmpty) return false;
-    final preview = await widget.library.previewLyrics(
-      text,
-      fileName: 'Lyrics.lrc',
-    );
-    if (preview.lines.every((line) => line.text.trim().isEmpty)) {
-      throw FormatException(l.noLyricsMatches);
-    }
-    await _files.saveLyricsSelection(widget.trackId, text, 'Lyrics.lrc');
+    if (!mounted || restore != true) return false;
+    await _files.restorePreviousLyrics(widget.trackId);
     return true;
   }
 
@@ -299,6 +324,11 @@ class _LyricsManagementState extends State<_LyricsManagement> {
             title: Text(l.shareLyricsCard),
             onTap: _busy ? null : () => _run(_share),
           ),
+        if (_hasPrevious)
+          ListTile(
+            title: Text(l.lyricsUndoEdit),
+            onTap: _busy ? null : () => _run(_restorePrevious),
+          ),
         if (_selection != null)
           ListTile(
             title: Text(l.restoreAutomaticLyrics),
@@ -374,17 +404,15 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   }
 }
 
-String _lrcTime(int ms) {
-  final minutes = (ms ~/ 60000).toString().padLeft(2, '0');
-  final seconds = (ms ~/ 1000 % 60).toString().padLeft(2, '0');
-  final fraction = (ms % 1000).toString().padLeft(3, '0');
-  return '[$minutes:$seconds.$fraction]';
-}
-
 class _LyricsEditor extends StatefulWidget {
-  const _LyricsEditor({required this.initial, required this.position});
+  const _LyricsEditor({
+    required this.draft,
+    required this.position,
+    required this.save,
+  });
 
-  final String initial;
+  final LyricsEdit draft;
+  final Future<void> Function(String) save;
   final Duration? Function() position;
 
   @override
@@ -392,7 +420,61 @@ class _LyricsEditor extends StatefulWidget {
 }
 
 class _LyricsEditorState extends State<_LyricsEditor> {
-  late final _text = TextEditingController(text: widget.initial);
+  late final _text = TextEditingController(text: widget.draft.initial);
+  bool _saving = false, _confirming = false;
+  String? _error;
+
+  Future<void> _leave() async {
+    if (_saving || _confirming) return;
+    _confirming = true;
+    FocusScope.of(context).unfocus();
+    final leave =
+        _text.text == widget.draft.initial || await confirmDiscardTags(context);
+    _confirming = false;
+    if (mounted && leave) Navigator.of(context).pop(false);
+  }
+
+  Future<void> _save() async {
+    if (_saving || _confirming) return;
+    if (_text.text == widget.draft.initial) return _leave();
+    FocusScope.of(context).unfocus();
+    final l = context.l10n;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final edit = widget.draft.apply(_text.text);
+      if (edit.warn) {
+        final confirmed = await showEchoDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(l.lyricsSaveVersion),
+            content: Text(l.lyricsEditWarning),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(l.tagKeepEditing),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(l.lyricsSaveVersion),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || confirmed != true) return;
+      }
+      await widget.save(edit.text);
+      if (mounted) Navigator.pop(context, true);
+    } on FormatException catch (e) {
+      _error = e.message == 'mixed' ? l.lyricsMixedTiming : l.noLyricsMatches;
+    } on Exception {
+      _error = l.lyricsEditFailed;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -409,7 +491,7 @@ class _LyricsEditorState extends State<_LyricsEditor> {
         : _text.text.lastIndexOf('\n', cursor - 1) + 1;
     final line = _text.text.substring(lineStart);
     final timestamp = RegExp(r'^\[\d+:\d+(?:[.:]\d+)?\]').firstMatch(line);
-    final stamp = _lrcTime(position.inMilliseconds);
+    final stamp = lyricTimestamp(position.inMilliseconds);
     final value = _text.text.replaceRange(
       lineStart,
       lineStart + (timestamp?.end ?? 0),
@@ -424,20 +506,33 @@ class _LyricsEditorState extends State<_LyricsEditor> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return AlertDialog(
-      title: Text(l.editTrackLyrics),
-      content: TextField(controller: _text, minLines: 4, maxLines: 8),
-      actions: [
-        TextButton(onPressed: _stamp, child: Text(l.stampTrackLyrics)),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l.cancel),
+    return PopScope<bool>(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _leave();
+      },
+      child: AlertDialog(
+        scrollable: true,
+        title: Text(l.editTrackLyrics),
+        content: TextField(
+          controller: _text,
+          minLines: 4,
+          maxLines: 8,
+          readOnly: _saving,
+          decoration: InputDecoration(errorText: _error, errorMaxLines: 4),
         ),
-        TextButton(
-          onPressed: () => Navigator.pop(context, _text.text),
-          child: Text(l.save),
-        ),
-      ],
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : _stamp,
+            child: Text(l.stampTrackLyrics),
+          ),
+          TextButton(onPressed: _saving ? null : _leave, child: Text(l.cancel)),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? l.loading : l.save),
+          ),
+        ],
+      ),
     );
   }
 }

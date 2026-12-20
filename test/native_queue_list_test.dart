@@ -205,6 +205,102 @@ void main() {
     expect(player.previewTitle(forward: true), 'Real next');
   });
 
+  testWidgets('随机顺序跟随原生下一首，重复曲目按原队列下标点播和移除', (tester) async {
+    const methods = MethodChannel('app.echo.platform/playback');
+    const events = EventChannel('app.echo.platform/playback/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final edits = <MethodCall>[];
+    late MockStreamHandlerEventSink sink;
+    const base = {
+      'trackId': 'a',
+      'queueRevision': 7,
+      'queueIndex': 1,
+      'repeat': 'all',
+      'playing': false,
+      'buffering': false,
+      'positionMs': 0,
+      'durationMs': 1000,
+      'speed': 1.0,
+      'hasNext': true,
+      'hasPrevious': true,
+      'exclusive': false,
+      'output': 'system',
+    };
+    var order = [0, 2, 1];
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+          sink.success(base);
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method == 'queueSnapshot') {
+        return {
+          'revision': 7,
+          'shuffleOrder': order,
+          'items': [
+            {'id': 'a', 'title': 'First A', 'durationMs': 1000},
+            {'id': 'a', 'title': 'Second A', 'durationMs': 1000},
+            {'id': 'b', 'title': 'Third B', 'durationMs': 1000},
+          ],
+        };
+      }
+      if (call.method == 'editQueue') edits.add(call);
+      return null;
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    addTearDown(() {
+      player.dispose();
+      messenger.setMockStreamHandler(events, null);
+      messenger.setMockMethodCallHandler(methods, null);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: NativeQueueList(player: player)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    List<String> titles() => tester
+        .widgetList<QueueRow>(find.byType(QueueRow))
+        .map((row) => row.title)
+        .toList();
+    expect(titles(), ['First A', 'Second A', 'Third B']);
+    void shuffle(int next, String id) => sink.success({
+      ...base,
+      'shuffle': true,
+      'shuffledNextIndex': next,
+      'shuffledNext': {'id': id, 'durationMs': 1000},
+    });
+    shuffle(0, 'a');
+    await tester.pumpAndSettle();
+    expect(titles(), ['Second A', 'First A', 'Third B']);
+    expect(find.byType(ReorderableDragStartListener), findsNothing);
+    await tester.tap(find.text('First A'));
+    await tester.pumpAndSettle();
+    expect(edits.single.arguments, {
+      'action': 'play',
+      'revision': 7,
+      'index': 0,
+    });
+    order = [1, 2, 0];
+    shuffle(2, 'b');
+    await tester.pumpAndSettle();
+    expect(titles(), ['Second A', 'Third B', 'First A']);
+    await tester.drag(find.text('Third B'), const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(edits.last.arguments, {
+      'action': 'remove',
+      'revision': 7,
+      'index': 2,
+    });
+    sink.success(base);
+    await tester.pumpAndSettle();
+    expect(titles(), ['First A', 'Second A', 'Third B']);
+  });
+
   testWidgets('tapping a duplicate in the native queue seeks its occurrence', (
     tester,
   ) async {

@@ -67,8 +67,6 @@ class ScrapbookCoverLyrics extends StatelessWidget {
     maxLines: 1,
     overflow: TextOverflow.ellipsis,
     style: TextStyle(
-      fontFamily: ScrapbookInk.hand,
-      fontFamilyFallback: ScrapbookInk.handFallback,
       fontSize: current ? 19 : 15,
       height: 1.2,
       color: current ? ScrapbookInk.ink : ScrapbookInk.soft(.38),

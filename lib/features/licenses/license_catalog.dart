@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// 随应用打包、需要单独列出声明的组件：原生音频库、数据和字体。
+/// 随应用打包、需要单独列出声明的组件：原生音频库、数据和歌词引擎。
 ///
 /// 声明原文取自各自的来源目录（音频部分在 ECHOAndroid 子模块里），经 Flutter 资源打包，
 /// 再登记进 [LicenseRegistry]，与 Dart 依赖的许可在同一处读取。
@@ -87,12 +87,6 @@ const bundledNotices = [
   BundledNotice('qrc-decoder', 'MIT', [
     'third_party/qrc-decoder/LICENSE',
   ], source: 'https://github.com/apoint123/qrc-decoder'),
-  BundledNotice('Roboto Mono', 'Apache-2.0', [
-    'assets/fonts/RobotoMono-LICENSE.txt',
-  ], androidOnly: false),
-  BundledNotice('Source Han Sans', 'OFL-1.1', [
-    'assets/fonts/OFL.txt',
-  ], androidOnly: false),
 ];
 
 /// 一个组件和它的全部许可文本。

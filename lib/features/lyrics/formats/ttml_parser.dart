@@ -26,17 +26,42 @@ abstract final class TtmlParser {
       final key = meta.attr('key');
       if (key.isNotEmpty) metadata[key] = meta.attr('value');
     }
+    // 部分 TTML 将译文和音译放在 head 中，通过 for 引用正文的 key。
+    final extras = <String, List<LyricAlternate>>{};
+    for (final track in root.descendants()) {
+      final role = switch (track.tag) {
+        'translation' => 'translation',
+        'transliteration' => 'romanization',
+        _ => null,
+      };
+      if (role == null) continue;
+      for (final item in track.descendants()) {
+        final key = item.attr('for');
+        if (key.isEmpty) continue;
+        final value = item.text().trim();
+        if (value.isEmpty) continue;
+        final lang = item.attr('lang').isEmpty
+            ? track.attr('lang')
+            : item.attr('lang');
+        (extras[key] ??= []).add(
+          LyricAlternate(role, value, language: lang.isEmpty ? null : lang),
+        );
+      }
+    }
     final lines = <LyricLine>[];
     for (final p in root.descendants().where((e) => e.tag == 'p')) {
-      final line = _line(p);
+      final key = p.attr('key').isEmpty ? p.attr('id') : p.attr('key');
+      final line = _line(p, extras: extras[key] ?? const []);
       if (line != null) lines.add(line);
       for (final voice in p.descendants().where(
-        (e) => e.attr('role').split(' ').contains('x-bg'),
+        (e) => e.roles.contains('x-bg'),
       )) {
         final background = _line(
           voice,
           background: true,
           inheritedSpeaker: p.attr('agent'),
+          parentStart: line?.at.inMilliseconds ?? _clock(p.attr('begin')),
+          parentEnd: line?.end?.inMilliseconds ?? _clock(p.attr('end')),
         );
         if (background != null) lines.add(background);
       }
@@ -49,18 +74,34 @@ abstract final class TtmlParser {
     );
   }
 
+  static Iterable<int> _starts(_Element parent) sync* {
+    for (final child in parent.children.whereType<_Element>()) {
+      if (child.roles.any(_secondary.contains)) continue;
+      final start = _clock(child.attr('begin'));
+      if (start != null) yield start;
+      yield* _starts(child);
+    }
+  }
+
+  static const _secondary = {
+    'x-bg',
+    'x-translation',
+    'x-roman',
+    'x-romanization',
+  };
+
   static LyricLine? _line(
     _Element p, {
     bool background = false,
     String inheritedSpeaker = '',
+    int? parentStart,
+    int? parentEnd,
+    List<LyricAlternate> extras = const [],
   }) {
     final start =
         _clock(p.attr('begin')) ??
-        p
-            .descendants()
-            .map((e) => _clock(e.attr('begin')))
-            .nonNulls
-            .fold<int?>(null, (a, b) => a == null || b < a ? b : a);
+        _starts(p).fold<int?>(null, (a, b) => a == null || b < a ? b : a) ??
+        parentStart;
     if (start == null) return null;
     final end = _end(p, start);
     final agent = p.attr('agent');
@@ -77,9 +118,9 @@ abstract final class TtmlParser {
 
     void visit(_Node node, int? ws, int? we) {
       if (node is _Element) {
-        final roles = node.attr('role').split(' ');
+        final roles = node.roles;
         if (roles.contains('x-bg')) return;
-        if (roles.contains('x-translation') || roles.contains('x-roman')) {
+        if (roles.any(_secondary.contains)) {
           final v = node.text().trim();
           if (v.isNotEmpty) {
             final lang = node.attr('lang');
@@ -133,11 +174,28 @@ abstract final class TtmlParser {
     }
     final text = full.toString().trim();
     if (text.isEmpty) return null;
+    for (final extra in extras) {
+      if (alternates.any(
+        (a) =>
+            a.role == extra.role &&
+            a.text == extra.text &&
+            a.language == extra.language,
+      ))
+        continue;
+      alternates.add(extra);
+      if (extra.role == 'translation') {
+        translation ??= extra.text;
+      } else {
+        romanization ??= extra.text;
+      }
+    }
     if (!timed) {
+      final until =
+          end ?? (parentEnd != null && parentEnd > start ? parentEnd : null);
       return LyricLine(
         ms(start),
         text,
-        end: end == null ? null : ms(end),
+        end: until == null ? null : ms(until),
         speaker: speaker,
         background: background,
         alternates: alternates,
@@ -216,6 +274,8 @@ class _Element extends _Node {
 
   /// 按去掉前缀的属性名取值，例如 `ttm:role` 用 `role` 取。
   String attr(String name) => attrs[name] ?? '';
+  static final _space = RegExp(r'\s+');
+  List<String> get roles => attr('role').split(_space);
 
   Iterable<_Element> descendants() sync* {
     for (final c in children) {

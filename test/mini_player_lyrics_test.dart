@@ -2,6 +2,7 @@ import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/track.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
+import 'package:echo_mobile/features/lyrics/lyric_text.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/features/player/mini_lyric_scroll.dart';
 import 'package:echo_mobile/features/player/mini_lyrics.dart';
@@ -111,8 +112,16 @@ void main() {
     player.seek(const Duration(seconds: 19));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    final line = find.descendant(of: mini, matching: find.text('傍晚的风吹过站台'));
+    final line = find.descendant(of: mini, matching: find.byWidgetPredicate(
+      (widget) => widget is LyricText && widget.line.text == '傍晚的风吹过站台',
+    ));
     expect(line, findsOneWidget);
+    final progress = tester.widget<LyricText>(line).line.sweep!;
+    expect(progress.value, inExclusiveRange(0, 8));
+    player.seek(const Duration(milliseconds: 19750));
+    final before = progress.value;
+    await tester.pump();
+    expect(progress.value, greaterThan(before));
 
     SettingsScope.read(tester.element(mini)).set('miniLyrics', false);
     await tester.pump();

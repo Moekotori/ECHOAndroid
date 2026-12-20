@@ -53,6 +53,8 @@ class CoverImage extends StatelessWidget {
   final CoverArt art;
   final double radius;
   final bool border;
+  // 未完成的读取不占用成图缓存，快速往返时复用同一个请求。
+  static final _pending = <(Object, int), Future<Uint8List?>>{};
   static final _covers = <(Object, int), Future<Uint8List?>>{};
 
   /// 已经读到的封面字节。新建的封面直接用它出图，不先闪一帧生成图。
@@ -60,6 +62,7 @@ class CoverImage extends StatelessWidget {
   static final _localChanges = ValueNotifier<int>(0);
 
   static void invalidateLocal(String trackId) {
+    _pending.removeWhere((key, _) => key.$1 == trackId);
     _covers.removeWhere((key, _) => key.$1 == trackId);
     _ready.removeWhere((key, _) => key.$1 == trackId);
     _localChanges.value++;
@@ -81,30 +84,41 @@ class CoverImage extends StatelessWidget {
 
   static Future<Uint8List?> _bytes(Object id, int size) {
     final key = (id, size);
+    final hit = _covers.remove(key);
+    if (hit != null) return _covers[key] = hit;
+    final pending = _pending[key];
+    if (pending != null) return pending;
     late final Future<Uint8List?> future;
     future =
-        _covers.remove(key) ??
         (switch (id) {
-          final String track => const LocalCollections().artwork(track, size),
-          final CloudResource art => const NavidromeLibrary().artwork(
-            art,
-            size,
-          ),
-          final Future<Uint8List?> Function(int) load => load(size),
-          _ => Future<Uint8List?>.value(),
-        }).onError<Exception>((_, _) => null).then((bytes) {
-          // 旧请求可能晚于换图或淘汰后发起的新请求完成。
-          if (bytes != null && identical(_covers[key], future)) {
-            _ready[key] = bytes;
-          }
-          return bytes;
-        });
-    if (_covers.length >= 48) {
-      _ready.remove(_covers.keys.first);
-      _covers.remove(_covers.keys.first);
-    }
-    _covers[key] = future;
-    return future;
+              final String track => const LocalCollections().artwork(
+                track,
+                size,
+              ),
+              final CloudResource art => const NavidromeLibrary().artwork(
+                art,
+                size,
+              ),
+              final Future<Uint8List?> Function(int) load => load(size),
+              _ => Future<Uint8List?>.value(),
+            })
+            .onError<Exception>((_, _) => null)
+            .then((bytes) {
+              // 换图后旧请求可能比新请求晚到。
+              if (!identical(_pending[key], future)) return bytes;
+              if (_covers.length >= 48) {
+                final oldest = _covers.keys.first;
+                _ready.remove(oldest);
+                _covers.remove(oldest);
+              }
+              _covers[key] = future;
+              if (bytes != null) _ready[key] = bytes;
+              return bytes;
+            })
+            .whenComplete(() {
+              if (identical(_pending[key], future)) _pending.remove(key);
+            });
+    return _pending[key] = future;
   }
 
   // 部分远程和插件音源返回原图。预载、显示共用同一个解码尺寸和缓存键。
@@ -171,6 +185,7 @@ class CoverImage extends StatelessWidget {
               // Flutter 会推迟解码，但这里的原生/远程读取比解码更早。
               Widget artwork() {
                 if (!_covers.containsKey((id, size)) &&
+                    !_pending.containsKey((id, size)) &&
                     Scrollable.recommendDeferredLoadingForContext(context)) {
                   return _DeferredCover(load, key: ValueKey((id, size)));
                 }

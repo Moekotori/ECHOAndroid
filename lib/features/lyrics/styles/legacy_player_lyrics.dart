@@ -22,9 +22,6 @@ class LegacyPlayerLyrics extends LyricsStyle {
   bool get lineOnCover => true;
 
   @override
-  String? get plainTextFont => look.lyricsFont;
-
-  @override
   double get anchor => look == LegacyLyricsLook.grooveSpiral ? .5 : .37;
 
   @override
@@ -38,8 +35,6 @@ class LegacyPlayerLyrics extends LyricsStyle {
   TextStyle lineTextStyle(double fontSize, {required bool current}) =>
       TextStyle(
         inherit: false,
-        fontFamily: look.lyricsFont,
-        fontFamilyFallback: const ['EchoUiSC'],
         fontSize: fontSize + (look.paperLyrics ? 6 : 8),
         fontWeight: FontWeight.w500,
         height: 1.35,

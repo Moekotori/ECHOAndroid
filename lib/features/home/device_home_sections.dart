@@ -8,6 +8,7 @@ import '../library/device_track.dart';
 import '../library/device_library_page.dart';
 import '../library/track_tile.dart';
 import '../player/player_controller.dart';
+import '../player/player_selector.dart';
 import 'home_section.dart';
 import 'section_header.dart';
 
@@ -29,24 +30,51 @@ class DeviceHomeSections extends StatefulWidget {
 
 class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
   static const _collections = LocalCollections();
-  late Future<
+  Future<
     ({
       Map<String, List<LocalMusicTrack>> tracks,
       List<LocalCollectionEntry> pinned,
     })
-  >
+  >?
   _feed;
   late final StreamSubscription<void> _changes;
+  late final AppLifecycleListener _lifecycle;
   Timer? _refresh;
+  bool _visible = false;
+  bool _foreground = true;
+  bool _dirty = true;
+
+  bool get _active => _visible && _foreground;
 
   @override
   void initState() {
     super.initState();
-    _feed = _load();
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        _foreground = state == AppLifecycleState.resumed;
+        if (_active && _dirty) _reload();
+      },
+    );
     _changes = LocalCollections.homeChanges.listen((_) {
+      _dirty = true;
       _refresh?.cancel();
-      _refresh = Timer(const Duration(milliseconds: 350), _reload);
+      if (_active) _refresh = Timer(const Duration(milliseconds: 350), _reload);
     }, onError: (Object _) {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_visible == visible) return;
+    _visible = visible;
+    _refresh?.cancel();
+    if (_active && _dirty) {
+      _dirty = false;
+      _feed = _load();
+    }
   }
 
   Future<
@@ -64,7 +92,9 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
   }
 
   void _reload() {
-    if (!mounted) return;
+    if (!mounted || !_active) return;
+    _refresh?.cancel();
+    _dirty = false;
     final feed = _load();
     setState(() {
       _feed = feed;
@@ -73,6 +103,7 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _refresh?.cancel();
     unawaited(_changes.cancel());
     super.dispose();
@@ -81,7 +112,7 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final player = PlayerScope.of(context);
+    final player = PlayerScope.read(context);
     return FutureBuilder(
       future: _feed,
       builder: (context, snapshot) {
@@ -117,14 +148,18 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
                   ),
                   for (final (index, track)
                       in rows.take(5).map(displayDeviceTrack).indexed)
-                    TrackTile(
-                      track: track,
-                      isCurrent: player.track == track,
-                      playing: player.playing,
-                      onTap: () => player.play(
-                        track,
-                        queue: rows.map(displayDeviceTrack).toList(),
-                        startIndex: index,
+                    PlayerSelector<bool?>(
+                      player: player,
+                      select: (p) => p.track == track ? p.playing : null,
+                      builder: (_, playing) => TrackTile(
+                        track: track,
+                        isCurrent: playing != null,
+                        playing: playing == true,
+                        onTap: () => player.play(
+                          track,
+                          queue: rows.map(displayDeviceTrack).toList(),
+                          startIndex: index,
+                        ),
                       ),
                     ),
                 ],

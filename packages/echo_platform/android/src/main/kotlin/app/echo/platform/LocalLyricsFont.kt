@@ -39,6 +39,12 @@ internal class LocalLyricsFont(private val context: Context, private val setting
         changes.withLock { readPicked(uri).also(::save) }
     }
 
+    fun validate(bytes: ByteArray): ByteArray = readFont(bytes.inputStream())
+
+    suspend fun restore(bytes: ByteArray) = withContext(Dispatchers.IO) {
+        changes.withLock { save(bytes) }
+    }
+
     suspend fun reset() = withContext(Dispatchers.IO) {
         changes.withLock {
             check(prefs.edit().putBoolean("useStyleFont", true).commit())

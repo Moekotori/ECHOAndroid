@@ -594,7 +594,11 @@ class _LibraryPageState extends State<LibraryPage>
                         animation: _reveal,
                         child: EchoSearchField(
                           controller: _search,
-                          hint: context.l10n.searchLibrary,
+                          hint: context.l10n.searchWithin(
+                            _tabs
+                                .firstWhere((tab) => tab.view == _view)
+                                .label(context.l10n),
+                          ),
                           onChanged: _queryChanged,
                           autofocus: true,
                         ),

@@ -40,11 +40,7 @@ class ChatLyrics extends LyricsStyle {
 
   @override
   TextStyle lineTextStyle(double fontSize, {required bool current}) =>
-      TextStyle(
-        fontSize: fontSize * .72,
-        height: 1.3,
-        fontFamilyFallback: const ['EchoUiSC'],
-      );
+      TextStyle(fontSize: fontSize * .72, height: 1.3);
 
   @override
   double lineHorizontalInset(double fontSize, {required bool current}) => 28;

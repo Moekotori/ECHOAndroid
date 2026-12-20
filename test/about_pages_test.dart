@@ -67,7 +67,7 @@ void main() {
     expect(find.text('记录中，24 小时后自动停止'), findsNothing);
   });
 
-  testWidgets('许可目录：随附字体排在前面并带许可证标识，其余依赖按名称排序', (tester) async {
+  testWidgets('许可目录：随附组件排在前面并带许可证标识，其余依赖按名称排序', (tester) async {
     LicenseRegistry.addLicense(() async* {
       yield const LicenseEntryWithLineBreaks(['zeta'], 'Z license');
       yield const LicenseEntryWithLineBreaks(['Alpha'], 'A license');
@@ -75,11 +75,8 @@ void main() {
     final catalog = (await tester.runAsync(
       () => loadLicenseCatalog(android: false),
     ))!;
-    expect(catalog.bundled.map((c) => c.name), [
-      'Roboto Mono',
-      'Source Han Sans',
-    ]);
-    expect(catalog.bundled.first.license, 'Apache-2.0');
+    expect(catalog.bundled.map((c) => c.name), ['AutoEq', 'JIZURA']);
+    expect(catalog.bundled.last.license, 'MIT');
     final names = catalog.packages.map((c) => c.name).toList();
     expect(names.indexOf('Alpha'), lessThan(names.indexOf('zeta')));
     expect(names, isNot(contains('FFmpeg')));

@@ -92,9 +92,10 @@ internal class LocalLibrary private constructor(private val context: Context) {
     }
 
     val tools by lazy { LocalLibraryTools(context, database, repository) }
-    val files by lazy { LocalLibraryFiles(resolver, database, repository, tools.files) }
+    val files by lazy { LocalLibraryFiles(resolver, database, repository) }
+    val backups by lazy { LocalBackup(context, database, repository, tools, files, trackLyrics, lyricFont) }
     val collections by lazy { LocalCollections(context, database, repository, tools.files) }
-    val albums by lazy { LocalAlbumCatalog(database, collections::describe) }
+    val albums by lazy { LocalAlbumCatalog(database, repository, collections::describe) }
     val lyricSearch by lazy { LocalLyricSearch(context, database, collections::describe) }
     val lyricFont by lazy { LocalLyricsFont(context, settings) }
     val linkSync by lazy { EchoLocalSync(context, repository) }
@@ -474,6 +475,9 @@ internal class LocalLibrary private constructor(private val context: Context) {
         job.cancel()
         return true
     }
+
+    suspend fun trackIndex(trackId: String, query: String, options: LocalBrowseOptions): Int =
+        repository.localTrackIndex(trackId, query, options.sort, options.filter) ?: -1
 
     suspend fun tracks(query: String, offset: Int, limit: Int, options: LocalBrowseOptions?): Map<String, Any?> {
         val (rows, count) = if (options != null) {

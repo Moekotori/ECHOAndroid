@@ -21,6 +21,7 @@ class PlayerDock extends StatefulWidget {
     required this.player,
     required this.nav,
     this.onOpenPlayer,
+    this.onManualFold,
   });
 
   /// 折叠状态由外壳持有，只随手势改变。
@@ -30,6 +31,7 @@ class PlayerDock extends StatefulWidget {
   final Widget Function(Widget trailing) player;
   final Widget Function(Widget trailing) nav;
   final VoidCallback? onOpenPlayer;
+  final VoidCallback? onManualFold;
 
   static const gap = 8.0;
 
@@ -48,6 +50,7 @@ class _PlayerDockState extends State<PlayerDock>
     value: widget.collapsed.value ? 1 : 0,
   );
   bool _dragging = false;
+  bool _cancelled = false;
   double _dragDy = 0;
 
   static const _travel = EchoNavBar.height + PlayerDock.gap;
@@ -107,6 +110,7 @@ class _PlayerDockState extends State<PlayerDock>
   }
 
   void _set(bool collapsed, [double velocity = 0]) {
+    widget.onManualFold?.call();
     if (widget.collapsed.value != collapsed) HapticFeedback.selectionClick();
     widget.collapsed.value = collapsed;
     _sync(velocity);
@@ -127,7 +131,15 @@ class _PlayerDockState extends State<PlayerDock>
         : _t.value + d.primaryDelta! / _travel * .25;
   }
 
+  void _cancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _dragDy = 0;
+    _sync();
+  }
+
   void _end(DragEndDetails d) {
+    if (_cancelled) return _cancel();
     _dragging = false;
     final v = d.primaryVelocity ?? 0;
     final wasCollapsed = widget.collapsed.value;
@@ -171,54 +183,58 @@ class _PlayerDockState extends State<PlayerDock>
     final nav = widget.nav(
       DockFoldButton(collapsed: false, onTap: () => _set(true)),
     );
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onVerticalDragStart: _start,
-      onVerticalDragUpdate: _update,
-      onVerticalDragEnd: _end,
-      onVerticalDragCancel: () => _end(DragEndDetails()),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 折叠到底再往下拉时播放条也稍微跟一点，表示已到头。
-          AnimatedBuilder(
-            animation: _t,
-            builder: (context, child) => Transform.translate(
-              offset: Offset(0, _t.value > 1 ? (_t.value - 1) * _travel : 0),
-              child: child,
+    return Listener(
+      onPointerDown: (_) => _cancelled = false,
+      onPointerCancel: (_) => _cancelled = true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragStart: _start,
+        onVerticalDragUpdate: _update,
+        onVerticalDragEnd: _end,
+        onVerticalDragCancel: _cancel,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 折叠到底再往下拉时播放条也稍微跟一点，表示已到头。
+            AnimatedBuilder(
+              animation: _t,
+              builder: (context, child) => Transform.translate(
+                offset: Offset(0, _t.value > 1 ? (_t.value - 1) * _travel : 0),
+                child: child,
+              ),
+              child: player,
             ),
-            child: player,
-          ),
-          AnimatedBuilder(
-            animation: _t,
-            builder: (context, child) {
-              final t = _t.value;
-              final shown = (1 - t).clamp(0.0, 1.0);
-              // 不裁剪：导航边缘的阴影要露出来，折叠时它已经淡出。
-              return Align(
-                alignment: Alignment.topCenter,
-                heightFactor: shown,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: PlayerDock.gap),
-                  child: IgnorePointer(
-                    ignoring: t > .5,
-                    child: Opacity(
-                      opacity: Curves.easeOut.transform(
-                        (1 - t * 1.4).clamp(0.0, 1.0),
-                      ),
-                      child: Transform.scale(
-                        scale: .9 + .1 * shown,
-                        alignment: Alignment.topCenter,
-                        child: child,
+            AnimatedBuilder(
+              animation: _t,
+              builder: (context, child) {
+                final t = _t.value;
+                final shown = (1 - t).clamp(0.0, 1.0);
+                // 不裁剪：导航边缘的阴影要露出来，折叠时它已经淡出。
+                return Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: shown,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: PlayerDock.gap),
+                    child: IgnorePointer(
+                      ignoring: t > .5,
+                      child: Opacity(
+                        opacity: Curves.easeOut.transform(
+                          (1 - t * 1.4).clamp(0.0, 1.0),
+                        ),
+                        child: Transform.scale(
+                          scale: .9 + .1 * shown,
+                          alignment: Alignment.topCenter,
+                          child: child,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
-            child: nav,
-          ),
-        ],
+                );
+              },
+              child: nav,
+            ),
+          ],
+        ),
       ),
     );
   }

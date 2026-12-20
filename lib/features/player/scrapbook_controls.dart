@@ -572,8 +572,6 @@ class _Tool extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 textScaler: TextScaler.noScaling,
                 style: TextStyle(
-                  fontFamily: ScrapbookInk.hand,
-                  fontFamilyFallback: ScrapbookInk.handFallback,
                   fontSize: 12.5,
                   height: 1.2,
                   color: on ? ScrapbookInk.ink : ScrapbookInk.soft(.62),
@@ -628,7 +626,6 @@ class ScrapbookTicket extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     TextStyle mono(Color color) => TextStyle(
-      fontFamily: 'EchoMono',
       fontWeight: FontWeight.w500,
       fontSize: 9.5,
       height: 1.2,

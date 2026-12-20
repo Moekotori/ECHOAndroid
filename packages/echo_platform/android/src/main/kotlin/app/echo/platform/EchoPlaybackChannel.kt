@@ -37,6 +37,7 @@ import app.echo.android.playback.EchoPlaybackRuntimeOptionsStore
 import app.echo.android.playback.EchoPlaybackService
 import app.echo.android.playback.EchoPlaybackSessionCommands
 import app.echo.android.playback.asQueueEntry
+import app.echo.android.playback.queueContext
 import app.echo.android.playback.hasUpdatedLocalTags
 import app.echo.android.playback.radioNowPlaying
 import app.echo.android.playback.toEchoTrackRef
@@ -290,6 +291,12 @@ internal class EchoPlaybackChannel(
         }
         scope.launch {
             try {
+                if (call.method == "playMoment" && call.argument<String>("id")?.startsWith(CLIP_PREFIX) == true) {
+                    playSavedRange(requireNotNull(call.argument("query")), requireNotNull(call.argument("id")))
+                    publish()
+                    result.success(null)
+                    return@launch
+                }
                 if (call.method == "linkHandoffWindow") {
                     result.success(commands.withLock {
                         val player = player()
@@ -307,7 +314,9 @@ internal class EchoPlaybackChannel(
                     return@launch
                 }
                 if (call.method == "queueSnapshot") {
-                    result.success(commands.withLock { localQueue.snapshot(player()) })
+                    result.success(commands.withLock {
+                        localQueue.snapshot(player(), EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer())
+                    })
                     return@launch
                 }
                 if (call.method == "saveNavidromeQueue") {
@@ -402,6 +411,15 @@ internal class EchoPlaybackChannel(
         }
     }
 
+    suspend fun removeHiddenTracks(ids: Set<String>) = commands.withLock {
+        val player = controller?.takeIf { it.isConnected } ?: return@withLock
+        player.sendCustomCommand(EchoPlaybackSessionCommands.editQueue, Bundle().apply {
+            putString("action", EchoPlaybackSessionCommands.EDIT_REMOVE_HIDDEN_TRACKS)
+            putStringArrayList("trackIds", ArrayList(ids))
+        })
+        Unit
+    }
+
     suspend fun openedAudio(trackId: String): EchoTrackRef? = commands.withLock {
         if (!trackId.startsWith(INCOMING_AUDIO_ID_PREFIX)) return@withLock null
         player().currentMediaItem?.takeIf { it.mediaId == trackId }?.toEchoTrackRef()
@@ -454,14 +472,45 @@ internal class EchoPlaybackChannel(
         check(result.resultCode == SessionResult.RESULT_SUCCESS)
     }
 
-    private suspend fun setAbLoop(player: MediaController, call: MethodCall) {
-        val trackId = requireNotNull(call.argument<String>("trackId"))
+    private suspend fun playSavedRange(query: String, id: String) {
+        val (player, entryId, moment) = commands.withLock {
+            val moment = library.tools.moments.resolve(query, id)
+            val track = moment.track
+            require(moment.endMs != null && track.uri.isNotBlank())
+            val player = player()
+            val current = player.currentMediaItem
+            if (current?.mediaId == track.id && player.playbackState == Player.STATE_READY) {
+                setAbLoop(player, track.id, moment.startMs, moment.endMs, play = true)
+                return
+            }
+            val item = track.toMediaItem().asQueueEntry()
+            EchoPlaybackProcessRuntime.enginePolicyOrNull()?.apply {
+                cancelLibraryQueueContinuation()
+                replaceQueueLookups(listOf(track))
+            }
+            player.restoreMusicModeIfNeeded()
+            player.pause()
+            player.setMediaItem(item, moment.startMs)
+            player.prepare()
+            Triple(player, requireNotNull(item.queueContext()).entryId, moment)
+        }
+        // The service requires the decoded duration. Waiting must not block transport commands.
+        player.awaitClipReady(entryId)
+        commands.withLock {
+            if (!player.isConnected || player.currentMediaItem?.queueContext()?.entryId != entryId ||
+                player.playWhenReady || player.playbackState != Player.STATE_READY) return
+            setAbLoop(player, moment.track.id, moment.startMs, requireNotNull(moment.endMs), play = true)
+        }
+    }
+
+    private suspend fun setAbLoop(player: MediaController, trackId: String,
+        start: Long, end: Long, play: Boolean, clear: Boolean = false) {
         require(player.currentMediaItem?.mediaId == trackId)
         val command = player.sendCustomCommand(EchoPlaybackSessionCommands.setAbLoop, Bundle().apply {
-            if (call.argument<Boolean>("clear") != true) putString("trackId", trackId)
-            putLong("startMs", call.argument<Number>("startMs")?.toLong() ?: 0L)
-            putLong("endMs", call.argument<Number>("endMs")?.toLong() ?: 0L)
-            putBoolean(EchoPlaybackSessionCommands.AB_LOOP_PLAY_NOW, call.argument<Boolean>("play") == true)
+            if (!clear) putString("trackId", trackId)
+            putLong("startMs", start)
+            putLong("endMs", end)
+            putBoolean(EchoPlaybackSessionCommands.AB_LOOP_PLAY_NOW, play)
         })
         val result = suspendCancellableCoroutine<SessionResult> { continuation ->
             command.addListener({
@@ -493,7 +542,9 @@ internal class EchoPlaybackChannel(
                     call.argument<Boolean>("keep") == true,
                 )
             }
-            "setAbLoop" -> setAbLoop(player, call)
+            "setAbLoop" -> setAbLoop(player, requireNotNull(call.argument("trackId")),
+                call.argument<Number>("startMs")?.toLong() ?: 0L, call.argument<Number>("endMs")?.toLong() ?: 0L,
+                call.argument<Boolean>("play") == true, call.argument<Boolean>("clear") == true)
             "setSleepTimer" -> {
                 if (!EchoSleepTimer.set(requireNotNull(call.argument<Int>("minutes")), player)) {
                     throw LibraryFailure("sleepTimerNoTrackEnd", "No track with an end is loaded")
@@ -531,13 +582,13 @@ internal class EchoPlaybackChannel(
                 player.play()
             }
             "playMoment" -> {
-                val moment = library.tools.moment(requireNotNull(call.argument("query")), requireNotNull(call.argument("id")))
+                val moment = library.tools.moments.resolve(requireNotNull(call.argument("query")), requireNotNull(call.argument("id")))
                 val track = library.queueTracks(listOf(moment.track.id)).firstOrNull() ?: moment.track
                 if (track.uri.isBlank()) throw LibraryFailure("trackMissing", "Bookmark source unavailable")
                 val engine = EchoPlaybackProcessRuntime.enginePolicyOrNull()
                 engine?.replaceQueueLookups(listOf(track))
                 player.restoreMusicModeIfNeeded()
-                player.setMediaItem(track.toMediaItem().asQueueEntry(), moment.bookmark.positionMs)
+                player.setMediaItem(track.toMediaItem().asQueueEntry(), moment.startMs)
                 player.prepare()
                 player.play()
             }
@@ -888,9 +939,8 @@ internal class EchoPlaybackChannel(
             item != null && it.currentMediaItem?.mediaId == item.mediaId && it.shuffleModeEnabled
         }
         val shuffleControls = shufflePlayer?.toPlaybackControlsState()
-        val shuffledNext = shufflePlayer?.let { engine ->
-            engine.nextMediaItemIndex.takeIf { it in 0 until engine.mediaItemCount }?.let(engine::getMediaItemAt)
-        }
+        val shuffledNextIndex = shufflePlayer?.nextMediaItemIndex?.takeIf { it in 0 until shufflePlayer.mediaItemCount }
+        val shuffledNext = shuffledNextIndex?.let { shufflePlayer.getMediaItemAt(it) }
         val nextMetadata = shuffledNext?.mediaMetadata
         val navidromeSong = item?.takeIf { it.mediaId.startsWith("cloud:${MobileNavidrome.prefix}") }
             ?.let { NavidromeMedia.from(it.toEchoTrackRef().uri) }
@@ -961,6 +1011,7 @@ internal class EchoPlaybackChannel(
                 else parameters.pitch == parameters.speed),
             "hasNext" to (shuffleControls?.canSkipNext ?: (player?.hasNextMediaItem() == true || library.smartRadio.canAdvance())),
             "hasPrevious" to (shuffleControls?.canSkipPrevious ?: (player?.hasPreviousMediaItem() == true)),
+            "shuffledNextIndex" to shuffledNextIndex,
             "shuffledNext" to shuffledNext?.let {
                 mapOf(
                     "id" to it.mediaId,

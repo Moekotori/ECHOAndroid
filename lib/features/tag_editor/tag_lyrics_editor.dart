@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_dialog.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/toast.dart';
@@ -82,6 +83,43 @@ class _LyricsEditorState extends State<_LyricsEditor> {
   final _focus = FocusNode();
   late var _result = parseTagLyrics(widget.initial, fileName: widget.fileName);
   Timer? _debounce;
+  bool _confirming = false;
+
+  Future<void> _leave() async {
+    if (_confirming) return;
+    if (_text.text == widget.initial) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _confirming = true;
+    _focus.unfocus();
+    final l = context.l10n;
+    final keep = await showEchoDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.tagDiscardTitle),
+        content: Text(l.lyricsDraftDetail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.tagDiscard),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.lyricsKeepDraft),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.tagKeepEditing),
+          ),
+        ],
+      ),
+    );
+    _confirming = false;
+    if (mounted && keep != null) {
+      Navigator.of(context).pop(keep ? _text.text : null);
+    }
+  }
 
   @override
   void dispose() {
@@ -144,107 +182,113 @@ class _LyricsEditorState extends State<_LyricsEditor> {
     final l = context.l10n;
     final pad = MediaQuery.paddingOf(context);
     final empty = _text.text.trim().isEmpty;
-    return Scaffold(
-      resizeToAvoidBottomInset: true,
-      body: Padding(
-        padding: EdgeInsets.only(top: pad.top),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: 52,
-              child: Row(
-                children: [
-                  _BarText(
-                    label: l.cancel,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  Expanded(
-                    child: Text(
-                      l.tagLyricsEditTitle,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.fg,
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _text,
+      builder: (context, value, child) => PopScope<String>(
+        canPop: value.text == widget.initial,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) unawaited(_leave());
+        },
+        child: child!,
+      ),
+      child: Scaffold(
+        resizeToAvoidBottomInset: true,
+        body: Padding(
+          padding: EdgeInsets.only(top: pad.top),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 52,
+                child: Row(
+                  children: [
+                    _BarText(label: l.cancel, onTap: _leave),
+                    Expanded(
+                      child: Text(
+                        l.tagLyricsEditTitle,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.fg,
+                        ),
                       ),
                     ),
-                  ),
-                  _BarText(
-                    label: l.done,
-                    strong: true,
-                    onTap: () => Navigator.of(context).pop(_text.text),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 8, 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: empty
-                        ? Text(
-                            l.tagLyricsEmpty,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12.5, color: c.fg3),
-                          )
-                        : LyricsStatusLine(
-                            parsed: _result.parsed,
-                            invalid: _result.invalid,
-                          ),
-                  ),
-                  _ToolButton(
-                    icon: Icons.content_paste_rounded,
-                    label: l.tagLyricsPaste,
-                    onTap: _paste,
-                  ),
-                  if (!empty)
-                    _ToolButton(
-                      icon: Icons.backspace_outlined,
-                      label: l.tagLyricsClear,
-                      onTap: _clear,
+                    _BarText(
+                      label: l.done,
+                      strong: true,
+                      onTap: () => Navigator.of(context).pop(_text.text),
                     ),
-                ],
-              ),
-            ),
-            Container(height: .5, color: c.line),
-            Expanded(
-              child: TextField(
-                controller: _text,
-                focusNode: _focus,
-                onChanged: _changed,
-                expands: true,
-                maxLines: null,
-                keyboardType: TextInputType.multiline,
-                textAlignVertical: TextAlignVertical.top,
-                inputFormatters: [
-                  LengthLimitingTextInputFormatter(LyricsParser.maxLength),
-                ],
-                cursorColor: widget.accent,
-                cursorWidth: 2,
-                style: TextStyle(
-                  fontSize: 14,
-                  height: 1.65,
-                  color: c.fg,
-                  fontFamilyFallback: const ['monospace'],
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                  ],
                 ),
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.fromLTRB(
-                    20,
-                    14,
-                    20,
-                    pad.bottom + 24,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 8, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: empty
+                          ? Text(
+                              l.tagLyricsEmpty,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12.5, color: c.fg3),
+                            )
+                          : LyricsStatusLine(
+                              parsed: _result.parsed,
+                              invalid: _result.invalid,
+                            ),
+                    ),
+                    _ToolButton(
+                      icon: Icons.content_paste_rounded,
+                      label: l.tagLyricsPaste,
+                      onTap: _paste,
+                    ),
+                    if (!empty)
+                      _ToolButton(
+                        icon: Icons.backspace_outlined,
+                        label: l.tagLyricsClear,
+                        onTap: _clear,
+                      ),
+                  ],
+                ),
+              ),
+              Container(height: .5, color: c.line),
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  focusNode: _focus,
+                  onChanged: _changed,
+                  expands: true,
+                  maxLines: null,
+                  keyboardType: TextInputType.multiline,
+                  textAlignVertical: TextAlignVertical.top,
+                  inputFormatters: [
+                    LengthLimitingTextInputFormatter(LyricsParser.maxLength),
+                  ],
+                  cursorColor: widget.accent,
+                  cursorWidth: 2,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.65,
+                    color: c.fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                  hintText: '[00:12.30] …',
-                  hintStyle: TextStyle(fontSize: 14, color: c.fg3),
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.fromLTRB(
+                      20,
+                      14,
+                      20,
+                      pad.bottom + 24,
+                    ),
+                    hintText: '[00:12.30] …',
+                    hintStyle: TextStyle(fontSize: 14, color: c.fg3),
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

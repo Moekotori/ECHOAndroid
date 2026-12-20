@@ -40,7 +40,7 @@ Future<void> changeLyricsFont(BuildContext context) async {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l10n.reset),
+              child: Text(l10n.followSystem),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialog, false),
@@ -69,12 +69,5 @@ Future<void> changeLyricsFont(BuildContext context) async {
 TextStyle lyricsFontStyle(BuildContext context, TextStyle style) {
   final family = SettingsScope.maybeOf(context)?.importedLyricsFont;
   if (family == null) return style;
-  return style.copyWith(
-    fontFamily: family,
-    fontFamilyFallback: [
-      ?style.fontFamily,
-      ...?style.fontFamilyFallback,
-      'EchoUiSC',
-    ],
-  );
+  return style.copyWith(fontFamily: family);
 }

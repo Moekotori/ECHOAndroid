@@ -28,12 +28,15 @@ class MiniPlayer extends StatefulWidget {
     super.key,
     required this.onOpen,
     required this.onQueue,
+    this.onChooseControls,
+    this.onBrowse,
     this.cast,
     this.trailing,
     this.lyrics,
   });
   final VoidCallback onOpen;
   final VoidCallback? onQueue;
+  final VoidCallback? onChooseControls, onBrowse;
   final CastOutputs? cast;
 
   /// 读取当前曲目歌词；给出时副标题在播放中显示当前句。
@@ -140,16 +143,19 @@ class _MiniPlayerState extends State<MiniPlayer>
     final output = session != null
         ? null
         : switch (player.audioOutput) {
-            LocalAudioOutput.usbReady => 'Exclsuive',
-            _ when player.onSystemOutput => null,
+            LocalAudioOutput.usbReady => context.l10n.exclusiveReady,
+            _ when player.onSystemOutput =>
+              widget.onChooseControls == null ? null : context.l10n.local,
             _ => player.outputLabel(context.l10n),
           };
 
     final canOpen = track != null || session != null;
     return Pressable(
       scale: .98,
-      onTap: canOpen ? widget.onOpen : null,
-      semanticLabel: canOpen ? context.l10n.openPlayer : null,
+      onTap: canOpen ? widget.onOpen : widget.onBrowse,
+      semanticLabel: canOpen
+          ? context.l10n.openPlayer
+          : context.l10n.selectTrackToPlay,
       // 往上一推就打开播放页，和点按一样。只认往上：往下拉留给外层折叠导航。
       child: Listener(
         onPointerDown: (_) => _cancelled = false,
@@ -257,6 +263,8 @@ class _MiniPlayerState extends State<MiniPlayer>
                                               ? title!
                                               : context.l10n.unknownTrack,
                                           output: output,
+                                          onChooseControls:
+                                              widget.onChooseControls,
                                           usb:
                                               session == null &&
                                               (player.exclusive ||
@@ -361,6 +369,7 @@ class _TitleBlock extends StatelessWidget {
     super.key,
     required this.title,
     required this.output,
+    required this.onChooseControls,
     required this.usb,
     required this.status,
     this.lyrics,
@@ -370,6 +379,7 @@ class _TitleBlock extends StatelessWidget {
   /// 当前曲目与歌词读取入口；读取入口为空时只显示 [status]。
   final (Track, Future<List<LyricLine>> Function(Track)?)? lyrics;
   final String? output;
+  final VoidCallback? onChooseControls;
   final bool usb;
 
   @override
@@ -411,7 +421,13 @@ class _TitleBlock extends StatelessWidget {
             ),
             if (output case final label?) ...[
               const SizedBox(width: 6),
-              OutputBadge(label: label, usb: usb),
+              Flexible(
+                child: OutputBadge(
+                  label: label,
+                  usb: usb,
+                  onTap: onChooseControls,
+                ),
+              ),
             ],
           ],
         ),

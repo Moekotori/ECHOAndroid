@@ -14,8 +14,33 @@ final class LocalLibraryTools {
     args,
   ))!.cast<LibraryToolRow>();
 
-  Future<List<LibraryToolRow>> moments(String query) =>
-      _rows('searchMoments', {'query': query});
+  Future<List<LibraryToolRow>> moments(
+    String query, {
+    int offset = 0,
+    int limit = 30,
+  }) => _rows('searchMoments', {
+    'query': query,
+    'offset': offset,
+    'limit': limit,
+  });
+
+  Future<List<LibraryToolRow>> hiddenTracks(int offset) =>
+      _rows('hiddenTracks', {'offset': offset});
+
+  Future<int> hideTrack(String id) async =>
+      (await _channel.invokeMethod<int>('hideTrack', {'id': id}))!;
+
+  Future<int> restoreHidden(String id) async =>
+      (await _channel.invokeMethod<int>('restoreHiddenTrack', {'id': id}))!;
+
+  Future<int> restoreAllHidden() async =>
+      (await _channel.invokeMethod<int>('restoreAllHiddenTracks'))!;
+
+  Future<int?> rating(String id) =>
+      _channel.invokeMethod<int>('trackRating', {'id': id});
+
+  Future<int> setRating(String id, int? value) async => (await _channel
+      .invokeMethod<int>('setTrackRating', {'id': id, 'rating': value}))!;
 
   Future<List<String>> searchHistory({
     String? record,

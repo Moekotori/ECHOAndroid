@@ -1,6 +1,7 @@
 import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/app/app_shell.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
+import 'package:echo_mobile/features/player/player_page.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:flutter/services.dart';
@@ -61,8 +62,15 @@ void main() {
 
     await shortcut(LogicalKeyboardKey.space);
     expect(player.playing, !playing);
-    await tester.tap(find.byType(MiniPlayer));
+    // 迷你栏中间可能是输出设备按钮，点歌名进入播放页。
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MiniPlayer),
+        matching: find.text(player.track!.title),
+      ),
+    );
     await step();
+    expect(find.byType(PlayerPage), findsOneWidget);
     await shortcut(LogicalKeyboardKey.space);
     expect(player.playing, playing);
     Navigator.of(shell, rootNavigator: true).pop();

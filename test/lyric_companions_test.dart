@@ -6,6 +6,19 @@ import 'package:flutter_test/flutter_test.dart';
 Duration ms(int value) => Duration(milliseconds: value);
 
 void main() {
+  test('乱序、等距、边界及同一时间的重复翻译保持一对一', () {
+    final original = [4200, 1000, 2000, 2000, 3000, 5000];
+    final translations = [4100, 4300, 1350, 2000, 2000, 3351];
+    expect(
+      alignLyricCompanion(
+        [for (final t in original) LyricLine(ms(t), '正文')],
+        [for (final (i, t) in translations.indexed) LyricLine(ms(t), '译$i')],
+        350,
+      ),
+      ['译0', '译2', '译3', '译4', null, null],
+    );
+  });
+
   test('署名行紧挨在第一句前，不抢第一句的翻译', () {
     final lines = [
       LyricLine(ms(19800), '曲：竹内まりや'),

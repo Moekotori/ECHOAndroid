@@ -148,7 +148,7 @@ extension _SearchSources on _SearchState {
           _Category.moments,
           l.local,
           l.libraryMoments,
-          (_, _) => _momentWindow(term),
+          (offset, limit) => _momentWindow(term, offset, limit),
         );
       }
     }
@@ -238,23 +238,36 @@ extension _SearchSources on _SearchState {
     );
   }
 
-  Future<_SearchWindow> _momentWindow(String term) async {
-    final rows = await const LocalLibraryTools().moments(term);
+  Future<_SearchWindow> _momentWindow(
+    String term,
+    int offset,
+    int limit,
+  ) async {
+    final rows = await const LocalLibraryTools().moments(
+      term,
+      offset: offset,
+      limit: limit + 1,
+    );
+    String stamp(int ms) =>
+        Duration(milliseconds: ms).toString().split('.').first;
     return (
-      next: null,
+      next: rows.length > limit ? offset + limit : null,
       rows: [
-        for (final row in rows)
+        for (final row in rows.take(limit))
           _SearchRow(
             row['id'] as String,
             row['title'] as String,
             subtitle: _detail([
               row['track'] as String,
               row['artist'] as String,
-              Duration(
-                milliseconds: row['position'] as int,
-              ).toString().split('.').first,
+              if (row['endMs'] case final int end)
+                '${stamp(row['position'] as int)} – ${stamp(end)}'
+              else
+                stamp(row['position'] as int),
             ]),
-            icon: Icons.bookmark_outline,
+            icon: row['endMs'] == null
+                ? Icons.bookmark_outline
+                : Icons.repeat_rounded,
             onTap: (context) async {
               try {
                 await LocalPlayback.device?.playMoment(

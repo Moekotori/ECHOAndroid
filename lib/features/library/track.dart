@@ -64,10 +64,12 @@ class Track {
     this.folder = '',
     this.genre = '',
     this.albumArtist,
+    this.albumId,
     this.composer,
     this.fileName,
     this.sizeBytes,
     this.favorite = false,
+    this.rating = 0,
     this.sampleRateHz,
     this.channelCount,
     this.dsdContainer,
@@ -89,9 +91,10 @@ class Track {
 
   /// 标签里的流派，没有时为空。
   final String genre;
-  final String? albumArtist, composer, fileName;
+  final String? albumArtist, albumId, composer, fileName;
   final int? sizeBytes;
   final bool favorite;
+  final int rating;
   final int? sampleRateHz, channelCount;
   final String? dsdContainer;
   final int playCount;
@@ -142,7 +145,14 @@ class Album {
 List<Album> albumsOf(Iterable<Track> tracks) {
   final seen = <Album>{};
   for (final t in tracks) {
-    seen.add(Album(title: t.album, artist: t.artist, lead: t));
+    seen.add(
+      Album(
+        id: t.albumId,
+        title: t.album,
+        artist: t.albumId == null ? t.artist : t.albumArtist ?? t.artist,
+        lead: t,
+      ),
+    );
   }
   return seen.toList();
 }

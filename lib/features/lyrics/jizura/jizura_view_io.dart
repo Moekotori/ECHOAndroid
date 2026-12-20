@@ -6,7 +6,6 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'jizura_view.dart';
 
 /// Android / iOS：WebView 加载打包进应用的宿主页，只放行本地资源，外链导航一律拦下。
-/// 引擎运行时会向 Google Fonts 取字体，那是页面内的资源请求，不是导航。
 class JizuraView extends StatefulWidget {
   const JizuraView({super.key, required this.onReady, required this.onMessage});
 

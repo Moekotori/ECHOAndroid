@@ -53,6 +53,7 @@ class _EchoNavBarState extends State<EchoNavBar> {
   /// 拖动中胶囊中心的横坐标；null 表示没在拖。
   double? _dragX;
   int? _hover;
+  bool _cancelled = false;
 
   int _slotAt(double x, double slot) =>
       math.min(math.max((x / slot).floor(), 0), EchoNavBar._items.length - 1);
@@ -67,13 +68,14 @@ class _EchoNavBarState extends State<EchoNavBar> {
     });
   }
 
-  void _release() {
+  void _release({bool commit = false}) {
     final i = _hover;
+    if (i == null) return;
     setState(() {
       _dragX = null;
       _hover = null;
     });
-    if (i != null) widget.onSelect(i);
+    if (commit && !_cancelled) widget.onSelect(i);
   }
 
   @override
@@ -116,53 +118,59 @@ class _EchoNavBarState extends State<EchoNavBar> {
           width: pillWidth,
           child: IgnorePointer(child: child),
         );
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onHorizontalDragStart: (d) => _dragTo(d.localPosition.dx, width),
-          onHorizontalDragUpdate: (d) => _dragTo(d.localPosition.dx, width),
-          onHorizontalDragEnd: (_) => _release(),
-          onHorizontalDragCancel: _release,
-          child: Stack(
-            children: [
-              placed(
-                AnimatedScale(
-                  scale: _dragX != null ? 1.06 : 1,
-                  duration: Motion.of(context, Motion.fast),
-                  curve: Motion.emphasized,
-                  child: _Pill(radius: pillHeight / 2),
+        // 已胜出的拖动识别器也可能在 PointerCancel 后触发 onEnd。
+        return Listener(
+          onPointerDown: (_) => _cancelled = false,
+          onPointerCancel: (_) => _cancelled = true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragStart: (d) => _dragTo(d.localPosition.dx, width),
+            onHorizontalDragUpdate: (d) => _dragTo(d.localPosition.dx, width),
+            onHorizontalDragEnd: (_) => _release(commit: true),
+            onHorizontalDragCancel: () => _release(),
+            child: Stack(
+              children: [
+                placed(
+                  AnimatedScale(
+                    scale: _dragX != null ? 1.06 : 1,
+                    duration: Motion.of(context, Motion.fast),
+                    curve: Motion.emphasized,
+                    child: _Pill(radius: pillHeight / 2),
+                  ),
                 ),
-              ),
-              Row(
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    Expanded(
-                      child: Pressable(
-                        scale: .86,
-                        semanticLabel: items[i].$1(l10n),
-                        onTap: () {
-                          if (i == widget.index && widget.onReselect != null) {
-                            widget.onReselect!(i);
-                            return;
-                          }
-                          if (i != widget.index) {
-                            HapticFeedback.selectionClick();
-                          }
-                          widget.onSelect(i);
-                        },
-                        child: Semantics(
-                          selected: i == widget.index,
-                          child: SizedBox.expand(
-                            child: _NavItem(
-                              icon: items[i].$2,
-                              selected: i == active,
+                Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: Pressable(
+                          scale: .86,
+                          semanticLabel: items[i].$1(l10n),
+                          onTap: () {
+                            if (i == widget.index &&
+                                widget.onReselect != null) {
+                              widget.onReselect!(i);
+                              return;
+                            }
+                            if (i != widget.index) {
+                              HapticFeedback.selectionClick();
+                            }
+                            widget.onSelect(i);
+                          },
+                          child: Semantics(
+                            selected: i == widget.index,
+                            child: SizedBox.expand(
+                              child: _NavItem(
+                                icon: items[i].$2,
+                                selected: i == active,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       },

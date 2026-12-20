@@ -11,7 +11,7 @@ import '../settings/settings_section.dart';
 import 'license_catalog.dart';
 import 'license_text_page.dart';
 
-/// 「设置 → 关于 → 开源许可」：先列随应用打包的音频组件与字体，再列 Flutter 与各依赖包。
+/// 「设置 → 关于 → 开源许可」：先列随应用打包的音频组件、数据与歌词引擎，再列 Flutter 与各依赖包。
 /// 点一项进入[许可全文](license_text_page.dart)。
 class LicensesPage extends StatefulWidget {
   const LicensesPage({super.key, required this.android});

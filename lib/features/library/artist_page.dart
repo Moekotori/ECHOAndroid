@@ -21,6 +21,8 @@ import 'album_page.dart';
 import 'album_actions.dart';
 import 'album_tile.dart';
 import 'artist_wall.dart';
+import 'device_album_catalog.dart';
+import 'device_artist.dart';
 import 'library_browse.dart';
 import 'collection_heading.dart';
 import 'catalog_playlist_actions.dart';
@@ -58,6 +60,10 @@ void openArtistNamed(
   required LibrarySource source,
   required String name,
 }) {
+  if (catalog is DeviceAlbumCatalog) {
+    openDeviceArtistNamed(context, catalog.library, name);
+    return;
+  }
   final group = BrowseGroup(name);
   for (final t in catalog.tracksOf(source)) {
     if (t.artist == name) group.tracks.add(t);

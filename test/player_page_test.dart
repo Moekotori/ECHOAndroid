@@ -312,6 +312,58 @@ void main() {
     expect(TickerMode.valuesOf(tester.element(view)).enabled, isFalse);
   });
 
+  testWidgets('流光横滑途中暂停远行模糊，停稳和取消后恢复', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const EchoApp(preview: true));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+
+    final page = tester.widget<PageView>(find.byType(PageView)).controller!;
+    final view = find.byType(LyricsView, skipOffstage: false);
+    final clock = tester.widget<LyricsView>(view).clock;
+    final blur = find.descendant(
+      of: view,
+      matching: find.byWidgetPredicate(
+        (w) => w is ImageFiltered && w.enabled,
+        skipOffstage: false,
+      ),
+      skipOffstage: false,
+    );
+    final swipe = await tester.startGesture(const Offset(345, 330));
+    await swipe.moveBy(const Offset(-30, 0));
+    await swipe.moveBy(const Offset(-230, 0));
+    await tester.pump();
+    expect(page.page, inExclusiveRange(0, 1));
+    expect(blur, findsNothing);
+    expect(clock.running.value, isTrue);
+    await swipe.up();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(page.page, 1);
+    expect(blur, findsWidgets);
+
+    final back = await tester.startGesture(const Offset(75, 330));
+    await back.moveBy(const Offset(30, 0));
+    await back.moveBy(const Offset(90, 0));
+    await tester.pump();
+    expect(page.page, inExclusiveRange(0, 1));
+    expect(blur, findsNothing);
+    await back.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(page.page, 1);
+    expect(blur, findsWidgets);
+    expect(tester.widget<LyricsView>(view).clock, same(clock));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('在标题上横滑翻到歌词页，在顶部标题条上横滑翻回', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 860));
     addTearDown(() => tester.binding.setSurfaceSize(null));

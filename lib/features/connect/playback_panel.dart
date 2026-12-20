@@ -88,11 +88,7 @@ class _PlaybackPanelState extends State<PlaybackPanel> {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     return DefaultTextStyle(
-      style: TextStyle(
-        color: c.fg,
-        fontSize: 15,
-        fontFamilyFallback: const ['EchoUiSC'],
-      ),
+      style: TextStyle(color: c.fg, fontSize: 15),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

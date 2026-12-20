@@ -139,6 +139,9 @@ class SettingsController extends ChangeNotifier {
   }
 
   void _merge(Map<String, Object> saved) {
+    if (saved['miniTranslation'] is! bool && saved['outsideTranslation'] is bool) {
+      _values['miniTranslation'] = saved['outsideTranslation']!;
+    }
     for (final MapEntry(:key, :value) in saved.entries) {
       final current = _values[key];
       if (current == null) continue;
@@ -265,7 +268,7 @@ class SettingsController extends ChangeNotifier {
     // 播放
     'restartTrackOnLaunch': false, 'hidePlayerStatusBar': false,
     'keepOutro': false, 'mediaModeButton': false, 'mediaStopButton': false,
-    'scrollMiniLyrics': true, 'outsideTranslation': false,
+    'scrollMiniLyrics': true, 'outsideTranslation': false, 'miniTranslation': false,
     'estimateWordTiming': false, 'highlightRomanization': true,
     'smartTransition': false, 'trackFade': false, 'trackFadeSeconds': 1.5,
     'playPauseFade': true,
@@ -305,7 +308,7 @@ class SettingsController extends ChangeNotifier {
     'darkEnd': '07:00', 'textSize': '标准', 'coverAccent': false,
     'motion': '完整', 'language': systemLanguage,
     // 自定义背景：图片文件名、取景（按原图归一化）、调色、遮罩与显示范围
-    'bgImage': '',
+    'bgImage': '', 'bgIntroImage': '', 'showIntroImage': true,
     'bgCropX': 0.0, 'bgCropY': 0.0, 'bgCropW': 1.0, 'bgCropH': 1.0,
     'bgBlur': 0.0, 'bgBrightness': 1.0, 'bgSaturation': 1.0, 'bgVeil': .25,
     'bgCardTint': .5,
@@ -438,6 +441,8 @@ class SettingsController extends ChangeNotifier {
     if (_disposed) return;
     _merge({
       ..._values,
+      if (preferences['miniTranslation'] is! bool && preferences['outsideTranslation'] is bool)
+        'miniTranslation': preferences['outsideTranslation']!,
       if (preferences['channelSidesOn'] is! bool &&
           _hasLegacyCalibration(preferences))
         'channelSidesOn': true,

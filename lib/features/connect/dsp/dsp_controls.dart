@@ -8,7 +8,7 @@ import '../../../l10n/localization.dart';
 import 'dsp_value_dialog.dart';
 
 const dspReadout = TextStyle(
-  fontFamily: 'EchoMono',
+  fontFeatures: [FontFeature.tabularFigures()],
   fontSize: 13,
   fontWeight: FontWeight.w600,
 );

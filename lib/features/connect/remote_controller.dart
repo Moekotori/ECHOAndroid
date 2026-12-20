@@ -168,6 +168,7 @@ class RemoteController extends ChangeNotifier {
   void playOnPc(List<PcQueueEntry> queue, int startIndex) {
     final session = _session;
     if (session == null || !canUseRemoteMode || queue.isEmpty) return;
+    setRemoteMode(true);
     final Future<RemotePlayback> Function() action = switch (session) {
       final CompanionSession s => () => s.replaceQueue([
         for (final e in queue) e.id,

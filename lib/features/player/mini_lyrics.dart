@@ -4,6 +4,7 @@ import '../../design/motion.dart';
 import '../library/track.dart';
 import '../lyrics/lyric_line.dart';
 import '../lyrics/lyrics_clock.dart';
+import '../lyrics/word_effect.dart';
 import '../settings/settings_controller.dart';
 import 'player_controller.dart';
 import 'mini_lyric_scroll.dart';
@@ -37,6 +38,7 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
 
   /// 正在播放且播放条可见，此时才走表。
   bool _live = false;
+  Duration _delay = Duration.zero;
 
   @override
   void didChangeDependencies() {
@@ -44,6 +46,11 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
     final player = PlayerScope.of(context);
     final settings = SettingsScope.of(context);
     final track = widget.track;
+    _delay = Duration(
+      milliseconds: player.onBluetoothOutput
+          ? (settings.bluetoothLyricsDelayMs * player.speed).round()
+          : 0,
+    );
     final key = settings.flag('miniLyrics')
         ? (
             track.id,
@@ -60,6 +67,7 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
       _load(player);
     }
     // 暂停、跳转后按当前位置校准一次。
+    _clock?.delay = _delay;
     _clock?.sync();
     _live = player.playing && TickerMode.valuesOf(context).enabled;
     _clock?.active = _live;
@@ -72,7 +80,13 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
     widget.load(widget.track).then((lines) {
       if (!mounted || request != _request || lines.isEmpty) return;
       setState(() {
-        _use(LyricsClock(lines: lines, position: () => player.position));
+        _use(
+          LyricsClock(
+            lines: lines,
+            position: () => player.position,
+            delay: _delay,
+          ),
+        );
         _clock!.active = _live;
       });
     }, onError: (Object _) {});
@@ -91,34 +105,72 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
   }
 
   /// 当前句；还没唱到第一句或这一句没有文字时返回 null。
-  String? _lineAt(LyricsClock clock, int index) {
+  LyricLine? _lineAt(LyricsClock clock, int index) {
     if (index < 0 || index >= clock.lines.length) return null;
     final line = clock.lines[index];
     if (!clock.activeRows.value.contains(index)) return null;
+    return line.text.trim().isEmpty ? null : line;
+  }
+
+  Widget _lyrics(
+    LyricsClock clock,
+    int index,
+    LyricLine line,
+    SettingsController settings,
+  ) {
     final text = line.text.trim();
-    if (text.isEmpty) return null;
-    final settings = SettingsScope.read(context);
-    final translation = settings.flag('outsideTranslation')
+    final translation = settings.flag('miniTranslation')
         ? line
               .translationFor(settings.text('lyricsTranslationLanguage'))
               ?.trim()
         : null;
-    return translation == null || translation.isEmpty || translation == text
-        ? text
-        : '$text  ·  $translation';
+    final motion =
+        !Motion.reduced(context) && !MotionPreference.calmOf(context);
+    final end = clock.endOf(index);
+    final highlight =
+        motion &&
+        settings.flag('wordHighlight') &&
+        (line.hasWords ||
+            (settings.flag('estimateWordTiming') &&
+                end != null &&
+                end > line.at));
+    Widget row(String value, {bool secondary = false}) => MiniLyricScroll(
+      text: value,
+      style: widget.style.copyWith(
+        height: 1.16,
+        fontSize: secondary ? 11 : widget.style.fontSize,
+      ),
+      clock: clock,
+      index: index,
+      scroll: motion && settings.flag('scrollMiniLyrics'),
+      playing: _live && clock.running.value,
+      speed: PlayerScope.read(context).speed,
+      effect: !secondary && highlight
+          ? WordEffect.parse(settings.text(WordEffect.key))
+          : null,
+      hue: widget.track.cover.hue,
+    );
+    if (translation == null || translation.isEmpty || translation == text)
+      return row(text);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        row(text),
+        const SizedBox(height: 1),
+        row(translation, secondary: true),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final clock = _clock;
-    final scroll =
-        SettingsScope.of(context).flag('scrollMiniLyrics') &&
-        !Motion.reduced(context) &&
-        !MotionPreference.calmOf(context);
+    final settings = SettingsScope.of(context);
     if (clock == null) return _text(widget.fallback);
     // 第一句开唱前后行号都是 0，要靠 activeRows 发现开唱。
     return ListenableBuilder(
-      listenable: Listenable.merge([clock, clock.activeRows]),
+      listenable: Listenable.merge([clock, clock.activeRows, clock.running]),
       builder: (context, _) {
         final index = clock.value;
         final line = _lineAt(clock, index);
@@ -151,16 +203,9 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
             ),
             child: KeyedSubtree(
               key: current,
-              child: scroll && line != null
-                  ? MiniLyricScroll(
-                      text: line,
-                      style: widget.style,
-                      clock: clock,
-                      index: index,
-                      playing: _live,
-                      speed: PlayerScope.read(context).speed,
-                    )
-                  : _text(line ?? widget.fallback),
+              child: line == null
+                  ? _text(widget.fallback)
+                  : _lyrics(clock, index, line, settings),
             ),
           ),
         );

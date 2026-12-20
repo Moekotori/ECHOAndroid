@@ -1,0 +1,117 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt
+index aaa994e4..30f14fff 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackSessionCommands.kt
+@@ -65,6 +65,8 @@ fun echoPlaybackCommandButtons(
+     shuffle: Boolean = false,
+     options: EchoPlaybackRuntimeOptions = EchoPlaybackRuntimeOptionsStore.options.value,
+ ): List<CommandButton> = listOfNotNull(
++    // Media3's platform session only exports custom actions with an overflow slot.
++    // Offer that fallback before the default actions for two-button system surfaces.
+     if (options.mediaModeButton) CommandButton.Builder(when {
+         shuffle -> CommandButton.ICON_SHUFFLE_ON
+         repeatMode == Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+@@ -72,23 +74,13 @@ fun echoPlaybackCommandButtons(
+         else -> CommandButton.ICON_REPEAT_OFF
+     }).setDisplayName(context.getString(R.string.playback_command_cycle_mode))
+         .setSessionCommand(EchoPlaybackSessionCommands.cycleMode)
+-        .setSlots(CommandButton.SLOT_BACK_SECONDARY).build() else null,
++        .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build() else null,
++    if (!options.mediaModeButton) favoriteButton(context, favorite, favoriteAvailable) else null,
+     if (options.mediaStopButton) CommandButton.Builder(CommandButton.ICON_STOP)
+         .setDisplayName(context.getString(R.string.playback_command_stop_session))
+         .setSessionCommand(EchoPlaybackSessionCommands.stopSession)
+-        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY).build() else null,
+-    CommandButton.Builder(
+-        if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+-    )
+-        .setSessionCommand(EchoPlaybackSessionCommands.toggleFavorite)
+-        .setDisplayName(
+-            context.getString(
+-                if (favorite) R.string.playback_command_unfavorite else R.string.playback_command_favorite,
+-            ),
+-        )
+-        .setSlots(CommandButton.SLOT_OVERFLOW)
+-        .setEnabled(favoriteAvailable)
+-        .build(),
++        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build() else null,
++    if (options.mediaModeButton) favoriteButton(context, favorite, favoriteAvailable) else null,
+     if (options.mediaModeButton) null else CommandButton.Builder(
+         when (repeatMode) {
+             Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+@@ -107,7 +99,6 @@ fun echoPlaybackCommandButtons(
+             ),
+         )
+         .setSlots(CommandButton.SLOT_OVERFLOW)
+-        .setEnabled(true)
+         .build(),
+     CommandButton.Builder(CommandButton.ICON_SUBTITLES)
+         .setSessionCommand(EchoPlaybackSessionCommands.openLyrics)
+@@ -122,3 +113,18 @@ fun echoPlaybackCommandButtons(
+         .setEnabled(true)
+         .build(),
+ )
++
++@UnstableApi
++private fun favoriteButton(context: Context, favorite: Boolean, favoriteAvailable: Boolean) =
++    CommandButton.Builder(
++        if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
++    )
++        .setSessionCommand(EchoPlaybackSessionCommands.toggleFavorite)
++        .setDisplayName(
++            context.getString(
++                if (favorite) R.string.playback_command_unfavorite else R.string.playback_command_favorite,
++            ),
++        )
++        .setSlots(CommandButton.SLOT_OVERFLOW)
++        .setEnabled(favoriteAvailable)
++        .build()
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt
+index 63ffdb65..dd578389 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackLibrarySessionCallback.kt
+@@ -401,6 +401,9 @@ internal class EchoPlaybackLibrarySessionCallback(
+                 Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+             }
+             EchoPlaybackSessionCommands.CYCLE_MODE -> {
++                if (!EchoPlaybackRuntimeOptionsStore.options.value.mediaModeButton) {
++                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
++                }
+                 val current = session.player
+                 val repeat = nextUpQueue()?.requestedRepeatMode ?: current.repeatMode
+                 when {
+diff --git a/core/playback/src/androidTest/java/app/echo/android/playback/MediaButtonsAndroidTest.kt b/core/playback/src/androidTest/java/app/echo/android/playback/MediaButtonsAndroidTest.kt
+new file mode 100644
+index 00000000..016261fa
+--- /dev/null
++++ b/core/playback/src/androidTest/java/app/echo/android/playback/MediaButtonsAndroidTest.kt
+@@ -0,0 +1,29 @@
++package app.echo.android.playback
++
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.session.CommandButton
++import androidx.test.platform.app.InstrumentationRegistry
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++@UnstableApi
++class MediaButtonsAndroidTest {
++    @Test fun firstTwoPlatformCustomActionsFollowBothSwitches() {
++        val context = InstrumentationRegistry.getInstrumentation().targetContext
++        for (mode in listOf(false, true)) for (stop in listOf(false, true)) {
++            val options = EchoPlaybackRuntimeOptions(mediaModeButton = mode, mediaStopButton = stop)
++            val buttons = echoPlaybackCommandButtons(context, false, Player.REPEAT_MODE_ALL, options = options)
++            val actions = buttons.filter { it.isEnabled && it.slots.contains(CommandButton.SLOT_OVERFLOW) }
++                .map { it.sessionCommand?.customAction }
++            with(EchoPlaybackSessionCommands) {
++                val first = if (mode) CYCLE_MODE else TOGGLE_FAVORITE
++                val second = if (stop) STOP_SESSION else if (mode) TOGGLE_FAVORITE else CYCLE_REPEAT
++                assertEquals(listOf(first, second), actions.take(2))
++                assertEquals(mode, CYCLE_MODE in actions)
++                assertEquals(stop, STOP_SESSION in actions)
++                assertEquals(actions.distinct(), actions)
++            }
++        }
++    }
++}

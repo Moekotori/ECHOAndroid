@@ -1,11 +1,9 @@
 <!doctype html>
-<html lang="ja">
+<html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ECHO Afterglow</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
@@ -27,10 +25,17 @@
  * 暂停、离屏或页面隐藏时停表。自动画质以较轻的画布起步，再按绘制耗时和后续回调间隔降分辨率、关模糊。 */
 (() => {
 'use strict';
+document.documentElement.lang = navigator.language;
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d', { alpha: false });
+// 测量、绘字和字重动画共用同一套系统字体，保留镜头指定的字号和字重。
+const systemFont = (px, weight) => weight + ' ' + px.toFixed(2) + 'px system-ui, sans-serif';
+J.fontCSS = (key, px) => systemFont(px, J.faceOf(key).weight);
+J.varFontCSS = (key, px, progress) => {
+  const min = J.FONTS[key]?.kind === 'mincho' ? 200 : 100;
+  return systemFont(px, Math.round(min + (900 - min) * progress));
+};
 const renderer = new J.Renderer();
-const HUD_CHARS = '0123456789:./-_()【】・No.LYRICRECUNTITLEDXYlinebpminterlude—─／ ';
 
 const send = msg => {
   const s = JSON.stringify(msg);
@@ -58,7 +63,7 @@ const now = ts => {
 /* theme：auto 或 J.THEMES 的键；tone：auto | dark | light（按配色底色挑风格）；extra / wa / horror：演出范围；
    calm：减少闪烁与故障；hud：auto | on | off；quality：auto | saver | sharp */
 const DEFAULTS = { theme: 'auto', tone: 'auto', extra: true, wa: true, horror: false, calm: false, hud: 'auto', quality: 'auto' };
-let source = null, opts = DEFAULTS, look = null, lookKey = '', plan = null, token = 0;
+let source = null, opts = DEFAULTS, look = null, lookKey = '', plan = null;
 const hash = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
 const seeded = seed => { let s = (seed % 2147483646) + 1; return () => (s = s * 16807 % 2147483647) / 2147483647; };
 
@@ -100,24 +105,15 @@ function toned(next) {
   if (keep.length && keep.length < next.style.schemes.length) next.style = Object.assign({}, next.style, { schemes: keep });
   return next;
 }
-async function rebuild() {
+function rebuild() {
   if (!source) return;
-  const my = ++token;
   if (!look) makeLook();
   const p = project();
-  let next = toned(J.plan(p, { duration: source.duration || 0 }));
-  const fonts = J.ensureFonts(p.lyrics + p.title + p.artist + HUD_CHARS, J.fontsOfPlan(next)).catch(() => null);
-  const ontime = await Promise.race([fonts.then(() => true), new Promise(r => setTimeout(() => r(false), 2500))]);
-  if (my !== token) return;
-  plan = next; lastScheme = null; resetTiming(); invalidate();
+  plan = toned(J.plan(p, { duration: source.duration || 0 }));
+  lastScheme = null;
+  resetTiming();
+  invalidate();
   send({ type: 'look', style: plan.style.name || p.style, mood: p.mood });
-  // 字体晚到：版式按字宽排过，重新排一次
-  if (!ontime) fonts.then(() => {
-    if (my !== token) return;
-    plan = toned(J.plan(project(), { duration: source.duration || 0 }));
-    resetTiming();
-    invalidate();
-  });
 }
 
 /* ---------- 画质：短边不超过 1080 px，自动档按耗时逐级调整 ---------- */

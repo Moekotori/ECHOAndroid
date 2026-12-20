@@ -16,7 +16,11 @@ typedef LocalQueueTrack = ({
   String? entryId,
 });
 
-typedef LocalQueueSnapshot = ({int revision, List<LocalQueueTrack> tracks});
+typedef LocalQueueSnapshot = ({
+  int revision,
+  List<LocalQueueTrack> tracks,
+  List<int>? shuffleOrder,
+});
 
 final class LocalPlaybackQueue {
   const LocalPlaybackQueue();
@@ -76,6 +80,7 @@ final class LocalPlaybackQueue {
     ))!;
     return (
       revision: result['revision'] as int,
+      shuffleOrder: (result['shuffleOrder'] as List?)?.cast<int>(),
       tracks: List<LocalQueueTrack>.unmodifiable([
         for (final row
             in (result['items'] as List).cast<Map<Object?, Object?>>())

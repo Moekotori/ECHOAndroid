@@ -68,7 +68,7 @@ class PosterArtwork extends StatelessWidget {
 }
 
 /// 标题拆成主标题各行和副标题：日文标题后的「- Sayonara」、括号里的「TV Size」
-/// 另起一行用衬线斜体；主标题按字数或单词分行。
+/// 另起一行用斜体；主标题按字数或单词分行。
 @immutable
 class PosterTitleParts {
   const PosterTitleParts(this.lines, this.sub, {this.cjk});
@@ -171,13 +171,7 @@ class _PosterTitle extends StatelessWidget {
           letterSpacing: -size * .04,
           color: color,
         )
-      : TextStyle(
-          fontFamily: 'EchoPoster',
-          fontFamilyFallback: const ['EchoUiSC'],
-          fontSize: size,
-          height: _latinHeight,
-          color: color,
-        );
+      : TextStyle(fontSize: size, height: _latinHeight, color: color);
 
   @override
   Widget build(BuildContext context) {
@@ -268,7 +262,6 @@ class _PosterTitle extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontFamily: 'EchoSleeveSerif',
                       fontStyle: FontStyle.italic,
                       fontSize: 19,
                       height: 1.2,
@@ -337,7 +330,6 @@ class _RiseInState extends State<_RiseIn> with SingleTickerProviderStateMixin {
 
 TextStyle _mono(Color color, {double size = 9, double spacing = 1.4}) =>
     TextStyle(
-      fontFamily: 'EchoMono',
       fontWeight: FontWeight.w500,
       fontSize: size,
       letterSpacing: spacing,
@@ -383,7 +375,6 @@ class _Masthead extends StatelessWidget {
               ),
               textScaler: TextScaler.noScaling,
               style: TextStyle(
-                fontFamily: 'EchoPoster',
                 fontSize: 15,
                 height: 1,
                 letterSpacing: 1.2,
@@ -511,7 +502,6 @@ class _Band extends StatelessWidget {
                       number.toString().padLeft(2, '0'),
                       textScaler: TextScaler.noScaling,
                       style: TextStyle(
-                        fontFamily: 'EchoPoster',
                         fontSize: numberSize,
                         height: .9,
                         foreground: Paint()
@@ -528,8 +518,6 @@ class _Band extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontFamily: 'EchoOutfit',
-                  fontFamilyFallback: const ['EchoUiSC'],
                   fontSize: 19,
                   height: 1.15,
                   fontWeight: FontWeight.w600,
@@ -544,7 +532,6 @@ class _Band extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontFamily: 'EchoSleeveSerif',
                       fontStyle: FontStyle.italic,
                       fontSize: 15,
                       height: 1.25,

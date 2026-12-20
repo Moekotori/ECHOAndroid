@@ -1,8 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-const radioSerif = 'EchoRadioSerif';
-const radioSans = 'EchoSleeve';
-
 /// 旧版的整段调频刻度，指针使用当前电台的频率。
 class RadioBandScale extends StatelessWidget {
   const RadioBandScale({
@@ -55,11 +52,7 @@ class _BandPainter extends CustomPainter {
       final label = TextPainter(
         text: TextSpan(
           text: '$value',
-          style: TextStyle(
-            fontFamily: radioSans,
-            fontSize: 11,
-            color: labelColor,
-          ),
+          style: TextStyle(fontSize: 11, color: labelColor),
         ),
         textDirection: TextDirection.ltr,
       )..layout();

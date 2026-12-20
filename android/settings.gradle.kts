@@ -40,6 +40,7 @@ check(echoAndroidCatalog.isFile) {
 
 // Apply the local media changes to cached copies so the pinned checkout stays clean.
 val mediaPatches = listOf(
+    file("patches/arm64-update.patch"),
     file("patches/local-scan.patch"),
     file("patches/playback-dsp.patch"),
     file("patches/mseb.patch"),
@@ -108,6 +109,9 @@ val mediaPatches = listOf(
     file("patches/usb-feedback-clock.patch"),
     file("patches/playback-user-controls.patch"),
     file("patches/library-import-order.patch"),
+    file("patches/android-fts-terms.patch"),
+    file("patches/media-button-slots.patch"),
+    file("patches/transition-codec-windows.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

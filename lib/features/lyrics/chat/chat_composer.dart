@@ -153,7 +153,6 @@ class _ChatComposerState extends State<ChatComposer> {
 
   Widget _track(ChatTone tone) {
     const mono = TextStyle(
-      fontFamily: 'EchoMono',
       fontSize: 11,
       letterSpacing: .4,
       fontFeatures: [FontFeature.tabularFigures()],

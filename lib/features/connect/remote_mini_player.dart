@@ -25,10 +25,12 @@ class RemoteMiniPlayer extends StatelessWidget {
     super.key,
     required this.remote,
     required this.onOpen,
+    this.onChooseControls,
     this.trailing,
   });
   final RemoteController remote;
   final VoidCallback onOpen;
+  final VoidCallback? onChooseControls;
   final Widget? trailing;
 
   void _swipe(DragEndDetails d) {
@@ -111,10 +113,13 @@ class RemoteMiniPlayer extends StatelessWidget {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    OutputBadge(
-                                      label: device,
-                                      usb: false,
-                                      icon: Icons.desktop_windows_rounded,
+                                    Flexible(
+                                      child: OutputBadge(
+                                        label: device,
+                                        usb: false,
+                                        icon: Icons.desktop_windows_rounded,
+                                        onTap: onChooseControls,
+                                      ),
                                     ),
                                   ],
                                 ),

@@ -9,17 +9,9 @@ import 'chat_motion.dart';
 import 'chat_tone.dart';
 
 /// 消息气泡里的正文字号与行高。
-const chatTextStyle = TextStyle(
-  fontSize: 16.5,
-  height: 1.38,
-  fontFamilyFallback: ['EchoUiSC'],
-);
+const chatTextStyle = TextStyle(fontSize: 16.5, height: 1.38);
 
-const _translationStyle = TextStyle(
-  fontSize: 13.5,
-  height: 1.35,
-  fontFamilyFallback: ['EchoUiSC'],
-);
+const _translationStyle = TextStyle(fontSize: 13.5, height: 1.35);
 
 /// 一句歌词对应的一条消息。
 ///

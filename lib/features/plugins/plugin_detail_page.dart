@@ -151,7 +151,6 @@ class PluginDetailPage extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 12,
                         height: 18 / 12,
-                        fontFamily: 'monospace',
                         color: c.fg2,
                       ),
                     ),

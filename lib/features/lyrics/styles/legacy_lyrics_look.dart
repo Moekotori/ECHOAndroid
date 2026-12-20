@@ -18,15 +18,6 @@ enum LegacyLyricsLook {
     _ => true,
   };
 
-  String? get displayFont => switch (this) {
-    typePoster => 'EchoPoster',
-    scrapbook => 'EchoHand',
-    grooveSpiral => 'serif',
-    _ => null,
-  };
-
-  String? get lyricsFont => displayFont;
-
   bool get paperLyrics => switch (this) {
     typePoster || scrapbook => true,
     _ => false,

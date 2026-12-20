@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.AtomicFile
 import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.lyrics.EchoLyricsSearchRequest
 import app.echo.android.lyrics.OnlineLyricsResolver
@@ -21,7 +22,12 @@ import app.echo.android.model.lyrics.EchoLyrics
 import app.echo.android.plugin.PluginLyricsCandidate
 import app.echo.android.plugin.PluginLyricsRequest
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
+import org.json.JSONObject
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -75,19 +81,114 @@ internal class LocalTrackLyrics(
         }
     }
 
-    suspend fun saveSelection(trackId: String, text: String, name: String?) = withContext(Dispatchers.IO) {
+    private val editLock = Mutex()
+
+    suspend fun backupSelections(lookup: suspend (Set<String>) -> Map<String, String>) = editLock.withLock {
+        val rows = selections.selectedForBackup(lookup)
+        val bindings = selections.inspectionBindings()
+        var total = 0L
+        rows.mapValues { (id, value) ->
+            val document = value.first ?: if (id in bindings) {
+                selectedForSharing(id)?.let(EchoLyricsJson::encode)
+            } else null
+            total += document?.toByteArray()?.size ?: 0
+            require(total <= 16L * 1024 * 1024)
+            document to value.second
+        }
+    }
+
+    // A song may have been edited between opening the preview and tapping Restore.
+    suspend fun restoreSelection(id: String, document: String?, offset: Long): Boolean = editLock.withLock {
+        val current = selections.readSaved(id, true, touchLastAccess = false, reportReadFailure = true)
+        val existingOffset = selections.lyricsOffsetForTrack(id)
+        if (existingOffset != 0L && existingOffset != offset) return@withLock false
+        if (document != null) {
+            val incoming = EchoLyricsJson.decode(document)
+            if (current != null && current != incoming || current == null && selections.lyricsUriForTrack(id) != null) {
+                return@withLock false
+            }
+            if (current == null) selections.save(id, incoming, selected = true)
+        }
+        if (offset != existingOffset) selections.setLyricsOffsetIfUnchanged(id, existingOffset, offset)
+        true
+    }
+
+    // 单独保留每首歌最近一次手动编辑前的选用版本。自动歌词仍由原来的来源提供。
+    private fun previousFile(id: String): AtomicFile {
+        val key = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
+        return AtomicFile(File(context.noBackupFilesDir, "lyrics-previous/$key.json"))
+    }
+
+    fun hasPrevious(id: String): Boolean = previousFile(id).baseFile.isFile
+
+    private suspend fun rememberPrevious(id: String) {
+        val current = selections.readSaved(id, selected = true, reportReadFailure = true)
+        val snapshot = JSONObject().apply {
+            put("version", 1)
+            if (current != null) put("lyrics", JSONObject(EchoLyricsJson.encode(current)))
+            else selections.lyricsUriForTrack(id)?.let { put("binding", it.toString()) }
+            timingCalibration(id)?.let { put("calibration", JSONObject(it)) }
+        }.toString().toByteArray()
+        require(snapshot.size <= MAX_LYRICS_BYTES + 8192)
+        val file = previousFile(id)
+        file.baseFile.parentFile?.mkdirs()
+        val output = file.startWrite()
+        try {
+            output.write(snapshot)
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+    }
+
+    suspend fun restorePrevious(id: String) = withContext(Dispatchers.IO) {
+        editLock.withLock {
+            val file = previousFile(id)
+            require(file.baseFile.length() <= MAX_LYRICS_BYTES + 8192)
+            val snapshot = JSONObject(file.readFully().toString(Charsets.UTF_8))
+            require(snapshot.getInt("version") == 1)
+            val calibration = snapshot.optJSONObject("calibration")?.let { saved ->
+                calibrationKeys.associateWith { saved.getLong(it) }
+            }
+            val original = snapshot.optJSONObject("lyrics")?.let { EchoLyricsJson.decode(it.toString()) }
+            if (original != null) {
+                selections.save(id, original, selected = true)
+            } else {
+                selections.unbindLyrics(id)
+                if (snapshot.has("binding")) selections.bindLyrics(id, Uri.parse(snapshot.getString("binding")))
+            }
+            setTimingCalibration(id, calibration)
+            file.delete()
+        }
+    }
+
+    suspend fun saveSelection(trackId: String, text: String, name: String?, edited: Boolean = false) = withContext(Dispatchers.IO) {
         require(name == null || name.length <= 512)
         val lyrics = parse(text, name)
         if (lyrics.lines.none { it.text.isNotBlank() }) {
             throw LibraryFailure("invalidLyrics", "The lyrics contain no text")
         }
-        selections.save(trackId, lyrics, selected = true)
-        setTimingCalibration(trackId, null)
+        editLock.withLock {
+            if (edited) rememberPrevious(trackId)
+            selections.save(trackId, lyrics, selected = true)
+            if (!edited) previousFile(trackId).delete()
+            val calibration = timingCalibration(trackId)
+            if (!edited || calibration != null && listOf("lyricStart", "lyricEnd").any { key ->
+                    val anchor = calibration.getValue(key)
+                    lyrics.lines.none { !it.isBackground && it.startMs in (anchor - 1)..(anchor + 1) }
+                }) {
+                setTimingCalibration(trackId, null)
+            }
+        }
     }
 
     suspend fun clearSelection(trackId: String) = withContext(Dispatchers.IO) {
-        selections.unbindLyrics(trackId)
-        setTimingCalibration(trackId, null)
+        editLock.withLock {
+            selections.unbindLyrics(trackId)
+            setTimingCalibration(trackId, null)
+            previousFile(trackId).delete()
+        }
     }
 
     suspend fun setOffset(trackId: String, offsetMs: Long) {

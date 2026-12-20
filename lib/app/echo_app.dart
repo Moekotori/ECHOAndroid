@@ -323,10 +323,12 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
   }
 
   PlayerController _makePlayer() {
+    void selectPhone() => _remote.setRemoteMode(false);
     final library = _library;
     if (library == null) {
       final player = PlayerController(
         playback: _playback,
+        onLocalPlay: selectPhone,
         onExclusiveChanged: (enabled) => _settings.set('usbExclusive', enabled),
       );
       // 启动时恢复上次在听的电台（内置或我的电台），迷你条和播放页也显示电台图。
@@ -346,14 +348,17 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       return player;
     }
     final real = PcPreviewSongs.songs.firstOrNull;
-    return PlayerController(output: 'USB DAC', sampleLibrary: library.local)
-      ..play(
-        real?.track ?? library.track('l8'),
-        queue: library.local,
-        from: real == null
-            ? const Duration(minutes: 2, seconds: 22)
-            : PcPreviewSongs.startAt(real),
-      );
+    return PlayerController(
+      output: 'USB DAC',
+      sampleLibrary: library.local,
+      onLocalPlay: selectPhone,
+    )..play(
+      real?.track ?? library.track('l8'),
+      queue: library.local,
+      from: real == null
+          ? const Duration(minutes: 2, seconds: 22)
+          : PcPreviewSongs.startAt(real),
+    );
   }
 
   Future<Uri?> _renewLinkStream(String sourceKey, String trackId) async {
@@ -890,7 +895,8 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
         cloud: _cloud,
         navidrome: _navidrome,
         initialTab:
-            widget.preview &&
+            pairingOpen == 0 &&
+                widget.preview &&
                 const [
                   'cloud',
                   'navidrome',
@@ -1091,8 +1097,6 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     builder: (context, child) => LayoutBuilder(
       builder: (context, viewport) {
         final mq = MediaQuery.of(context);
-        final theme = Theme.of(context);
-        final japanese = Localizations.localeOf(context).languageCode == 'ja';
         return PageMemoryScope(
           memory: _pageMemory,
           child: EchoPalettes(
@@ -1138,25 +1142,20 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                                     source: _libraryOverview,
                                     child: UsbVolumeHud(
                                       events: _usbVolumeKeys,
-                                      child: Theme(
-                                        data: japanese
-                                            ? withSystemFontFallback(theme)
-                                            : theme,
-                                        // 首次进入时引导页自己描出字标，
-                                        // 不再叠一遍开场。
-                                        child: LaunchIntro(
-                                          enabled:
-                                              !_onboarding &&
-                                              (widget.launchIntro ||
-                                                  widget.preview &&
-                                                      const String.fromEnvironment(
-                                                            'ECHO_PAGE',
-                                                          ) ==
-                                                          'launch'),
-                                          child: OnboardingReplay(
-                                            show: _replayOnboarding,
-                                            child: _tagEditing(child!),
-                                          ),
+                                      // 首次进入时引导页自己描出字标，
+                                      // 不再叠一遍开场。
+                                      child: LaunchIntro(
+                                        enabled:
+                                            !_onboarding &&
+                                            (widget.launchIntro ||
+                                                widget.preview &&
+                                                    const String.fromEnvironment(
+                                                          'ECHO_PAGE',
+                                                        ) ==
+                                                        'launch'),
+                                        child: OnboardingReplay(
+                                          show: _replayOnboarding,
+                                          child: _tagEditing(child!),
                                         ),
                                       ),
                                     ),

@@ -13,7 +13,6 @@ import 'player_glyphs.dart';
 
 TextStyle _mono(Color color, {double size = 8.5, double spacing = 1.4}) =>
     TextStyle(
-      fontFamily: 'EchoMono',
       fontWeight: FontWeight.w500,
       fontSize: size,
       letterSpacing: spacing,
@@ -21,7 +20,7 @@ TextStyle _mono(Color color, {double size = 8.5, double spacing = 1.4}) =>
       fontFeatures: const [FontFeature.tabularFigures()],
     );
 
-/// 「字排海报」封面页下的歌词带：细线、行号，当前句用衬线大字，下一句淡显。
+/// 「字排海报」封面页下的歌词带：细线、行号，当前句用大字，下一句淡显。
 class PosterCoverLyrics extends StatelessWidget {
   const PosterCoverLyrics({
     super.key,
@@ -34,12 +33,6 @@ class PosterCoverLyrics extends StatelessWidget {
   final List<LyricLine> lines;
   final LyricsClock clock;
   final VoidCallback onTap;
-
-  static const _serifFallback = [
-    'Noto Serif CJK JP',
-    'Noto Serif CJK SC',
-    'serif',
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -119,8 +112,6 @@ class PosterCoverLyrics extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontFamily: 'EchoSleeveSerif',
-                        fontFamilyFallback: _serifFallback,
                         fontWeight: FontWeight.w600,
                         fontSize: 22,
                         height: 1.2,
@@ -138,8 +129,6 @@ class PosterCoverLyrics extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontFamily: 'EchoSleeveSerif',
-                        fontFamilyFallback: _serifFallback,
                         fontSize: 13,
                         height: 1.3,
                         color: c.fg.withValues(alpha: .45),
@@ -262,7 +251,6 @@ class PosterTransport extends StatelessWidget {
                     playing ? 'PAUSE' : 'PLAY',
                     textScaler: TextScaler.noScaling,
                     style: TextStyle(
-                      fontFamily: 'EchoPoster',
                       fontSize: 29,
                       height: 1,
                       letterSpacing: .6,
@@ -300,7 +288,7 @@ class PosterTransport extends StatelessWidget {
   }
 }
 
-/// 播控条下的工具栏：撕边虚线，五格等宽，每格图标配一行等宽小字。
+/// 播控条下的工具栏：撕边虚线，五格等宽，每格图标配一行小字。
 class PosterToolRow extends StatelessWidget {
   const PosterToolRow({
     super.key,

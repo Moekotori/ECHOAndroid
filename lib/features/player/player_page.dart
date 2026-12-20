@@ -37,6 +37,7 @@ import '../lyrics/lyrics_clock.dart';
 import '../lyrics/word_effect.dart';
 import '../lyrics/lyrics_view.dart';
 import '../lyrics/lyrics_style.dart';
+import '../lyrics/styles/aurora_style.dart';
 import '../lyrics/styles/catbot_style.dart';
 import '../lyrics/styles/chat_style.dart';
 import '../lyrics/styles/groove_record.dart';
@@ -63,6 +64,7 @@ import 'player_glyphs.dart';
 import 'player_landscape.dart';
 import 'player_options.dart';
 import 'player_settings_sheet.dart';
+import 'player_gestures.dart';
 import 'queue_sheet.dart';
 import 'record_sleeve.dart';
 import 'seek_line.dart';
@@ -226,6 +228,8 @@ Future<void> openPlayerPage(BuildContext context, PlayerPageConfig config) {
 /// 播放页的路由。升起、收起和下拉途中透出背后的外壳；停稳后不透明，
 /// 外壳不再绘制，底栏的两块毛玻璃、唱片和进度环随之停下，歌词与背景独占每一帧。
 class PlayerPageRoute extends PageRouteBuilder<void> {
+  static const _maxRadius = 28.0;
+
   PlayerPageRoute({
     required super.pageBuilder,
     required super.transitionsBuilder,
@@ -234,6 +238,20 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
   });
 
   bool _peeking = false;
+
+  // 只让露在播放页上方的部分参与绘制，尤其避免绘制仍被挡住的底部毛玻璃。
+  final _pullOffset = ValueNotifier(0.0);
+
+  @override
+  DelegatedTransitionBuilder get delegatedTransition => _paintShell;
+
+  Widget? _paintShell(
+    BuildContext _,
+    Animation<double> _,
+    Animation<double> _,
+    bool _,
+    Widget? child,
+  ) => ClipRect(clipper: _ExposedShell(slide, _pullOffset), child: child);
 
   /// 升起与收起的位置曲线。播放页按它算出离顶部多远，圆角跟着距离变化。
   late final CurvedAnimation slide = CurvedAnimation(
@@ -244,6 +262,7 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
 
   @override
   void dispose() {
+    _pullOffset.dispose();
     slide.dispose();
     super.dispose();
   }
@@ -259,6 +278,29 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
       overlayEntries.first.opaque = !value;
     }
   }
+}
+
+class _ExposedShell extends CustomClipper<Rect> {
+  _ExposedShell(this.slide, this.pull)
+    : super(reclip: Listenable.merge([slide, pull]));
+
+  final Animation<double> slide;
+  final ValueNotifier<double> pull;
+
+  @override
+  Rect getClip(Size size) {
+    final top = (1 - slide.value) * size.height + math.max(0, pull.value);
+    // 包含两个圆角后方露出的区域，保留一个逻辑像素给抗锯齿边缘。
+    return Offset.zero &
+        Size(
+          size.width,
+          math.min(size.height, top + PlayerPageRoute._maxRadius + 1),
+        );
+  }
+
+  @override
+  bool shouldReclip(_ExposedShell old) =>
+      old.slide != slide || old.pull != pull;
 }
 
 /// 播放页自己跟随封面色，换歌时背景与标题一起过渡。
@@ -443,6 +485,7 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
+    if (widget.route != null) _drag.addListener(_syncPullOffset);
     _pages.addListener(_syncPage);
     PosterPalette.changes.addListener(_onPosterHue);
     final entrance = widget.route?.animation;
@@ -726,6 +769,16 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   bool get pulling => _drag.value > 0 && !_closing;
 
+  void _syncPullOffset() => widget.route?._pullOffset.value = _drag.value;
+
+  Widget _lyricsPane(BuildContext context, Widget? child) {
+    final t = _lyricsT;
+    return TickerMode(
+      enabled: t > 0,
+      child: AuroraPageMotion(turning: t < 1, child: child!),
+    );
+  }
+
   @override
   double pullBy(double offset) {
     if (_closing) return 0;
@@ -949,6 +1002,7 @@ class _PlayerPageState extends State<PlayerPage>
     void openSettings() => showPlayerSettings(
       context,
       options,
+      gestures: !ownsPage && !split && canFavorite,
       readLyrics: (id) => _lyricsKey?.$1 == id
           ? (lines: _lines, loading: _lyricsLoading)
           : (lines: const [], loading: false),
@@ -1033,12 +1087,7 @@ class _PlayerPageState extends State<PlayerPage>
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: legacy?.displayFont,
-                  fontSize: 23,
-                  color: surface.ink,
-                  fontFamilyFallback: const ['EchoUiSC'],
-                ),
+                style: TextStyle(fontSize: 23, color: surface.ink),
               ),
               Text(
                 track.artist,
@@ -1246,6 +1295,7 @@ class _PlayerPageState extends State<PlayerPage>
         else
           _ActionRow(
             casting: !options.target.isLocal,
+            showGestureTip: _warm && !split && canFavorite && t == 0,
             onLyrics: split ? null : () => openPage(t > .5 ? 0 : 1),
             lyricsOpen: t > .5,
             onCast: cast,
@@ -1351,7 +1401,10 @@ class _PlayerPageState extends State<PlayerPage>
           final travel = route == null
               ? double.infinity
               : (1 - route.slide.value) * MediaQuery.sizeOf(context).height;
-          final radius = math.min(28.0, (travel + pulled) / 3);
+          final radius = math.min(
+            PlayerPageRoute._maxRadius,
+            (travel + pulled) / 3,
+          );
           return Transform.translate(
             offset: Offset(0, pulled),
             child: ClipRRect(
@@ -1635,15 +1688,8 @@ class _PlayerPageState extends State<PlayerPage>
                                                     // 露出一点就接着走。
                                                     AnimatedBuilder(
                                                       animation: _pages,
+                                                      builder: _lyricsPane,
                                                       child: lyrics(),
-                                                      builder:
-                                                          (context, child) =>
-                                                              TickerMode(
-                                                                enabled:
-                                                                    _lyricsT >
-                                                                    0,
-                                                                child: child!,
-                                                              ),
                                                     ),
                                                   ],
                                                 ),
@@ -1890,7 +1936,6 @@ class _TopBar extends StatelessWidget {
     final c = EchoColors.of(context);
     final ink = sleeve ? c.accent ?? c.fg : c.fg;
     final headingStyle = TextStyle(
-      fontFamily: recordSleeveBody,
       fontSize: 14,
       letterSpacing: 3.5,
       color: ink,
@@ -2404,7 +2449,6 @@ class _CoverLine extends StatelessWidget {
                   height: 1.3,
                   fontWeight: FontWeight.w700,
                   color: c.fg,
-                  fontFamilyFallback: const ['EchoUiSC'],
                 ),
               ),
             );
@@ -2595,11 +2639,9 @@ class _TitleRowState extends State<_TitleRow> {
                         _ => 23,
                       },
                       height: widget.legacy == null ? 30 / 23 : 1.14,
-                      fontFamily: widget.legacy?.displayFont,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -.3,
                       color: c.fg,
-                      fontFamilyFallback: const ['EchoUiSC'],
                     ),
                   ),
                 ...[
@@ -2613,7 +2655,6 @@ class _TitleRowState extends State<_TitleRow> {
                       height: 22 / 16,
                       color: scrapbook ? c.fg : c.fg2,
                       fontWeight: scrapbook ? FontWeight.w500 : null,
-                      fontFamily: poster ? 'EchoSleeve' : null,
                     ),
                   ),
                 ],
@@ -2725,7 +2766,6 @@ class _TitleRowState extends State<_TitleRow> {
                       letterSpacing: -.35,
                       color: c.fg,
                       shadows: fullCoverShadow,
-                      fontFamilyFallback: const ['EchoUiSC'],
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -3065,7 +3105,6 @@ class _MiniHeader extends StatelessWidget {
                   style: TextStyle(
                     fontSize: sleeve ? 15 : 16,
                     fontWeight: sleeve ? FontWeight.w500 : FontWeight.w700,
-                    fontFamily: sleeve ? recordSleeveSerif : null,
                     color: c.fg,
                   ),
                 ),
@@ -3074,11 +3113,7 @@ class _MiniHeader extends StatelessWidget {
                   artist,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: c.fg2,
-                    fontFamily: sleeve ? recordSleeveBody : null,
-                  ),
+                  style: TextStyle(fontSize: 13, color: c.fg2),
                 ),
               ],
             ),
@@ -3181,12 +3216,14 @@ class _GlyphButton extends StatelessWidget {
 /// 最下面一行：左边投送，右边歌词开关（翻到歌词页时填实），有插件时排在歌词左边。
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
+    required this.showGestureTip,
     required this.casting,
     required this.onCast,
     this.onLyrics,
     this.lyricsOpen = false,
   });
   final bool casting;
+  final bool showGestureTip;
   final VoidCallback onCast;
   final VoidCallback? onLyrics;
   final bool lyricsOpen;
@@ -3204,7 +3241,11 @@ class _ActionRow extends StatelessWidget {
             onTap: onCast,
           ),
         ),
-        const Spacer(),
+        Expanded(
+          child: showGestureTip
+              ? const PlayerGestureTip()
+              : const SizedBox.shrink(),
+        ),
         if (PluginScope.maybeOf(context)?.surfaces('player').isNotEmpty == true)
           Transform.translate(
             offset: Offset(onLyrics == null ? 10 : 0, 0),

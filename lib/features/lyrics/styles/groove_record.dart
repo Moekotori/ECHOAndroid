@@ -123,7 +123,6 @@ class GrooveLyricsStage extends StatelessWidget {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Color(0xFFA8B0C8),
-                        fontFamily: 'serif',
                         fontSize: 15,
                         height: 1.46,
                       ),

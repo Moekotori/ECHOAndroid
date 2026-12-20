@@ -19,6 +19,21 @@ ui.ImageFilter _frost(double sigma) => ui.ImageFilter.compose(
   inner: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
 );
 
+/// 仅供互不重叠的胶囊共享背景。浮在磨砂卡片上的提示和跳转键仍独立采样。
+class GlassSurfaceGroup extends InheritedWidget {
+  const GlassSurfaceGroup({
+    super.key,
+    required this.backdropKey,
+    required super.child,
+  });
+
+  final BackdropKey backdropKey;
+
+  @override
+  bool updateShouldNotify(GlassSurfaceGroup oldWidget) =>
+      oldWidget.backdropKey != backdropKey;
+}
+
 /// 玻璃胶囊（底栏、迷你条、提示）：模糊背后的内容，再盖一层半透明底色。
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
@@ -51,6 +66,9 @@ class GlassSurface extends StatelessWidget {
       child: ClipRRect(
         borderRadius: shape,
         child: BackdropFilter(
+          backdropGroupKey: context
+              .dependOnInheritedWidgetOfExactType<GlassSurfaceGroup>()
+              ?.backdropKey,
           filter: _frost(24),
           child: DecoratedBox(
             decoration: BoxDecoration(

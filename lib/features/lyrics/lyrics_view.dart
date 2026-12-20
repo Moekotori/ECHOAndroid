@@ -98,8 +98,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   Timer? _resume;
   static const _browseHold = Duration(seconds: 3);
 
-  /// 所在页面离屏时（播放页预先建好歌词页、动画时钟被关掉）为 false。此时换行直接
-  /// 对齐到当前行：滚动和错峰动画没有时钟推进，露出时也不该从旧位置追过来。
+  /// 封面也使用行时钟。离屏播放期间合并换行，列表再次露出时直接从新行布局。
   bool _visible = true;
 
   Object? _layoutKey;
@@ -250,11 +249,12 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     if (n.depth != 0) return false;
     if (n is ScrollStartNotification && n.dragDetails != null) {
       _resume?.cancel();
-      _browsing = true;
+      if (!_browsing) setState(() => _browsing = true);
     } else if (n is ScrollEndNotification && _browsing) {
       _resume?.cancel();
       _resume = Timer(_browseHold, () {
-        _browsing = false;
+        if (!mounted) return;
+        setState(() => _browsing = false);
         _follow();
       });
     }
@@ -264,7 +264,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   /// 点一句跳过去：结束翻看，下一次换句直接跟上。
   void _seekTo(int i) {
     _resume?.cancel();
-    _browsing = false;
+    if (_browsing) setState(() => _browsing = false);
     widget.onSeek(widget.lines[i].at);
   }
 
@@ -273,7 +273,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     super.initState();
     widget.clock.addListener(_onLine);
     widget.clock.activeRows.addListener(_onActiveRows);
-    widget.clock.running.addListener(_syncTicker);
+    widget.clock.running.addListener(_onRunning);
     PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
     _shown = widget.clock.value;
     _center = _shown;
@@ -284,6 +284,14 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final visible = TickerMode.valuesOf(context).enabled;
+    if (!visible && _visible) {
+      _resume?.cancel();
+      if (_browsing) _resetCenter(widget.clock.value);
+      _browsing = false;
+    }
+    if (visible && !_visible && _shown != widget.clock.value) {
+      _resetCenter(widget.clock.value);
+    }
     _visible = visible;
     _allowEstimates =
         !Motion.reduced(context) && !MotionPreference.calmOf(context);
@@ -296,12 +304,11 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     if (old.clock != widget.clock) {
       old.clock.removeListener(_onLine);
       old.clock.activeRows.removeListener(_onActiveRows);
-      old.clock.running.removeListener(_syncTicker);
+      old.clock.running.removeListener(_onRunning);
       widget.clock.addListener(_onLine);
       widget.clock.activeRows.addListener(_onActiveRows);
-      widget.clock.running.addListener(_syncTicker);
-      _shown = widget.clock.value;
-      _resetCenter(_shown);
+      widget.clock.running.addListener(_onRunning);
+      _resetCenter(widget.clock.value);
       _resume?.cancel();
       _browsing = false;
       _layoutKey = null;
@@ -318,23 +325,33 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     }
   }
 
+  void _onRunning() {
+    // 定时器可能比暂停通知先读到 seek 后的位置，停表时补齐暂缓的换行。
+    if (!_visible &&
+        !widget.clock.running.value &&
+        _shown != widget.clock.value) {
+      setState(() => _resetCenter(widget.clock.value));
+    }
+    _syncTicker();
+  }
+
   void _onLine() {
+    if (!_visible) {
+      if (!widget.clock.running.value) {
+        setState(() => _resetCenter(widget.clock.value));
+      }
+      return;
+    }
     _syncTicker();
     final jump = widget.clock.value - _shown;
     _shown = widget.clock.value;
-    if (!_visible) {
-      // 离屏：翻看状态作废，回到跟随。
-      _resume?.cancel();
-      _browsing = false;
-    }
     setState(() {
-      _jump =
-          _visible && jump.abs() <= 3 && !Motion.reduced(context) && !_browsing
+      _jump = jump.abs() <= 3 && !Motion.reduced(context) && !_browsing
           ? jump
           : 0;
     });
     if (_jump != 0) _lag.forward(from: 0);
-    if (!_browsing) _follow(jump: !_visible);
+    if (!_browsing) _follow();
   }
 
   /// 距当前行 [d] 行（顺着滚动方向往后数）的错峰位移：列表已滚到的进度减去
@@ -363,6 +380,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   }
 
   void _onActiveRows() {
+    if (!_visible) return;
     _syncTicker();
     setState(() {});
   }
@@ -434,18 +452,16 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
         .offset
         .clamp(position.minScrollExtent, position.maxScrollExtent);
     if ((position.pixels - target).abs() < .01) return;
-    if (jump) {
+    final duration = jump ? Duration.zero : Motion.of(context, _scrollTime);
+    if (duration == Duration.zero) {
       _scroll.jumpTo(target);
     } else {
-      _scroll.animateTo(
-        target,
-        duration: Motion.of(context, _scrollTime),
-        curve: Motion.emphasized,
-      );
+      _scroll.animateTo(target, duration: duration, curve: Motion.emphasized);
     }
   }
 
   void _resetCenter(int index) {
+    _shown = index;
     _center = index;
     _jump = 0;
     _viewportIdentity = Object();
@@ -456,7 +472,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   void dispose() {
     widget.clock.removeListener(_onLine);
     widget.clock.activeRows.removeListener(_onActiveRows);
-    widget.clock.running.removeListener(_syncTicker);
+    widget.clock.running.removeListener(_onRunning);
     PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
     _resume?.cancel();
     _ticker.dispose();
@@ -510,7 +526,6 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                   color: widget.surface.dim,
                   fontSize: widget.fontSize,
                   height: 1.35,
-                  fontFamily: style.plainTextFont,
                 ),
               ),
             ),
@@ -531,6 +546,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
         fontSize: _fontSize(line),
         surface: widget.surface,
         highlighted: active.contains(i),
+        browsing: _browsing,
         sweep: widget.wordHighlight && active.contains(i) && _canSweep(i)
             ? _sung[i]
             : null,

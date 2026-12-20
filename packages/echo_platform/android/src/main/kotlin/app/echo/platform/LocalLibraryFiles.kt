@@ -10,20 +10,12 @@ import android.provider.OpenableColumns
 import androidx.room.withTransaction
 import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
-import app.echo.android.data.FilePlaylistStore
-import app.echo.android.data.backupPreview
 import app.echo.android.data.createOrderedLocalPlaylist
 import app.echo.android.data.exportPlaylistFile
 import app.echo.android.data.LibraryPlaylistEntity
 import app.echo.android.data.LibraryPlaylistTrackEntity
 import app.echo.android.data.LibraryTrackEntity
-import app.echo.android.data.exportBackupBookmarks
-import app.echo.android.data.exportListeningHistory
 import app.echo.android.data.preparePlaylistImport
-import app.echo.android.data.restoreBackupBookmarks
-import app.echo.android.data.restoreListeningHistory
-import app.echo.android.model.backup.EchoBackupDocument
-import app.echo.android.model.backup.EchoBackupSettings
 import app.echo.android.model.library.PlaylistImportLimits
 import app.echo.android.model.library.PlaylistImportCandidate
 import app.echo.android.model.library.corrected
@@ -40,132 +32,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import org.json.JSONArray
 
 /** Portable library metadata and Android document streams. */
 internal class LocalLibraryFiles(
     private val resolver: ContentResolver,
     private val database: EchoLibraryDatabase,
     private val repository: EchoLibraryRepository,
-    private val fileLists: FilePlaylistStore,
 ) {
-    private data class FileList(val name: String, val documents: List<Uri>)
-    private data class Backup(val document: EchoBackupDocument, val preferences: Map<String, Any>, val files: List<FileList>)
     private val writes = Mutex()
-    private var backup: Backup? = null
     private var playlistSession = 0L
     private var playlist: Pair<String, PlaylistImportPreview>? = null
-
-    suspend fun exportBackup(destination: Uri, preferences: Map<String, Any>) = writes.withLock {
-        withContext(Dispatchers.IO) {
-            val (document, filePlaylists) = database.withTransaction {
-                val catalog = EchoBackupDocument(
-                    exportedAtEpochMs = System.currentTimeMillis(),
-                    playlists = repository.exportBackupPlaylists(),
-                    favorites = repository.exportBackupFavorites(),
-                    bookmarks = repository.exportBackupBookmarks(),
-                    history = repository.exportListeningHistory(),
-                )
-                val playlists = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id)
-                require(playlists.size <= MAX_FILE_PLAYLISTS)
-                val lists = playlists.map { list ->
-                    JSONObject().put("name", list.name)
-                        .put("documents", JSONArray(fileLists.readOrdered(list.id).map { it.contentUri }))
-                }
-                catalog to JSONArray(lists)
-            }
-            val result = encodeBackupPayload(document, preferences, filePlaylists)
-            write(destination, result)
-        }
-    }
-
-    suspend fun prepareBackup(source: Uri): Map<String, Any> = writes.withLock {
-        backup = null
-        val encoded = withContext(Dispatchers.IO) {
-            // Document providers may return non-seekable streams. Read the signature once.
-            open(source).use { readBackupPayload(it) }
-        }
-        val decoded = withContext(Dispatchers.Default) {
-            try {
-                decodeBackup(encoded)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: org.json.JSONException) {
-                throw LibraryFailure("backupInvalid", "Invalid backup JSON")
-            } catch (_: IllegalArgumentException) {
-                throw LibraryFailure("backupInvalid", "Invalid backup metadata")
-            }
-        }
-        val (document, preferences, lists) = decoded
-        val preview = repository.backupPreview(document, EchoBackupSettings())
-        backup = decoded
-        mapOf(
-            "playlists" to preview.incomingPlaylists + lists.size, "favorites" to preview.incomingFavorites,
-            "history" to preview.incomingHistory, "matched" to preview.matchedTracks,
-            "missing" to preview.missingTracks, "settings" to preferences.size,
-        )
-    }
-
-    private fun decodeBackup(encoded: ByteArray): Backup {
-        val (document, payload) = decodeBackupPayload(encoded)
-        val settings = payload.optJSONObject("mobileSettings")
-        val preferences = buildMap<String, Any> {
-            settings?.keys()?.forEach { key ->
-                val value = settings.opt(key)
-                if (value is String || value is Boolean || value is Number) put(key, value)
-            }
-        }
-        val encodedLists = payload.optJSONArray("mobileFilePlaylists") ?: JSONArray()
-        require(encodedLists.length() <= MAX_FILE_PLAYLISTS)
-        val lists = List(encodedLists.length()) { index ->
-            val row = encodedLists.getJSONObject(index)
-            val uris = row.getJSONArray("documents")
-            require(uris.length() <= FilePlaylistStore.MaxEntries)
-            FileList(row.getString("name"), List(uris.length()) { Uri.parse(uris.getString(it)) })
-        }
-        return Backup(document, preferences, lists)
-    }
-
-    suspend fun restoreBackup(): Map<String, Any> = writes.withLock {
-        val (document, preferences, lists) = requireNotNull(backup)
-        val files = withContext(Dispatchers.IO) {
-            lists.map { list ->
-                val readable = list.documents.filter { uri -> uri.scheme == "content" && canRead(uri) }
-                val tracks = if (readable.isEmpty()) emptyList() else try {
-                    fileLists.readFiles(readable)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: IllegalArgumentException) {
-                    emptyList()
-                }
-                list to tracks
-            }
-        }
-        val result = database.withTransaction {
-            val catalog = repository.restoreBackupCatalog(document.playlists, document.favorites)
-            val bookmarksMissing = repository.restoreBackupBookmarks(document.bookmarks)
-            val history = repository.restoreListeningHistory(document.history)
-            val restored = files.filter { (list, tracks) -> list.documents.isEmpty() || tracks.isNotEmpty() }
-            for ((list, tracks) in restored) fileLists.restore(list.name, tracks)
-            val missingFiles = files.sumOf { (list, tracks) -> list.documents.size - tracks.size }
-            mapOf("playlists" to catalog.playlistsRestored + restored.size, "favorites" to catalog.favoritesRestored,
-                "history" to history, "missing" to catalog.tracksMissing + bookmarksMissing + missingFiles,
-                "settings" to preferences)
-        }
-        backup = null
-        result
-    }
-
-    private fun canRead(uri: Uri): Boolean = try {
-        resolver.openFileDescriptor(uri, "r")?.use { true } ?: false
-    } catch (_: java.io.IOException) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
-
-    suspend fun discardBackup() = writes.withLock { backup = null }
 
     suspend fun prepareM3u(source: Uri): Map<String, Any> = writes.withLock {
         playlist = null
@@ -277,7 +153,11 @@ internal class LocalLibraryFiles(
      * never decodes camera-sized originals.
      */
     suspend fun background(source: Uri): ByteArray = withContext(Dispatchers.IO) {
-        val bytes = open(source).use { bounded(it, BACKGROUND_BYTES) }
+        normalizeBackground(open(source).use { bounded(it, BACKGROUND_BYTES) })
+    }
+
+    fun normalizeBackground(bytes: ByteArray): ByteArray {
+        require(bytes.size in 1..BACKGROUND_BYTES)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
@@ -307,8 +187,8 @@ internal class LocalLibraryFiles(
         }
         val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
         if (upright !== decoded) decoded.recycle()
-        try {
-            ByteArrayOutputStream().also { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+        return try {
+            ByteArrayOutputStream().also { check(upright.compress(Bitmap.CompressFormat.JPEG, 92, it)) }.toByteArray()
         } finally {
             upright.recycle()
         }

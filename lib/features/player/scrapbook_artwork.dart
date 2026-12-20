@@ -127,12 +127,7 @@ class _Caption extends StatelessWidget {
             album,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontFamily: ScrapbookInk.hand,
-              fontFamilyFallback: ScrapbookInk.handFallback,
-              fontSize: 19,
-              color: ScrapbookInk.ink,
-            ),
+            style: const TextStyle(fontSize: 19, color: ScrapbookInk.ink),
           ),
         ),
         if (year case final y? when y > 0)
@@ -141,7 +136,6 @@ class _Caption extends StatelessWidget {
             child: Text(
               "'${(y % 100).toString().padLeft(2, '0')}",
               style: TextStyle(
-                fontFamily: 'EchoMono',
                 fontSize: 10,
                 letterSpacing: 1,
                 color: ScrapbookInk.soft(.38),
@@ -246,7 +240,6 @@ class _FormatStamp extends CustomPainter {
     // 外圈文字绕满一周：重复到放不下为止，余下的长度均摊成字距。
     final radius = s * .366;
     final style = TextStyle(
-      fontFamily: 'EchoMono',
       fontSize: s * .088,
       fontWeight: FontWeight.w500,
       color: ink,
@@ -279,7 +272,6 @@ class _FormatStamp extends CustomPainter {
         text: TextSpan(
           text: text,
           style: TextStyle(
-            fontFamily: 'EchoMono',
             fontSize: size,
             fontWeight: FontWeight.w500,
             letterSpacing: size * .08,
@@ -340,8 +332,6 @@ class ScrapbookTitle extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontFamily: ScrapbookInk.hand,
-            fontFamilyFallback: ScrapbookInk.handFallback,
             fontSize: size,
             height: 1.14,
             color: ScrapbookInk.ink,

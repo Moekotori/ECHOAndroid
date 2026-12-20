@@ -40,7 +40,7 @@ internal class LocalCollections(
     private val recorder = LocalListeningRecorder(local, history, repository, MobileCloudLibrary.get(context))
     private val members = LocalPlaylistMembers(database, repository)
 
-    val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists")
+    val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists")
     private val artworkIo = Dispatchers.IO.limitedParallelism(2)
 
     fun startHistory() = recorder.start()
@@ -243,13 +243,14 @@ internal class LocalCollections(
     }
 
     private suspend fun homeFeed(): Map<String, List<Map<String, Any?>>> =
-        homeKinds.associateWith { kind -> describe(homeTracks(kind, number = 1, limit = 10).first) }
+        homeKinds.associateWith { kind -> describe(homeTracks(kind, number = 1, limit = 10, exactTotal = false).first) }
 
     private suspend fun homeTracks(
         kind: String,
         number: Int,
         query: String = "",
         limit: Int = 50,
+        exactTotal: Boolean = true,
     ): Pair<List<LibraryTrackEntity>, Int> = withContext(Dispatchers.IO) {
         require(number in 1..100_000)
         val (join, order) = when (kind) {
@@ -266,13 +267,13 @@ internal class LocalCollections(
         val pattern = "%${escapeSqlLikeArgument(query)}%"
         val args = arrayOf<Any>(query, pattern, pattern, pattern)
         database.withTransaction {
-            val total = database.query(SimpleSQLiteQuery("SELECT COUNT(*) $scope", args)).use {
+            val total = if (!exactTotal) null else database.query(SimpleSQLiteQuery("SELECT COUNT(*) $scope", args)).use {
                 if (it.moveToFirst()) it.getInt(0) else 0
             }
             val rows = database.trackDao().queryTracks(SimpleSQLiteQuery(
                 "SELECT t.* $scope ORDER BY $order, t.id LIMIT ? OFFSET ?", arrayOf<Any>(*args, limit, (number - 1) * limit)
             ))
-            rows to total
+            rows to (total ?: rows.size)
         }
     }
 
@@ -295,10 +296,11 @@ internal class LocalCollections(
         }
         return rows.map { track ->
             mapOf("id" to track.id, "title" to track.title, "artist" to track.artist, "album" to track.album,
-                "albumArtist" to track.albumArtist, "durationMs" to track.durationMs, "mimeType" to track.mimeType,
+                "albumArtist" to track.albumArtist, "albumId" to track.albumKey.takeIf { it.isNotBlank() },
+                "durationMs" to track.durationMs, "mimeType" to track.mimeType,
                 "fileName" to track.fileName, "folder" to track.relativePath, "sampleRateHz" to track.sampleRateHz, "pinyinTitle" to track.pinyinTitle,
                 "channelCount" to track.dsdChannelCount,
-                "mqa" to track.mqa,
+                "mqa" to track.mqa, "rating" to track.rating,
                 "clipStartMs" to track.clipStartMs, "clipEndMs" to track.clipEndMs,
                 "trackNumber" to track.trackNumber, "discNumber" to track.discNumber, "year" to track.year,
                 "favorite" to (track.id in favorites), "hasArtwork" to (track.artworkUri != null))

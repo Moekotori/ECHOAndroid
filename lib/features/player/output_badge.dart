@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/pressable.dart';
+import '../../l10n/localization.dart';
 
 /// 迷你栏里的输出标签。USB 输出用金色：极淡的金色底、带一点光泽的金字；
 /// 系统输出保持中性灰。
@@ -10,15 +12,37 @@ class OutputBadge extends StatelessWidget {
     required this.label,
     required this.usb,
     this.icon,
+    this.onTap,
   });
   final String label;
   final bool usb;
 
   /// 不传时按输出类型选 USB 或扬声器图标。
   final IconData? icon;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final badge = _badge(context);
+    if (onTap == null) return badge;
+    return Semantics(
+      container: true,
+      button: true,
+      label: context.l10n.controlPlaybackOn,
+      value: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: badge,
+        ),
+      ),
+    );
+  }
+
+  Widget _badge(BuildContext context) {
     final c = EchoColors.of(context);
     final content = Row(
       mainAxisSize: MainAxisSize.min,
@@ -29,16 +53,26 @@ class OutputBadge extends StatelessWidget {
           color: usb ? const Color(0xFFFFFFFF) : c.fg,
         ),
         const SizedBox(width: 3),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            letterSpacing: .2,
-            height: 1.2,
-            color: usb ? const Color(0xFFFFFFFF) : c.fg,
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              letterSpacing: .2,
+              height: 1.2,
+              color: usb ? const Color(0xFFFFFFFF) : c.fg,
+            ),
           ),
         ),
+        if (onTap != null)
+          Icon(
+            Icons.expand_more_rounded,
+            size: 12,
+            color: usb ? const Color(0xFFFFFFFF) : c.fg,
+          ),
       ],
     );
 

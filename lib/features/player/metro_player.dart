@@ -465,11 +465,7 @@ class _LineBadge extends StatelessWidget {
                 direction,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: tone.ink3,
-                  fontFamilyFallback: const ['EchoUiSC'],
-                ),
+                style: TextStyle(fontSize: 11, color: tone.ink3),
               ),
             ),
           ],

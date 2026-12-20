@@ -265,14 +265,21 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
                   builder: (context, away, _) => _LatestChip(
                     tone: tone,
                     shown: away,
-                    onTap: () => _scroll.animateTo(
-                      0,
-                      duration: Motion.of(
+                    onTap: () {
+                      final duration = Motion.of(
                         context,
                         const Duration(milliseconds: 520),
-                      ),
-                      curve: Curves.easeOutCubic,
-                    ),
+                      );
+                      if (duration == Duration.zero) {
+                        _scroll.jumpTo(0);
+                      } else {
+                        _scroll.animateTo(
+                          0,
+                          duration: duration,
+                          curve: Curves.easeOutCubic,
+                        );
+                      }
+                    },
                   ),
                 ),
               ),
@@ -449,7 +456,6 @@ class _SystemLine extends StatelessWidget {
             letterSpacing: .5,
             color: tone.muted,
             fontFeatures: const [FontFeature.tabularFigures()],
-            fontFamilyFallback: const ['EchoUiSC'],
           ),
         ),
       ),
@@ -495,7 +501,6 @@ class _LatestChip extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12.5,
                   color: tone.ink.withValues(alpha: .9),
-                  fontFamilyFallback: const ['EchoUiSC'],
                 ),
               ),
             ),

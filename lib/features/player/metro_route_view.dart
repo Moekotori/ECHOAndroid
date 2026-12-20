@@ -53,10 +53,9 @@ class MetroTone {
   final Color paper, ink, ink2, ink3, walked, line;
 }
 
-/// 数字和站点编号用等宽字，像站牌上的编号。
+/// 站点编号启用等宽数字。
 TextStyle metroMono(double size, Color color, {FontWeight? weight}) =>
     TextStyle(
-      fontFamily: 'EchoMono',
       fontSize: size,
       color: color,
       fontWeight: weight ?? FontWeight.w500,
@@ -223,7 +222,6 @@ class _StationSign extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                     letterSpacing: -.8,
                     color: tone.ink,
-                    fontFamilyFallback: const ['EchoUiSC'],
                   ),
                 ),
                 if (sub.isNotEmpty) ...[
@@ -232,11 +230,7 @@ class _StationSign extends StatelessWidget {
                     sub,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: tone.ink2,
-                      fontFamilyFallback: const ['EchoUiSC'],
-                    ),
+                    style: TextStyle(fontSize: 15, color: tone.ink2),
                   ),
                 ],
               ],
@@ -624,7 +618,6 @@ class _NextLabel extends StatelessWidget {
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: tone.ink,
-                fontFamilyFallback: const ['EchoUiSC'],
               ),
             ),
             const SizedBox(height: 2),
@@ -959,7 +952,6 @@ class _AheadList extends StatelessWidget {
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                                 color: i == 0 ? tone.ink : tone.ink2,
-                                fontFamilyFallback: const ['EchoUiSC'],
                               ),
                             ),
                           ),
@@ -1094,7 +1086,6 @@ class _LyricBoard extends StatelessWidget {
               height: 1.4,
               fontWeight: FontWeight.w500,
               color: tone.ink3.withValues(alpha: alpha),
-              fontFamilyFallback: const ['EchoUiSC'],
             ),
           ),
         );
@@ -1135,7 +1126,6 @@ class _LyricBoard extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                       letterSpacing: -.3,
                       color: tone.ink,
-                      fontFamilyFallback: const ['EchoUiSC'],
                     ),
                   ),
                 ),

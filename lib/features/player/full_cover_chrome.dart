@@ -102,7 +102,6 @@ class _FullCoverLyricsPreviewState extends State<FullCoverLyricsPreview>
       fontWeight: FontWeight.w500,
       color: Colors.white,
       shadows: fullCoverShadow,
-      fontFamilyFallback: ['EchoUiSC'],
     );
     final singing = _text(_slot) != null;
     return Pressable(

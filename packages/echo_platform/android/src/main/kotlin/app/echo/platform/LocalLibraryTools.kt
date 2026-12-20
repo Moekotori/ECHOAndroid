@@ -6,8 +6,10 @@ import android.net.Uri
 import app.echo.android.data.*
 import app.echo.android.model.library.*
 import io.flutter.plugin.common.MethodCall
+import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class LocalLibraryTools(
@@ -17,34 +19,77 @@ internal class LocalLibraryTools(
 ) {
     val files = FilePlaylistStore(context, database)
     val folderRepair = FolderBatchRepair(context, repository)
-    private val clips = SavedTrackClipStore(context)
+    val clips = SavedTrackClipStore(context)
+    private val clipWrites = kotlinx.coroutines.sync.Mutex()
+    val moments = LocalMoments(database, repository, clips)
     val versions = TrackVersionsRepository(database, context)
 
     private suspend fun track(id: String) = requireNotNull(database.trackDao().getTrackById(id)).toEchoTrack()
 
-    suspend fun moment(query: String, id: String) =
-        repository.searchMoments(query).firstOrNull { it.bookmark.id == id }
-            ?: throw LibraryFailure("trackMissing", "The bookmark no longer exists")
+    suspend fun restoreClips(incoming: List<EchoSavedTrackClip>): Int = clipWrites.withLock {
+        val existing = clips.observe("").first().associateBy { Triple(it.trackId, it.startMs, it.endMs) }.toMutableMap()
+        var skipped = 0
+        for (clip in incoming) {
+            val key = Triple(clip.trackId, clip.startMs, clip.endMs)
+            val previous = existing[key]
+            if (previous != null) {
+                if (previous.label != clip.label) skipped++
+                continue
+            }
+            val song = database.trackDao().getTrackById(clip.trackId)
+            if (song == null || !clip.isPlayable(song.durationMs) || existing.size >= 500) {
+                skipped++
+                continue
+            }
+            try {
+                clips.save(clip.trackId, clip.label, clip.startMs, clip.endMs, song.durationMs, song.title)
+                existing[key] = clip
+            } catch (_: IllegalArgumentException) {
+                skipped++ // Includes the store's UTF-8 byte limit.
+            }
+        }
+        skipped
+    }
+
+    suspend fun hide(id: String): Set<String> {
+        require(track(id).source.isLocalAudioFile)
+        return repository.hideTracks(listOf(id))
+    }
+
+    private suspend fun hidden(offset: Int) = withContext(Dispatchers.IO) {
+        require(offset >= 0)
+        database.query(SimpleSQLiteQuery(
+            """SELECT trackId, title, artist, album FROM library_hidden_tracks
+                ORDER BY hiddenAtEpochMs DESC, trackId LIMIT 51 OFFSET ?""", arrayOf(offset),
+        )).use { c ->
+            buildList {
+                while (c.moveToNext()) add(mapOf("id" to c.getString(0), "title" to c.getString(1),
+                    "artist" to c.getString(2), "album" to c.getString(3)))
+            }
+        }
+    }
 
     suspend fun call(call: MethodCall): Any? {
         fun text(key: String) = call.argument<String>(key).orEmpty()
         fun number(key: String) = call.argument<Int>(key) ?: 0
         return when (call.method) {
+            "hiddenTracks" -> hidden(number("offset"))
+            "restoreHiddenTrack" -> repository.restoreHiddenTracks(listOf(text("id")))
+            "restoreAllHiddenTracks" -> repository.restoreAllHiddenTracks()
+            "trackRating" -> database.trackDao().getTrackById(text("id"))?.rating
+            "setTrackRating" -> repository.setLocalTrackRating(text("id"), call.argument<Int>("rating"))
             "trackClips" -> clips.observe(text("id")).first().map {
                 mapOf("id" to it.id, "label" to it.label, "startMs" to it.startMs, "endMs" to it.endMs)
             }
-            "saveTrackClip" -> {
+            "saveTrackClip" -> clipWrites.withLock {
                 val song = track(text("id"))
                 require(song.source.isLocalAudioFile)
                 clips.save(song.id, text("label"), requireNotNull(call.argument<Number>("startMs")).toLong(),
                     requireNotNull(call.argument<Number>("endMs")).toLong(), song.durationMs, song.title)
                 null
             }
-            "deleteTrackClip" -> { clips.delete(text("id")); null }
-            "searchMoments" -> repository.searchMoments(text("query")).map {
-                mapOf("id" to it.bookmark.id, "title" to it.bookmark.label, "artist" to it.track.artist,
-                    "track" to it.track.title, "position" to it.bookmark.positionMs)
-            }
+            "deleteTrackClip" -> clipWrites.withLock { clips.delete(text("id")); null }
+            "searchMoments" -> moments.search(text("query"), number("offset"), number("limit"))
             "smartPlaylistRule" -> {
                 val rule = database.experienceDao().rule(text("id")) ?: return null
                 mapOf("artist" to rule.artist, "genre" to rule.genre, "album" to rule.album,

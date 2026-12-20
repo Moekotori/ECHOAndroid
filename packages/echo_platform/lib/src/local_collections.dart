@@ -139,6 +139,9 @@ final class LocalCollections {
   Future<Uint8List?> artwork(String id, int size) =>
       _methods.invokeMethod<Uint8List>('artwork', {'id': id, 'size': size});
 
+  Future<bool?> isAlbumFavorite(String id) =>
+      _methods.invokeMethod<bool>('isAlbumFavorite', {'albumId': id});
+
   Future<void> setAlbumFavorite(String id, bool favorite) =>
       _methods.invokeMethod<void>('setAlbumFavorite', {
         'albumId': id,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/theme.dart';
 import 'deck_key.dart';
 
 /// Debug-only surface for comparing the two input paths without playing audio.
@@ -128,7 +129,7 @@ class _InputProbePageState extends State<InputProbePage> {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
-        fontFamily: 'EchoUiSC',
+        fontFamily: systemFontFamily,
         colorSchemeSeed: _mint,
       ),
       home: Scaffold(
@@ -177,7 +178,6 @@ class _InputProbePageState extends State<InputProbePage> {
                               fontSize: 92,
                               height: 1.12,
                               color: _mint,
-                              fontFamily: 'EchoOutfit',
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -246,10 +246,7 @@ class _InputProbePageState extends State<InputProbePage> {
                       _round.isEmpty
                           ? '未连接'
                           : '#${_round.substring(_round.length - 6)}',
-                      style: const TextStyle(
-                        color: _muted,
-                        fontFamily: 'EchoMono',
-                      ),
+                      style: const TextStyle(color: _muted),
                     ),
                   ],
                 ),

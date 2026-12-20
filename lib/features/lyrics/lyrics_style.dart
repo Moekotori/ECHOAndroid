@@ -22,6 +22,7 @@ class LyricLineState {
     this.effect = WordEffect.flow,
     this.holds = const {},
     this.highlighted,
+    this.browsing = false,
     this.singleLine = false,
   });
 
@@ -49,6 +50,7 @@ class LyricLineState {
   final Set<int> holds;
 
   final bool? highlighted;
+  final bool browsing;
   final bool singleLine;
   bool get current => highlighted ?? offset == 0;
 }
@@ -99,15 +101,8 @@ abstract class LyricsStyle {
   TextAlign get alternateAlign => TextAlign.start;
 
   /// 翻译、注音的字号与行高，颜色由视图按背景给出。
-  TextStyle alternateTextStyle(double fontSize) {
-    final primary = lineTextStyle(fontSize, current: true);
-    return TextStyle(
-      fontSize: fontSize * .55,
-      height: 1.3,
-      fontFamily: primary.fontFamily,
-      fontFamilyFallback: primary.fontFamilyFallback,
-    );
-  }
+  TextStyle alternateTextStyle(double fontSize) =>
+      TextStyle(fontSize: fontSize * .55, height: 1.3);
 
   /// 翻译、注音与本行原文同进退：默认随远近变淡，免得远处的译文比原文还清楚。
   /// 样式给原文加了虚化、缩放时应覆盖，一并作用到 [alternates]。
@@ -134,9 +129,6 @@ abstract class LyricsStyle {
   double get anchor => .4;
 
   EdgeInsets get padding => const EdgeInsets.symmetric(horizontal: 28);
-
-  /// 纯文本歌词保持自然换行，复用样式的正文字体。
-  String? get plainTextFont => null;
 
   /// 视口上下边缘的渐隐遮罩，返回 null 不加。
   Gradient? get edgeFade => const LinearGradient(

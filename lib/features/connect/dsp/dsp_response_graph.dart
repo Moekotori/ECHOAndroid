@@ -236,11 +236,7 @@ class _ResponsePainter extends CustomPainter {
     final caption = TextPainter(
       text: TextSpan(
         text: label,
-        style: const TextStyle(
-          color: _labels,
-          fontSize: 9,
-          fontFamily: 'EchoMono',
-        ),
+        style: const TextStyle(color: _labels, fontSize: 9),
       ),
       textDirection: TextDirection.ltr,
     )..layout();

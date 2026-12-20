@@ -187,7 +187,6 @@ class _DialPainter extends CustomPainter {
         text: TextSpan(
           text: marks[k ~/ 10],
           style: TextStyle(
-            fontFamily: 'EchoMono',
             fontSize: 11.5,
             fontWeight: near > .5 ? FontWeight.w500 : FontWeight.w400,
             color: Color.lerp(

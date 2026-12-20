@@ -22,11 +22,20 @@ final class LocalLibraryFiles {
   Future<Map<String, Object?>?> pickBackup() =>
       _channel.invokeMapMethod<String, Object?>('pickLibraryBackup');
 
-  Future<Map<String, Object?>> restoreBackup() async => (await _channel
-      .invokeMapMethod<String, Object?>('restoreLibraryBackup'))!;
+  Future<Map<String, Object?>?> relinkBackupFolder(String session) =>
+      _channel.invokeMapMethod<String, Object?>('relinkBackupFolder', {
+        'session': session,
+      });
 
-  Future<void> discardBackup() =>
-      _channel.invokeMethod<void>('discardLibraryBackup');
+  Future<Map<String, Object?>> restoreBackup([String? session]) async =>
+      (await _channel.invokeMapMethod<String, Object?>('restoreLibraryBackup', {
+        'session': ?session,
+      }))!;
+
+  Future<void> discardBackup([String? session]) => _channel.invokeMethod<void>(
+    'discardLibraryBackup',
+    {'session': ?session},
+  );
 
   Future<Map<String, Object?>?> pickPlaylist() =>
       _channel.invokeMapMethod<String, Object?>('pickM3u');
@@ -131,12 +140,23 @@ final class LocalLibraryFiles {
   Future<void> saveLyricsSelection(
     String trackId,
     String text,
-    String? fileName,
-  ) => _channel.invokeMethod<void>('saveLyricsSelection', {
+    String? fileName, {
+    bool edited = false,
+  }) => _channel.invokeMethod<void>('saveLyricsSelection', {
     'trackId': trackId,
     'text': text,
     'fileName': fileName,
+    if (edited) 'edited': true,
   });
+
+  Future<bool> hasPreviousLyrics(String trackId) async =>
+      await _channel.invokeMethod<bool>('hasPreviousLyrics', {
+        'trackId': trackId,
+      }) ??
+      false;
+
+  Future<void> restorePreviousLyrics(String trackId) => _channel
+      .invokeMethod<void>('restorePreviousLyrics', {'trackId': trackId});
 
   Future<void> clearLyricsSelection(String trackId) =>
       _channel.invokeMethod<void>('clearLyricsSelection', {'trackId': trackId});

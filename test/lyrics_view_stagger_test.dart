@@ -1,3 +1,4 @@
+import 'package:echo_mobile/design/theme.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_mobile/features/lyrics/lyric_text.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
@@ -10,6 +11,63 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('封面共用时钟时隐藏的歌词列表合并换行，翻开立即对齐', (tester) async {
+    var now = Duration.zero;
+    final lines = List.generate(
+      60,
+      (i) => LyricLine(Duration(seconds: i), 'Line $i'),
+    );
+    final clock = LyricsClock(lines: lines, position: () => now)..active = true;
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (_, on, child) => TickerMode(enabled: on, child: child!),
+            child: LyricsView(
+              lines: lines,
+              clock: clock,
+              style: const AuroraLyrics(),
+              surface: const LyricsSurface(
+                ink: Colors.white,
+                dim: Colors.grey,
+                accent: Colors.pink,
+              ),
+              fontSize: 22,
+              onSeek: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    var builds = 0;
+    final old = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = old);
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is LyricsView || element.widget is LyricText) builds++;
+    };
+    for (final i in [1, 2, 3, 15, 36]) {
+      now = Duration(seconds: i);
+      clock.sync();
+      await tester.pump();
+      expect(clock.value, i);
+    }
+    expect(builds, 0);
+    visible.value = true;
+    await tester.pump();
+    final view = tester.getRect(find.byType(CustomScrollView));
+    expect(
+      tester.getCenter(find.text('Line 36')).dy,
+      closeTo(view.top + view.height * const AuroraLyrics().anchor, 1),
+    );
+    clock.active = false;
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('逐行时间可估算扫色，罗马音同步，翻译仍按整行显示', (tester) async {
     const lines = [
       LyricLine(
@@ -82,6 +140,7 @@ void main() {
     addTearDown(settings.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        theme: echoTheme(Brightness.light),
         builder: (_, child) => SettingsScope(settings: settings, child: child!),
         home: Scaffold(
           body: LyricsView(
@@ -121,6 +180,13 @@ void main() {
           .single;
       expect(end.top, greaterThan(start.top));
       expect(end.bottom, lessThanOrEqualTo(paragraph.size.height));
+    }
+    settings.setImportedLyricsFont(null);
+    await tester.pumpAndSettle();
+    for (final text in [long, pronunciation, translation]) {
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(text));
+      expect(paragraph.text.style?.fontFamily, 'sans-serif');
+      expect(paragraph.text.style?.fontFamilyFallback, isNull);
     }
     final next = find.text('短句');
     await tester.tap(next);
@@ -274,6 +340,49 @@ void main() {
     expect(find.text('訳文'), findsOneWidget);
     expect(find.text('げんぶん'), findsOneWidget);
     expect(find.text('Default translation'), findsNothing);
+  });
+
+  testWidgets('关闭动效时换行和手动翻看后恢复跟随都直接定位', (tester) async {
+    var now = const Duration(seconds: 6);
+    final lines = [
+      for (var i = 0; i < 24; i++) LyricLine(Duration(seconds: i), '第$i行'),
+    ];
+    final clock = LyricsClock(lines: lines, position: () => now);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Scaffold(
+            body: LyricsView(
+              lines: lines,
+              clock: clock,
+              style: const AuroraLyrics(),
+              surface: const LyricsSurface(
+                ink: Colors.white,
+                dim: Colors.grey,
+                accent: Colors.pink,
+              ),
+              fontSize: 22,
+              onSeek: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    double center(int i) => tester.getCenter(find.text('第$i行')).dy;
+    final anchor = center(6);
+    now = const Duration(seconds: 7);
+    clock.sync();
+    await tester.pump();
+    expect(center(7), closeTo(anchor, 1));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -170));
+    await tester.pumpAndSettle();
+    expect(center(7), lessThan(anchor - 50));
+    await tester.pump(const Duration(seconds: 3));
+    expect(center(7), closeTo(anchor, 1));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('换行时下面几行依次晚到，滚完后都回到原位', (tester) async {

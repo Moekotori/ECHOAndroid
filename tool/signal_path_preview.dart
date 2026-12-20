@@ -107,11 +107,7 @@ class _PreviewState extends State<_Preview> {
       locale: const Locale('zh'),
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: appLocalizationDelegates,
-      theme: ThemeData(
-        brightness: c.brightness,
-        extensions: [c],
-        fontFamilyFallback: const ['PingFang SC', 'Microsoft YaHei'],
-      ),
+      theme: ThemeData(brightness: c.brightness, extensions: [c]),
       home: Builder(
         builder: (context) => Scaffold(
           backgroundColor: c.isDark

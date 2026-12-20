@@ -18,7 +18,6 @@ import '../settings/usb_diagnostics_sheet.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'player_sheet.dart';
-import 'record_sleeve.dart';
 import 'scrapbook_controls.dart';
 import 'signal_path.dart';
 import 'signal_spectrum.dart';
@@ -146,7 +145,6 @@ class SignalTag extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontFamily: recordSleeveBody,
             fontSize: 11,
             height: 16 / 11,
             letterSpacing: 1.4,

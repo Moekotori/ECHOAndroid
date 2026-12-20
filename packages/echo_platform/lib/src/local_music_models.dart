@@ -154,6 +154,7 @@ final class LocalMusicTrack {
     required this.duration,
     this.album,
     this.albumArtist,
+    this.albumId,
     this.genre,
     this.composer,
     this.mimeType,
@@ -165,6 +166,7 @@ final class LocalMusicTrack {
     this.pinyinTitle,
     this.mqa = false,
     this.favorite = false,
+    this.rating = 0,
     this.hasArtwork = false,
     this.clipStart = Duration.zero,
     this.clipEnd = Duration.zero,
@@ -181,6 +183,7 @@ final class LocalMusicTrack {
         duration: Duration(milliseconds: value['durationMs'] as int),
         album: value['album'] as String?,
         albumArtist: value['albumArtist'] as String?,
+        albumId: value['albumId'] as String?,
         genre: value['genre'] as String?,
         composer: value['composer'] as String?,
         mimeType: value['mimeType'] as String?,
@@ -192,6 +195,7 @@ final class LocalMusicTrack {
         pinyinTitle: value['pinyinTitle'] as String?,
         mqa: value['mqa'] == true,
         favorite: value['favorite'] == true,
+        rating: value['rating'] as int? ?? 0,
         hasArtwork: value['hasArtwork'] == true,
         clipStart: Duration(milliseconds: value['clipStartMs'] as int),
         clipEnd: Duration(milliseconds: value['clipEndMs'] as int),
@@ -206,13 +210,14 @@ final class LocalMusicTrack {
   final String artist;
   final Duration duration;
   final String? album;
-  final String? albumArtist, genre, composer;
+  final String? albumArtist, albumId, genre, composer;
   final String? mimeType;
   final String? fileName, folder;
   final int? sizeBytes;
   final int? sampleRateHz, channelCount;
   final String? pinyinTitle;
   final bool mqa, favorite, hasArtwork;
+  final int rating;
   final Duration clipStart;
   final Duration clipEnd;
 

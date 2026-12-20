@@ -1,0 +1,120 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
+index 12b9b550..9a7084fa 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionDecoder.kt
+@@ -130,7 +130,8 @@ internal class EchoSmartTransitionDecoder(context: Context) {
+             if (rate !in 8_000..384_000 || channels !in 1..2 || !configure(rate, channels)) return false
+             val startUs = startMs * 1000
+             val endUs = (startMs + durationMs) * 1000
+-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
++            val window = EchoSmartTransitionPcm.Window(startUs, durationMs, rate)
++            if (window.seekUs > 0) extractor.seekTo(window.seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+             val activeCodec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME) ?: return false)
+             codec = activeCodec
+             activeCodec.configure(format, null, null, 0)
+@@ -169,7 +170,7 @@ internal class EchoSmartTransitionDecoder(context: Context) {
+                         if (output != null && info.size > 0) {
+                             val bytesPerFrame = EchoSmartTransitionPcm.bytesPerSample(encoding) * channels
+                             val frames = info.size / bytesPerFrame
+-                            val range = EchoSmartTransitionPcm.windowFrames(info.presentationTimeUs, frames, rate, startUs, endUs)
++                            val range = window.take(info.presentationTimeUs, frames)
+                             EchoSmartTransitionPcm.prepareBuffer(output, info.offset + range.first * bytesPerFrame,
+                                 (range.last - range.first + 1).coerceAtLeast(0) * bytesPerFrame)
+                             for (ignored in range) {
+@@ -177,7 +178,7 @@ internal class EchoSmartTransitionDecoder(context: Context) {
+                                 val right = if (channels == 2) EchoSmartTransitionPcm.readSample(output, encoding) else left
+                                 frame(left, right)
+                             }
+-                            if (info.presentationTimeUs + frames * 1_000_000L / rate >= endUs) return true
++                            if (window.complete) return true
+                         }
+                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return true
+                     } finally {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPcm.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPcm.kt
+index d4b28a10..954da3fb 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPcm.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSmartTransitionPcm.kt
+@@ -5,13 +5,38 @@ import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+ 
+ internal object EchoSmartTransitionPcm {
+-    /** Select exact PCM frames even when a codec buffer straddles either window boundary. */
+-    fun windowFrames(bufferStartUs: Long, frames: Int, rate: Int, startUs: Long, endUs: Long): IntRange {
+-        fun boundary(timeUs: Long): Int =
+-            (((timeUs - bufferStartUs).coerceAtLeast(0) * rate + 999_999) / 1_000_000)
+-                .coerceIn(0, frames.toLong()).toInt()
+-        return boundary(startUs) until boundary(endUs)
++    // MP3 decoders can discard their first few frames after a seek. Feed preroll
++    // before cutting the window, then count decoded frames instead of rounding
++    // timestamps independently at both ends of every codec buffer.
++    class Window(private val startUs: Long, durationMs: Long, private val rate: Int) {
++        val seekUs = (startUs - 250_000L).coerceAtLeast(0)
++        private var offsetUs: Long? = null
++        private var remaining = (durationMs * rate / 1000L).toInt()
++        private var started = false
++        val complete get() = remaining == 0
++
++        fun take(timestampUs: Long, frames: Int): IntRange {
++            if (complete || frames <= 0) return IntRange.EMPTY
++            // At the beginning of a file, presentation time may include encoder delay.
++            val origin = offsetUs ?: (if (seekUs == 0L) timestampUs.coerceIn(0L, 100_000L) else 0L)
++                .also { offsetUs = it }
++            // Codec timestamps are integer microseconds. Rounding up unconditionally
++            // can drop the last frame of an otherwise exact 44.1 kHz FLAC window.
++            val first = if (started) 0 else boundary(timestampUs - origin, frames, rate, startUs)
++            val count = minOf(frames - first, remaining)
++            if (count > 0) started = true
++            remaining -= count
++            return first until first + count
++        }
+     }
++
++    private fun boundary(bufferStartUs: Long, frames: Int, rate: Int, timeUs: Long): Int =
++        (((timeUs - bufferStartUs).coerceAtLeast(0) * rate + 500_000) / 1_000_000)
++            .coerceIn(0, frames.toLong()).toInt()
++
++    fun windowFrames(bufferStartUs: Long, frames: Int, rate: Int, startUs: Long, endUs: Long): IntRange =
++        boundary(bufferStartUs, frames, rate, startUs) until boundary(bufferStartUs, frames, rate, endUs)
++
+     fun bytesPerSample(encoding: Int): Int = when (encoding) {
+         AudioFormat.ENCODING_PCM_8BIT -> 1
+         AudioFormat.ENCODING_PCM_16BIT -> 2
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoSmartTransitionPcmTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoSmartTransitionPcmTest.kt
+index c00f7779..605a0b16 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoSmartTransitionPcmTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoSmartTransitionPcmTest.kt
+@@ -9,6 +9,34 @@ import java.nio.ByteOrder
+ import kotlin.math.abs
+ 
+ class EchoSmartTransitionPcmTest {
++    @Test fun mp3PrerollAndEncoderDelayStillProduceAFullMixWindow() {
++        for (start in listOf(4000L, 33000000L)) {
++            val window = EchoSmartTransitionPcm.Window(start, 3000, 44100)
++            val first = window.seekUs + 44249L
++            var consumed = 0
++            var written = 0
++            for (block in 0..150) {
++                val frames = if (block == 0) 767 else 1152
++                val range = window.take(first + consumed * 1000000L / 44100, frames)
++                if (block == 0) assertEquals(if (start == 4000L) 176 else frames, range.first)
++                consumed += frames
++                written += range.count()
++            }
++            assertTrue(window.complete)
++            assertEquals(132300, written)
++        }
++    }
++
++    @Test
++    fun roundedCodecTimestampDoesNotLoseTheFinalFlacFrame() {
++        val window = EchoSmartTransitionPcm.Window(33000000L, 3000, 44100)
++        assertEquals(4410 until 136710, window.take(32899999L, 136710))
++        assertTrue(window.complete)
++        val short = EchoSmartTransitionPcm.Window(33000000L, 3000, 44100)
++        short.take(32900000L, 135000)
++        assertTrue(!short.complete)
++    }
++
+     @Test
+     fun stereoToMonoRetainsRightChannelAndBalancesBothChannelsAcrossRates() {
+         val rightOnly = FloatArray(882) { if (it % 2 == 0) 0f else 0.8f }

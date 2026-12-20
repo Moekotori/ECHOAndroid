@@ -119,7 +119,6 @@ class ChatHeader extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                     letterSpacing: -.2,
                     color: tone.ink,
-                    fontFamilyFallback: const ['EchoUiSC'],
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -161,7 +160,6 @@ class ChatHeader extends StatelessWidget {
                             color: s == ChatStatus.typing
                                 ? tone.accent
                                 : tone.ink.withValues(alpha: .45),
-                            fontFamilyFallback: const ['EchoUiSC'],
                           ),
                         ),
                       );

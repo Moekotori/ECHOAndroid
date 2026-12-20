@@ -18,6 +18,7 @@ import '../settings/settings_controller.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'player_sheet.dart';
+import 'player_gestures.dart';
 import 'playback_speed_control.dart';
 import 'playback_transition.dart';
 import 'track_info_sheet.dart';
@@ -30,6 +31,7 @@ void showPlayerSettings(
   BuildContext context,
   PlayerOptions options, {
   required PlayerSheetLyrics Function(String trackId) readLyrics,
+  bool gestures = false,
   VoidCallback? onManageLyrics,
   List<String> translationLanguages = const [],
   bool hasPronunciation = false,
@@ -42,6 +44,7 @@ void showPlayerSettings(
       builder: (context, _) => _Body(
         options: options,
         readLyrics: readLyrics,
+        gestures: gestures,
         onManageLyrics: onManageLyrics,
         translationLanguages: translationLanguages,
         hasPronunciation: hasPronunciation,
@@ -59,12 +62,14 @@ class _Body extends StatelessWidget {
   const _Body({
     required this.options,
     required this.readLyrics,
+    required this.gestures,
     this.onManageLyrics,
     required this.translationLanguages,
     required this.hasPronunciation,
   });
   final PlayerOptions options;
   final PlayerSheetLyrics Function(String trackId) readLyrics;
+  final bool gestures;
   final VoidCallback? onManageLyrics;
   final List<String> translationLanguages;
   final bool hasPronunciation;
@@ -176,6 +181,11 @@ class _Body extends StatelessWidget {
           label: l10n.lyricsLookTitle,
           onOpen: openLyricsStylePage,
         ),
+        if (gestures)
+          _NavRow(
+            label: l10n.playerGestures,
+            onTap: () => showPlayerGestures(context),
+          ),
         if (player.track case final track?) ...[
           const _Divider(),
           _NavRow(

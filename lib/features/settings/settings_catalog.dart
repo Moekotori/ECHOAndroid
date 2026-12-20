@@ -2,6 +2,7 @@ import 'library_backup_actions.dart';
 import '../../design/toast.dart';
 import '../tag_editor/tag_editor_host.dart';
 import '../library/library_repair_page.dart';
+import '../library/hidden_tracks_page.dart';
 import '../library/directory_playlists_page.dart';
 import '../library/device_scan_rules.dart';
 import '../library/library_overview_source.dart';
@@ -429,7 +430,11 @@ bool _hasBackground(SettingsController s) => s.text('bgImage').isNotEmpty;
 List<SettingSection> backgroundSections(AppLocalizations l10n) => [
   SettingSection(
     plain: true,
-    rows: [BackgroundSetting(label: l10n.customBackground)],
+    rows: [
+      BackgroundSetting(label: l10n.customBackground),
+      ToggleSetting('showIntroImage', label: l10n.showIntroImage,
+        visible: (s) => s.text('bgIntroImage').isNotEmpty),
+    ],
   ),
   SettingSection(
     title: l10n.backgroundLooks,
@@ -1307,9 +1312,11 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             label: l10n.scrollMiniLyrics,
             visible: (s) => s.flag('miniLyrics'),
           ),
-          ToggleSetting('outsideTranslation', label: l10n.outsideTranslation),
+          ToggleSetting('miniTranslation', label: l10n.miniTranslation,
+              visible: (s) => s.flag('miniLyrics')),
           if (AppUpdates.isAndroid) ...[
             ToggleSetting('lockLyrics', label: l10n.lockScreen),
+            ToggleSetting('outsideTranslation', label: l10n.outsideTranslation),
             ToggleSetting('statusLyrics', label: l10n.statusBar),
             ToggleSetting(
               'floatLyrics',
@@ -1429,6 +1436,18 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             },
           ),
           if (AppUpdates.isAndroid) ...[
+            OpenSetting(
+              label: l10n.hiddenTracks,
+              run: (context) async {
+                if (TagEditorHost.maybeOf(context)?.isPreview == true) {
+                  showEchoToast(context, l10n.libraryRepairNeedsDevice);
+                  return;
+                }
+                await Navigator.push<void>(context, MaterialPageRoute(
+                  builder: (_) => const HiddenTracksPage(),
+                ));
+              },
+            ),
             ToggleSetting('openSongsOnLaunch', label: l10n.openSongsOnLaunch),
             ToggleSetting(
               'libraryBottomSearch',

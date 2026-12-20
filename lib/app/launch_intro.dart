@@ -4,6 +4,35 @@ import '../design/colors.dart';
 import '../design/echo_reveal.dart';
 import '../design/echo_wordmark.dart';
 import '../design/motion.dart';
+import '../features/backdrop/app_background.dart';
+import '../features/settings/settings_controller.dart';
+
+const _height = 32.0;
+
+// O 右缘以前的字母居中，声波留在右侧。
+Offset _origin(Size size) {
+  final letters = EchoWordmark.ringCenterFor(_height).dx + _height / 2;
+  return Offset((size.width - letters) / 2, size.height * .46 - _height / 2);
+}
+
+/// 开口很小时，底部导航和上方封面还在遮罩外，不需要提前合成整屏毛玻璃。
+class _RevealBounds extends CustomClipper<Rect> {
+  const _RevealBounds(this.spread);
+  final double spread;
+
+  @override
+  Rect getClip(Size size) {
+    final ring = _origin(size) + EchoWordmark.ringCenterFor(_height);
+    final radius = spread * EchoReveal.reach(size, ring);
+    return Rect.fromCircle(
+      center: ring,
+      radius: radius + 1,
+    ).intersect(Offset.zero & size);
+  }
+
+  @override
+  bool shouldReclip(_RevealBounds old) => old.spread != spread;
+}
 
 /// 冷启动时盖在应用上的开场：ECHO 字标逐字描出，声波漾开并亮一下，
 /// 随后一道回声从 O 向外扩散，圈内露出已经建好的首页。点按任意处直接扩散。
@@ -43,6 +72,7 @@ class _LaunchIntroState extends State<LaunchIntro>
   );
   late bool _showing = widget.enabled;
   bool _started = false;
+  Widget? _restoredImage;
 
   @override
   void didChangeDependencies() {
@@ -54,6 +84,20 @@ class _LaunchIntroState extends State<LaunchIntro>
       return;
     }
     if (MotionPreference.calmOf(context)) _c.duration = _length * .6;
+    final settings = SettingsScope.maybeOf(context);
+    final background = BackgroundScope.maybeOf(context);
+    final name = settings?.text('bgIntroImage') ?? '';
+    if (name.isNotEmpty && settings!.flag('showIntroImage') && background != null) {
+      _restoredImage = FutureBuilder(
+        future: background.files.read(name),
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          if (bytes == null) return const SizedBox.shrink();
+          return Image.memory(bytes, fit: BoxFit.cover, excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink());
+        },
+      );
+    }
     _c
       ..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
@@ -89,10 +133,24 @@ class _LaunchIntroState extends State<LaunchIntro>
       AnimatedBuilder(
         animation: _c,
         child: widget.child,
-        builder: (context, child) => Transform.scale(
-          scale: _showing ? 1 + .04 * (1 - _spreadT) : 1,
-          child: child,
-        ),
+        builder: (context, child) {
+          // 字标完全盖住首页时仍完成布局，但不画封面、毛玻璃，也不用跑播放动画。
+          final visible = !_showing || _c.value >= _spread;
+          return TickerMode(
+            enabled: visible,
+            child: Opacity(
+              opacity: visible ? 1 : 0,
+              child: ClipRect(
+                clipBehavior: _showing ? Clip.hardEdge : Clip.none,
+                clipper: _showing ? _RevealBounds(_spreadT) : null,
+                child: Transform.scale(
+                  scale: _showing ? 1 + .04 * (1 - _spreadT) : 1,
+                  child: child,
+                ),
+              ),
+            ),
+          );
+        },
       ),
       if (_showing)
         Positioned.fill(
@@ -110,12 +168,9 @@ class _LaunchIntroState extends State<LaunchIntro>
     final system = MediaQuery.platformBrightnessOf(context) == Brightness.dark
         ? EchoColors.dark.bg
         : EchoColors.light.bg;
-    const height = 32.0;
-    // 字母本身居中（到 O 的右缘），声波伸在右侧的留白里。
-    final letters = EchoWordmark.ringCenterFor(height).dx + height / 2;
     final wordmark = EchoWordmark(
       color: c.fg,
-      height: height,
+      height: _height,
       trace: _trace,
       reveal: _reveal,
       pulse: _pulse,
@@ -124,11 +179,8 @@ class _LaunchIntroState extends State<LaunchIntro>
       builder: (context, box) {
         // 字标在屏幕正中略偏上，回声从 O 的圆心出发。
         final screen = box.biggest;
-        final origin = Offset(
-          (screen.width - letters) / 2,
-          screen.height * .46 - height / 2,
-        );
-        final ring = origin + EchoWordmark.ringCenterFor(height);
+        final origin = _origin(screen);
+        final ring = origin + EchoWordmark.ringCenterFor(_height);
         final reach = EchoReveal.reach(screen, ring);
         return AnimatedBuilder(
           animation: _c,
@@ -146,10 +198,13 @@ class _LaunchIntroState extends State<LaunchIntro>
                 Positioned.fill(
                   child: ClipPath(
                     clipper: EchoHole(ring, radius),
+                    clipBehavior: radius > 0 ? Clip.antiAlias : Clip.none,
                     child: ColoredBox(
                       color: bg,
                       child: Stack(
                         children: [
+                          if (_restoredImage case final image?)
+                            Positioned.fill(child: Opacity(opacity: .45, child: image)),
                           Positioned(
                             left: origin.dx,
                             top: origin.dy,

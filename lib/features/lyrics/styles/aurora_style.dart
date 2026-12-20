@@ -6,6 +6,21 @@ import '../../../design/motion.dart';
 import '../lyric_text.dart';
 import '../lyrics_style.dart';
 
+/// 横滑时保持逐字和行间明暗，翻页停稳再对焦。只在进出翻页状态时通知。
+class AuroraPageMotion extends InheritedWidget {
+  const AuroraPageMotion({
+    super.key,
+    required this.turning,
+    required super.child,
+  });
+
+  final bool turning;
+
+  @override
+  bool updateShouldNotify(AuroraPageMotion oldWidget) =>
+      turning != oldWidget.turning;
+}
+
 /// 流光：大号粗体左对齐。当前行清晰明亮，越远的行越淡、越虚，像镜头景深；
 /// 封面页的专辑封面下方也显示当前这句。
 class AuroraLyrics extends LyricsStyle {
@@ -36,7 +51,6 @@ class AuroraLyrics extends LyricsStyle {
         height: 1.2,
         fontWeight: FontWeight.w800,
         letterSpacing: -.4,
-        fontFamilyFallback: const ['EchoUiSC'],
       );
 
   /// 换行的长句也留出与单行句相同的行距，免得几句挤成一段。
@@ -69,7 +83,6 @@ class AuroraLyrics extends LyricsStyle {
     fontSize: (textSize(fontSize) * .42).roundToDouble(),
     height: 1.3,
     fontWeight: FontWeight.w600,
-    fontFamilyFallback: const ['EchoUiSC'],
   );
 
   /// 译文与原文同一景深：一起虚化、缩小、变淡。
@@ -93,7 +106,8 @@ class AuroraLyrics extends LyricsStyle {
         DefaultTextStyle.merge(
           style: lineTextStyle(line.fontSize, current: line.current).copyWith(
             color: s.ink,
-            shadows: line.current
+            // 逐字本身有尾音光晕，整行的阴影不必在每个字的画布上重复模糊。
+            shadows: line.current && line.sweep == null
                 ? [Shadow(color: s.ink.withValues(alpha: .28), blurRadius: 22)]
                 : null,
           ),
@@ -108,22 +122,34 @@ class AuroraLyrics extends LyricsStyle {
   Widget _focus(BuildContext context, LyricLineState line, Widget child) {
     final far = line.offset.abs();
     final duration = Motion.of(context, const Duration(milliseconds: 700));
-    final blur = Motion.reduced(context) ? 0.0 : (far.clamp(0, 4) * .9);
+    final turning =
+        context
+            .dependOnInheritedWidgetOfExactType<AuroraPageMotion>()
+            ?.turning ??
+        false;
+    // 前后两行保留清晰字形，靠明暗区分当前句，远处再逐渐虚化。
+    final blur =
+        line.current || line.browsing || turning || Motion.reduced(context)
+        ? 0.0
+        : (far - 2).clamp(0, 4) * .75;
     final opacity = line.current
         ? 1.0
+        : line.browsing
+        ? .78
+        : far <= 2
+        ? (line.offset < 0 ? .55 : .74) - (far - 1) * .12
         : line.offset < 0
-        ? (.3 - far * .05).clamp(.12, .3)
-        : (.46 - far * .06).clamp(.18, .46);
+        ? (.5 - far * .06).clamp(.18, .38)
+        : (.66 - far * .07).clamp(.24, .48);
     return TweenAnimationBuilder<double>(
       tween: Tween(end: blur),
-      duration: duration,
+      duration: turning || line.browsing ? Duration.zero : duration,
       curve: Motion.emphasized,
-      builder: (context, sigma, child) => sigma < .05
-          ? child!
-          : ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-              child: child,
-            ),
+      builder: (context, sigma, child) => ImageFiltered(
+        enabled: sigma >= .05,
+        imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+        child: child,
+      ),
       child: AnimatedScale(
         scale: line.current ? 1 : .95,
         alignment: Alignment.centerLeft,

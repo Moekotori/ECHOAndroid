@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:echo_link/echo_link.dart';
+import 'package:echo_mobile/design/page_memory.dart';
 import 'package:echo_mobile/features/connect/connected_device.dart';
 import 'package:echo_mobile/features/connect/pc_catalog_page.dart';
 import 'package:echo_mobile/features/connect/remote_controller.dart';
@@ -218,7 +220,15 @@ void main() {
       MockStreamHandlerEventSink progress,
     })
   >
-  showSongs(WidgetTester tester, {int count = 50}) async {
+  showSongs(
+    WidgetTester tester, {
+    int count = 50,
+    int? pagedTotal,
+    int? currentIndex,
+    PageMemory? memory,
+    Future<int?> Function(MethodCall)? locate,
+    void Function(MockStreamHandlerEventSink)? onPlayback,
+  }) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const library = MethodChannel('app.echo.platform/library');
     const playback = MethodChannel('app.echo.platform/playback');
@@ -232,20 +242,44 @@ void main() {
         stream,
         MockStreamHandler.inline(
           onListen: (_, sink) {
-            if (stream == streams.last) progress = sink;
+            if (stream == streams.last) {
+              progress = sink;
+            } else if (onPlayback != null) {
+              onPlayback(sink);
+            } else if (pagedTotal != null) {
+              sink.success({
+                'trackId': 'song-${currentIndex ?? pagedTotal - 1}',
+                'positionMs': 0,
+                'durationMs': 60000,
+                'playing': false,
+                'speed': 1.0,
+                'hasNext': false,
+                'hasPrevious': true,
+                'buffering': false,
+                'exclusive': false,
+                'output': 'system',
+              });
+            }
           },
         ),
       );
     }
     final reads = <MethodCall>[];
     messenger.setMockMethodCallHandler(library, (call) async {
+      if (call.method == 'trackIndex') return locate?.call(call);
       if (call.method != 'tracks') return null;
       reads.add(call);
+      final args = call.arguments as Map;
+      final start = args['offset'] as int;
+      final limit = args['limit'] as int;
+      if (limit > 200) throw PlatformException(code: 'invalidArguments');
+      final total = pagedTotal ?? count + 70;
+      final end = pagedTotal == null ? count : (start + limit).clamp(0, total);
       return {
-        'totalCount': count + 70,
-        'nextOffset': count,
+        'totalCount': total,
+        'nextOffset': end < total ? end : null,
         'tracks': [
-          for (var i = 0; i < count; i++)
+          for (var i = start; i < end; i++)
             {
               'id': 'song-$i',
               'title': 'Song $i',
@@ -285,10 +319,13 @@ void main() {
             child: PlayerScope(player: player, child: child!),
           ),
         ),
-        home: Scaffold(
-          body: DeviceLibraryPage(
-            library: LocalMusicLibrary.device!,
-            initialKind: LocalCollectionKind.songs,
+        home: PageMemoryScope(
+          memory: memory ?? PageMemory(),
+          child: Scaffold(
+            body: DeviceLibraryPage(
+              library: LocalMusicLibrary.device!,
+              initialKind: LocalCollectionKind.songs,
+            ),
           ),
         ),
       ),
@@ -296,6 +333,195 @@ void main() {
     await tester.pumpAndSettle();
     return (reads: reads, commands: commands, progress: progress);
   }
+
+  testWidgets('旧宿主没有位置查询时，按原生分页上限定位到第 1044 首', (tester) async {
+    final songs = await showSongs(tester, pagedTotal: 1044);
+    expect(find.text('Song 1043'), findsNothing);
+    final l10n = tester.element(find.byType(DeviceLibraryPage)).l10n;
+    await tester.tap(find.bySemanticsLabel(l10n.locateNowPlaying));
+    await tester.pumpAndSettle();
+    expect(songs.reads.map((call) => (call.arguments as Map)['offset']), [
+      0,
+      50,
+      250,
+      450,
+      650,
+      850,
+    ]);
+    expect(find.text(l10n.libraryActionFailed), findsNothing);
+    expect(find.text('Song 1043').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('深处恢复、定位、回滚只读附近窗口，点播游标使用绝对偏移', (tester) async {
+    final memory = PageMemory()
+      ..setOffset('local/view/songs/songs/', TrackTile.extent * 1000);
+    final positions = <MethodCall>[];
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      memory: memory,
+      currentIndex: 8050,
+      locate: (call) async {
+        positions.add(call);
+        return 8050;
+      },
+    );
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    expect(scroll.offset, TrackTile.extent * 1000);
+    expect(songs.reads.single.arguments['offset'], 950);
+    expect(find.text('Song 1000'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.my_location_rounded));
+    await tester.pumpAndSettle();
+    expect(positions.single.arguments['trackId'], 'song-8050');
+    expect(
+      positions.single.arguments['browse'],
+      songs.reads.first.arguments['browse'],
+    );
+    expect(songs.reads, hasLength(2));
+    expect(songs.reads.last.arguments['offset'], 8000);
+    expect(songs.reads.last.arguments['limit'], 200);
+    expect(find.text('Song 8050').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Song 8050'));
+    await tester.pump();
+    final args = songs.commands.single.arguments as Map;
+    expect(args['startIndex'], 50);
+    expect((args['trackIds'] as List).first, 'song-8000');
+    expect((args['trackIds'] as List).last, 'song-8199');
+    expect(args['continuation']['cursor'], 8200);
+    for (final index in [4000, 0]) {
+      scroll.jumpTo(TrackTile.extent * index);
+      await tester.pumpAndSettle();
+      expect(find.text('Song $index'), findsOneWidget);
+    }
+    expect(songs.reads, hasLength(4));
+    // 越过缓存容量后，原来的窗口仍能按绝对位置重新加载。
+    for (final index in [500, 1500, 2500, 3500, 4500, 5500, 8050]) {
+      scroll.jumpTo(TrackTile.extent * index);
+      await tester.pumpAndSettle();
+      expect(find.text('Song $index'), findsOneWidget);
+    }
+    expect(songs.reads, hasLength(11));
+    expect(songs.reads.last.arguments['offset'], inInclusiveRange(7950, 8049));
+  });
+
+  testWidgets('旧宿主在深处恢复后也可定位到尚未加载的前页', (tester) async {
+    final memory = PageMemory()
+      ..setOffset('local/view/songs/songs/', TrackTile.extent * 1000);
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      memory: memory,
+      currentIndex: 10,
+    );
+    await tester.tap(find.byIcon(Icons.my_location_rounded));
+    await tester.pumpAndSettle();
+    expect(songs.reads.map((r) => r.arguments['offset']), [950, 0]);
+    expect(find.text('Song 10').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('曲目被筛掉时不再追页，也不改变当前位置', (tester) async {
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      locate: (_) async => -1,
+    );
+    await tester.tap(find.byIcon(Icons.my_location_rounded));
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(1));
+    expect(find.text('Song 0'), findsOneWidget);
+  });
+
+  testWidgets('恢复前曲库已缩小时只补读末页', (tester) async {
+    final memory = PageMemory()
+      ..setOffset('local/view/songs/songs/', TrackTile.extent * 8000);
+    final songs = await showSongs(tester, pagedTotal: 340, memory: memory);
+    expect(songs.reads.map((r) => r.arguments['offset']), [7950, 140]);
+    expect(find.text('Song 339'), findsOneWidget);
+  });
+
+  testWidgets('定位过程中切歌会丢弃旧排名', (tester) async {
+    final rank = Completer<int?>();
+    late MockStreamHandlerEventSink changes;
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      onPlayback: (sink) => changes = sink,
+      locate: (_) => rank.future,
+    );
+    void change(int index) => changes.success({
+      'trackId': 'song-$index',
+      'positionMs': 0,
+      'durationMs': 60000,
+      'playing': false,
+      'speed': 1.0,
+      'hasNext': true,
+      'hasPrevious': true,
+      'buffering': false,
+      'exclusive': false,
+      'output': 'system',
+    });
+    change(1000);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.my_location_rounded));
+    await tester.pump();
+    change(1);
+    await tester.pump();
+    rank.complete(1000);
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(1));
+    expect(find.text('Song 1'), findsOneWidget);
+  });
+
+  testWidgets('睡眠定时不刷新曲库，切换播放状态只刷新当前行', (tester) async {
+    late MockStreamHandlerEventSink changes;
+    await showSongs(tester, onPlayback: (sink) => changes = sink);
+    Future<void> update(int song, bool playing, int timer) async {
+      changes.success({
+        'trackId': 'song-$song',
+        'positionMs': 0,
+        'durationMs': 60000,
+        'playing': playing,
+        'speed': 1.0,
+        'hasNext': true,
+        'hasPrevious': true,
+        'buffering': false,
+        'exclusive': false,
+        'output': 'system',
+        'sleepTimerMinutes': timer,
+      });
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await update(1, true, 0);
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    var pages = 0;
+    final rows = <String>[];
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is DeviceLibraryPage) pages++;
+      if (element.widget case TrackTile tile) rows.add(tile.track.id);
+    };
+    await update(1, true, 15);
+    expect(rows, isEmpty);
+    await update(1, false, 15);
+    expect(rows, ['song-1']);
+    rows.clear();
+    await update(3, true, 15);
+    expect(rows, unorderedEquals(['song-1', 'song-3']));
+    expect(pages, 0);
+    expect(
+      tester
+          .widgetList<TrackTile>(find.byType(TrackTile))
+          .singleWhere((tile) => tile.isCurrent)
+          .track
+          .id,
+      'song-3',
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('普通滚动按固定行高定位到曲库深处', (tester) async {
     await showSongs(tester, count: 5000);

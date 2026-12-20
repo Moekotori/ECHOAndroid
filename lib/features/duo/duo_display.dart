@@ -77,7 +77,6 @@ class DuoDisplay extends StatelessWidget {
             style: TextStyle(
               fontSize: song == null ? 48 : 32,
               height: 1.25,
-              fontFamily: 'EchoOutfit',
               fontWeight: FontWeight.w700,
               color: Colors.white,
               letterSpacing: song == null ? 6 : 0,

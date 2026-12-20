@@ -208,12 +208,7 @@ class GrooveGlyphs {
   TextPainter _make(String char, Color color) => TextPainter(
     text: TextSpan(
       text: char,
-      style: TextStyle(
-        fontSize: size,
-        height: 1,
-        color: color,
-        fontFamily: 'serif',
-      ),
+      style: TextStyle(fontSize: size, height: 1, color: color),
     ),
     textDirection: TextDirection.ltr,
   )..layout();

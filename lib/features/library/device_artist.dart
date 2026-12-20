@@ -17,6 +17,33 @@ import 'track.dart';
 /// 本机艺人页读取的曲目上限，超出部分不进艺人页。
 const _trackLimit = 2000;
 
+Future<void> openDeviceArtistNamed(
+  BuildContext context,
+  LocalMusicLibrary library,
+  String name,
+) async {
+  final target = name.trim().toLowerCase();
+  if (target.isEmpty) return;
+  try {
+    final result = await const LocalCollections().page(
+      LocalCollectionKind.artists,
+      query: name.trim(),
+    );
+    if (!context.mounted) return;
+    final match = result.entries
+        .where((row) => row.title.trim().toLowerCase() == target)
+        .firstOrNull;
+    if (match == null) {
+      showEchoToast(context, context.l10n.noTracksByArtist(name));
+      return;
+    }
+    await openDeviceArtist(context, library: library, entry: match);
+  } on Exception {
+    if (context.mounted)
+      showEchoToast(context, context.l10n.libraryActionFailed);
+  }
+}
+
 /// 本机艺人与样例、PC 曲库共用 [ArtistPage]。先从 Room 读完曲目和专辑键再推入，
 /// 页面滑入时内容已经齐全，不会在转场中途跳动。
 Future<void> openDeviceArtist(
@@ -134,15 +161,16 @@ Future<List<Album>> _keyedAlbums(
   List<Track> tracks,
 ) async {
   final grouped = albumsOf(tracks);
+  if (grouped.every((album) => album.id != null)) return grouped;
   final keyed = <String, Album>{};
   void take(Iterable<LocalMusicAlbum> rows, Album want) {
+    if (want.id != null) return;
     for (final row in rows) {
       if (row.title != want.title) continue;
       final album = displayDeviceAlbum(row);
       if (album == null) continue;
       final owner = want.lead.albumArtist ?? want.lead.artist;
-      final current = keyed[_key(want)];
-      if (current == null || row.albumArtist == owner) {
+      if (row.albumArtist == owner) {
         keyed[_key(want)] = album;
       }
     }
@@ -153,7 +181,9 @@ Future<List<Album>> _keyedAlbums(
     for (final want in grouped) {
       take(own.albums, want);
     }
-    final missing = grouped.where((a) => !keyed.containsKey(_key(a))).take(24);
+    final missing = grouped
+        .where((a) => a.id == null && !keyed.containsKey(_key(a)))
+        .take(24);
     await Future.wait([
       for (final want in missing)
         library
@@ -164,7 +194,9 @@ Future<List<Album>> _keyedAlbums(
     debugPrint('device artist albums failed: $error');
   }
   // 同一张本机专辑可能被不同的曲目艺人名对上两次，只留一份。
-  return <Album>{for (final a in grouped) keyed[_key(a)] ?? a}.toList();
+  return <Album>{
+    for (final a in grouped) a.id == null ? (keyed[_key(a)] ?? a) : a,
+  }.toList();
 }
 
 String _key(Album album) => '${album.title}\u0000${album.artist}';

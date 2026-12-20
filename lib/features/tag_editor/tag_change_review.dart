@@ -15,10 +15,15 @@ typedef ProposedTags = ({Track track, DeviceTagPatch patch});
 Future<void> reviewDeviceTagChanges(
   BuildContext context,
   LocalMusicLibrary library,
-  List<ProposedTags> proposals,
-) => Navigator.of(context).push<void>(
+  List<ProposedTags> proposals, {
+  ValueChanged<Set<String>>? onApplied,
+}) => Navigator.of(context).push<void>(
   MaterialPageRoute(
-    builder: (_) => TagChangeReview(library: library, proposals: proposals),
+    builder: (_) => TagChangeReview(
+      library: library,
+      proposals: proposals,
+      onApplied: onApplied,
+    ),
   ),
 );
 
@@ -27,10 +32,12 @@ class TagChangeReview extends StatefulWidget {
     super.key,
     required this.library,
     required this.proposals,
+    this.onApplied,
   });
 
   final LocalMusicLibrary library;
   final List<ProposedTags> proposals;
+  final ValueChanged<Set<String>>? onApplied;
 
   @override
   State<TagChangeReview> createState() => _TagChangeReviewState();
@@ -112,8 +119,9 @@ class _TagChangeReviewState extends State<TagChangeReview> {
               throw PlatformException(code: 'tagSourceChanged');
             }
           }
-          if (patch.isNotEmpty)
+          if (patch.isNotEmpty) {
             await saveDeviceTagPatch(widget.library, id, patch);
+          }
           _errors.remove(id);
           _saved.add(id);
         } on Exception catch (error) {
@@ -122,7 +130,15 @@ class _TagChangeReviewState extends State<TagChangeReview> {
         if (mounted) setState(() {});
       }
     } finally {
-      if (_saved.length > countBefore) localCollectionChanges.value++;
+      if (_saved.length > countBefore) {
+        widget.onApplied?.call({
+          for (final row in widget.proposals)
+            if (!_errors.containsKey(row.track.id) &&
+                !_skipped.contains(row.track.id))
+              row.track.id,
+        });
+        localCollectionChanges.value++;
+      }
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -210,8 +226,9 @@ class _TagChangeReviewState extends State<TagChangeReview> {
                             if (key == LocalTrackTags.opusTrackGainKey ||
                                 key == LocalTrackTags.opusAlbumGainKey) {
                               final raw = int.tryParse(text);
-                              if (raw != null)
+                              if (raw != null) {
                                 return '${(raw / 256 + 5).toStringAsFixed(2)} dB';
+                              }
                             }
                             return text.isEmpty ? '—' : text;
                           }

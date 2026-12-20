@@ -178,14 +178,6 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
           ? c.fg
           : c.fg3,
       fontFeatures: const [FontFeature.tabularFigures()],
-      fontFamily: sleeve || sleeveLyrics
-          ? recordSleeveBody
-          : switch (legacy) {
-              LegacyLyricsLook.scrapbook ||
-              LegacyLyricsLook.grooveSpiral ||
-              LegacyLyricsLook.typePoster => 'EchoMono',
-              _ => null,
-            },
     );
     return Column(
       children: [

@@ -9,6 +9,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WordTimedLyricsCompatibilityTest {
+    @Test fun editedSelectionKeepsBothVocalPartsAndWordTimes() {
+        val edited = """{"version":1,"format":"Ttml","offset":75,"metadata":{"title":"Song"},"lines":[
+            {"start":1000,"end":1900,"text":"晴天","translation":"Blue sky","romanization":"lan tian",
+             "speakerId":"v1","kana":"そら","alternates":[{"role":"translation","language":"en","text":"Sky"}],
+             "words":[{"start":1000,"end":1500,"text":"晴"},{"start":1500,"text":"天"}]},
+            {"start":1300,"text":"和声","background":true,"words":[]}
+        ]}"""
+        val parsed = EchoLyricsParser.parse(edited, "Lyrics.json")
+        val main = parsed.lines.first()
+        assertEquals("晴天", main.text)
+        assertEquals(listOf(1000L, 1500L), main.words.map { it.startMs })
+        assertEquals("Blue sky", main.translation)
+        assertEquals("lan tian", main.romanization)
+        assertEquals("そら", main.kana)
+        assertEquals("en", main.alternateTexts.single().language)
+        assertEquals("v1", main.speakerId)
+        assertEquals(75L, parsed.offsetMs)
+        assertEquals("Song", parsed.metadata["title"])
+        assertEquals(true, parsed.lines.last().isBackground)
+    }
+
     @Test fun desktopExportMatchesSameNameAndKeepsCueWordTiming() {
         val path = "lyrics/Song.ECHO-LYRICS.JSON"
         val found = LyricsSidecarDiscovery.discover(

@@ -39,7 +39,10 @@ class NativeQueueList extends StatefulWidget {
 class _NativeQueueListState extends State<NativeQueueList> {
   static const _queue = LocalPlaybackQueue();
   LocalQueueSnapshot? _snapshot;
-  int? _observedRevision;
+  (int, bool, int?, int?)? _observed;
+  // Display positions map to playlist occurrences, never to track IDs.
+  List<int>? _shuffleOrder;
+  bool _showOriginal = false;
   int _request = 0;
   bool _busy = false;
   bool get _editsLocked => widget.player.queueEditsLocked;
@@ -66,6 +69,40 @@ class _NativeQueueListState extends State<NativeQueueList> {
   static double _offsetOf(int index) =>
       math.max(0, index - 2) * QueueRow.height;
 
+  List<int>? get _order =>
+      _showOriginal || widget.player.playMode != PlayMode.shuffle
+      ? null
+      : _shuffleOrder;
+
+  int? get _currentPosition =>
+      _order == null ? widget.player.nativeState.queueIndex : 0;
+
+  List<int>? _traversal(LocalQueueSnapshot snapshot) {
+    final state = widget.player.nativeState;
+    final current = state.queueIndex;
+    final order = snapshot.shuffleOrder;
+    final count = snapshot.tracks.length;
+    if (!state.shuffle ||
+        current == null ||
+        snapshot.revision != state.queueRevision ||
+        order == null ||
+        count < 2 ||
+        order.length != count ||
+        order.any((i) => i < 0 || i >= count) ||
+        order.toSet().length != count) {
+      return null;
+    }
+    final start = order.indexOf(current);
+    if (start < 0) return null;
+    final next = order[(start + 1) % count];
+    if (state.shuffledNextIndex != null && state.shuffledNextIndex != next)
+      return null;
+    if (state.shuffledNext != null &&
+        state.shuffledNext!.id != snapshot.tracks[next].id)
+      return null;
+    return [...order.skip(start), ...order.take(start)];
+  }
+
   void _filter() {
     final tracks = _snapshot?.tracks;
     if (_terms.isEmpty || tracks == null) {
@@ -77,7 +114,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
         '${row.title}\n${row.artist}\n${row.album}'.toLowerCase(),
     ];
     _matches = [
-      for (var i = 0; i < keys.length; i++)
+      for (final i in _order ?? List.generate(keys.length, (index) => index))
         if (_terms.every(keys[i].contains)) i,
     ];
   }
@@ -99,19 +136,30 @@ class _NativeQueueListState extends State<NativeQueueList> {
 
   void _changed() {
     if (!mounted) return;
-    final revision = widget.player.nativeState.queueRevision;
-    if (_observedRevision != revision) {
-      _observedRevision = revision;
+    final state = widget.player.nativeState;
+    final key = (
+      state.queueRevision,
+      state.shuffle,
+      state.shuffle ? state.queueIndex : null,
+      state.shuffle ? state.shuffledNextIndex : null,
+    );
+    if (_observed != key) {
+      _observed = key;
+      if (!state.shuffle) _showOriginal = false;
       unawaited(_load());
     }
-    final from = _current;
-    final to = widget.player.nativeState.queueIndex;
-    _current = to;
+    _followCurrent();
     setState(() {});
+  }
+
+  void _followCurrent() {
+    final from = _current;
+    final to = _currentPosition;
+    _current = to;
     final scroll = _scroll;
     if (scroll == null || from == to || _matches != null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _current != to) return;
       followQueueCurrent(
         scroll,
         from: from,
@@ -133,11 +181,13 @@ class _NativeQueueListState extends State<NativeQueueList> {
             _leaving = null;
           }
           _snapshot = snapshot;
+          _shuffleOrder = _traversal(snapshot);
           if (_loadFailed) _message = null;
           _loadFailed = false;
           _text = null;
           _filter();
         });
+        _followCurrent();
       }
     } on Exception {
       if (mounted && request == _request) {
@@ -210,7 +260,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final current = widget.player.nativeState.queueIndex;
+      final current = _currentPosition;
       final scroll = _scroll;
       if (current == null || scroll == null || !scroll.hasClients) return;
       final offset = math.min(
@@ -241,6 +291,14 @@ class _NativeQueueListState extends State<NativeQueueList> {
       title: l.playQueue,
       rows: [
         ('locate', Icons.my_location_rounded, l.locateNowPlaying),
+        if (widget.player.playMode == PlayMode.shuffle && _shuffleOrder != null)
+          _showOriginal
+              ? ('order', Icons.shuffle_rounded, l.nextInShuffle)
+              : (
+                  'order',
+                  Icons.format_list_numbered_rounded,
+                  l.originalQueueOrder,
+                ),
         ('save', Icons.playlist_add_rounded, l.addToPlaylist),
         if (!_editsLocked && snapshot.tracks.length > 1)
           ('shuffle', Icons.shuffle_rounded, l.reshuffleQueue),
@@ -253,6 +311,11 @@ class _NativeQueueListState extends State<NativeQueueList> {
     );
     if (!mounted || action == null) return;
     if (action == 'locate') return _locateCurrent();
+    if (action == 'order') {
+      _showOriginal = !_showOriginal;
+      _current = _currentPosition;
+      return _locateCurrent();
+    }
     if (action == 'lock') {
       setState(() => widget.player.queueEditsLocked = !_editsLocked);
       return;
@@ -315,7 +378,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
     final smartState = widget.player.nativeState;
     if (tracks.isNotEmpty) {
       _scroll ??= ScrollController(
-        initialScrollOffset: _offsetOf(current ?? 0),
+        initialScrollOffset: _offsetOf(_currentPosition ?? 0),
       );
     }
     final stale =
@@ -323,6 +386,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
     final unavailable = stale || _busy || _loadFailed || _leaving != null;
     final locked = unavailable || _editsLocked;
     final shuffled = widget.player.playMode == PlayMode.shuffle;
+    final order = _order;
     final next = shuffled ? widget.player.shuffledNext : null;
     final pending = tracks.indexed.any(
       (row) => row.$1 != current && row.$2.nextUp,
@@ -429,7 +493,7 @@ class _NativeQueueListState extends State<NativeQueueList> {
               ],
             ),
           ),
-          if (next != null && _matches == null)
+          if (order == null && next != null && _matches == null)
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 4, 18, 8),
               child: Row(
@@ -466,14 +530,19 @@ class _NativeQueueListState extends State<NativeQueueList> {
               padding: const EdgeInsets.only(bottom: 24),
               itemCount: _matches?.length ?? tracks.length,
               onReorderItem: (from, to) {
-                if (!pending && !locked && _matches == null && from != to) {
+                if (order == null &&
+                    !pending &&
+                    !locked &&
+                    _matches == null &&
+                    from != to) {
                   unawaited(
                     _edit(LocalQueueAction.move, index: from, destination: to),
                   );
                 }
               },
               itemBuilder: (context, position) {
-                final index = _matches?[position] ?? position;
+                final index =
+                    _matches?[position] ?? order?[position] ?? position;
                 final item = tracks[index];
                 final playing = index == current;
                 final entryId = item.entryId;
@@ -529,7 +598,10 @@ class _NativeQueueListState extends State<NativeQueueList> {
                             duration: item.duration > Duration.zero
                                 ? formatDuration(item.duration)
                                 : null,
-                            place: current == null || index > current
+                            place:
+                                current == null ||
+                                    index > current ||
+                                    (order != null && !playing)
                                 ? QueuePlace.upcoming
                                 : playing
                                 ? QueuePlace.current
@@ -580,7 +652,10 @@ class _NativeQueueListState extends State<NativeQueueList> {
                                           ),
                                   ),
                                 ],
-                                if (pending && !locked && _matches == null)
+                                if (order == null &&
+                                    pending &&
+                                    !locked &&
+                                    _matches == null)
                                   for (final step in [-1, 1])
                                     if (canStep(index, index + step))
                                       Pressable(
@@ -604,7 +679,8 @@ class _NativeQueueListState extends State<NativeQueueList> {
                                           ),
                                         ),
                                       ),
-                                if (!pending &&
+                                if (order == null &&
+                                    !pending &&
                                     !canRate &&
                                     !playing &&
                                     tracks.length > 1 &&
@@ -628,7 +704,11 @@ class _NativeQueueListState extends State<NativeQueueList> {
                         ),
                       ),
                       QueueNextLabel(
-                        label: shuffled ? l10n.originalQueueOrder : l10n.upNext,
+                        label: order != null
+                            ? l10n.nextInShuffle
+                            : shuffled
+                            ? l10n.originalQueueOrder
+                            : l10n.upNext,
                         open:
                             playing &&
                             _matches == null &&

@@ -1,0 +1,51 @@
+--- a/core/data/src/main/java/app/echo/android/data/update/GithubUpdateRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/update/GithubUpdateRepository.kt
+@@ -50,7 +50,8 @@
+         // A proxy's 404 may be a routing failure, so do not report it as "no updates".
+         val metadata = getText(source.resolveUpdateUrl(UPDATE_METADATA_URL), source == GithubUpdateSource.Direct)
+             ?: return@withContext null
+-        val update = parseUpdate(metadata, JSONObject(metadata).optString("releaseNotes"))
++        val update = parseUpdate(metadata, JSONObject(metadata).optString("releaseNotes"),
++            android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a"))
+         update.takeIf { it.versionCode > currentCode }
+     }
+ 
+@@ -121,11 +122,12 @@
+         path.none { it.contains('/') || it.contains('\\') }
+ }
+ 
+-internal fun parseUpdate(text: String, notes: String): GithubUpdate {
++internal fun parseUpdate(text: String, notes: String, supportsArm64: Boolean = false): GithubUpdate {
+     val json = JSONObject(text)
+     require(json.getInt("schemaVersion") == 1)
++    val asset = if (supportsArm64) json.optJSONObject("arm64-v8a") ?: json else json
+     return GithubUpdate(json.getLong("versionCode"), json.getString("versionName"), notes.take(16000),
+-        json.getString("apkUrl"), json.getLong("size"), json.getString("sha256").lowercase()).also {
++        asset.getString("apkUrl"), asset.getLong("size"), asset.getString("sha256").lowercase()).also {
+         require(it.versionCode in 1..2_100_000_000 && it.versionName.isNotBlank())
+         require(it.size in 1..536_870_912 && isReleaseAssetUrl(it.url) && it.url.endsWith(".apk"))
+         require(it.sha256.matches(Regex("[0-9a-f]{64}")))
+--- a/core/data/src/test/java/app/echo/android/data/update/GithubUpdateTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/update/GithubUpdateTest.kt
+@@ -8,6 +8,21 @@
+     private fun metadata(code: Long = 26091301, url: String = "https://github.com/moekotori/echoandroid/releases/download/v26.9.13/ECHO.apk",
+         size: Long = 42, hash: String = "a".repeat(64)) =
+         """{"schemaVersion":1,"versionCode":$code,"versionName":"26.9.13","apkUrl":"$url","size":$size,"sha256":"$hash"}"""
++
++    @Test fun selectsMatchingAssetAndKeepsLegacyFallback() {
++        val base = parseUpdate(metadata(), "")
++        val url = base.url.replace("ECHO.apk", "arm64.apk")
++        val hash = "b".repeat(64)
++        val dual = metadata().dropLast(1) +
++            ""","arm64-v8a":{"apkUrl":"$url","size":21,"sha256":"$hash"}}"""
++        assertEquals(base.copy(url = url, size = 21, sha256 = hash), parseUpdate(dual, "", true))
++        assertEquals(base, parseUpdate(dual, "", false))
++        assertEquals(base, parseUpdate(metadata(), "", true))
++        try {
++            parseUpdate(dual.replace(hash, "invalid"), "", true)
++            fail("Accepted invalid ARM64 checksum")
++        } catch (_: IllegalArgumentException) { }
++    }
+ 
+     @Test fun routesMetadataAndApkThroughTheSameSelectedSource() {
+         val apk = parseUpdate(metadata(), "").url

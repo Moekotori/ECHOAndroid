@@ -17,6 +17,10 @@ import '../tag_editor/tag_draft.dart';
 import '../tag_editor/tag_edit_error.dart';
 import '../tag_editor/tag_editor_page.dart';
 import 'album_page.dart';
+import 'device_album_catalog.dart';
+import 'device_playlist_actions.dart';
+import 'track_rating.dart';
+import 'package:echo_platform/echo_platform.dart' show LocalCollections;
 import 'artist_page.dart';
 import 'format_badge.dart';
 import 'track.dart';
@@ -37,12 +41,14 @@ enum _Action {
   castTrack,
   editTags,
   versions,
+  hide,
+  rating,
 }
 
 /// 曲目「更多」菜单：贴底通栏的轻抽屉。顶部一行曲目信息与收藏，下面是单列操作，
 /// 最高约六成屏，操作多了在抽屉内滚动。
 ///
-/// [catalog] 为空时（如 Android 本机分页列表）不提供前往专辑、艺人。
+/// [catalog] 为空时不提供前往专辑、艺人。
 /// 已经在专辑或艺人页里时用 [inAlbum]、[inArtist] 隐去重复的跳转。
 Future<void> showTrackMenu(
   BuildContext context, {
@@ -56,6 +62,7 @@ Future<void> showTrackMenu(
   Future<void> Function()? onShare,
   Future<void> Function()? onCastTrack,
   Future<void> Function()? onVersions,
+  Future<void> Function()? onHide,
   bool inAlbum = false,
   bool inArtist = false,
 }) async {
@@ -66,6 +73,11 @@ Future<void> showTrackMenu(
   final canSwap = source.kind == SourceKind.pc && device.controller != null;
   final tags = source.kind == SourceKind.device
       ? TagEditorHost.maybeOf(context)
+      : null;
+  final local = catalog is DeviceAlbumCatalog && !track.id.startsWith('file:');
+  // The artist page keeps a snapshot, so refresh the heart when its menu opens.
+  final readFavorite = local && onFavorite == null
+      ? const LocalCollections().isFavorite(track.id)
       : null;
   final action = await showModalBottomSheet<_Action>(
     context: context,
@@ -78,6 +90,7 @@ Future<void> showTrackMenu(
     builder: (_) => SheetPullDown(
       child: _TrackMenu(
         track: track,
+        readFavorite: readFavorite,
         canRemove: onRemoveFromPlaylist != null,
         canSend: onSendTrack != null,
         canShare: onShare != null,
@@ -88,6 +101,8 @@ Future<void> showTrackMenu(
             (tags.isPreview ||
                 TagEditorHost.targetFor(track) == TagWriteTarget.file),
         canVersions: onVersions != null,
+        canHide: onHide != null,
+        canRate: local,
         source: source,
         queueable: !onPc,
         album: catalog != null && !inAlbum && track.album.isNotEmpty,
@@ -126,12 +141,16 @@ Future<void> showTrackMenu(
     case _Action.favorite:
       if (onFavorite != null) {
         await onFavorite();
+      } else if (local) {
+        await toggleDeviceFavorite(context, track.id);
       } else {
         showEchoToast(context, context.l10n.favoriteFeatureUnavailable);
       }
     case _Action.playlist:
       if (onPlaylist != null) {
         await onPlaylist();
+      } else if (local) {
+        await chooseDevicePlaylist(context, [track.id]);
       } else {
         showEchoToast(context, context.l10n.addToPlaylistUnavailable);
       }
@@ -146,6 +165,10 @@ Future<void> showTrackMenu(
       await onShare!();
     case _Action.castTrack:
       await onCastTrack!();
+    case _Action.hide:
+      await onHide!();
+    case _Action.rating:
+      await editTrackRating(context, track);
     case _Action.versions:
       await onVersions!();
     case _Action.editTags:
@@ -183,7 +206,12 @@ Future<void> showTrackMenu(
         context,
         catalog: catalog!,
         source: source,
-        album: Album(title: track.album, artist: track.artist, lead: track),
+        album: Album(
+          id: track.albumId,
+          title: track.album,
+          artist: local ? track.albumArtist ?? track.artist : track.artist,
+          lead: track,
+        ),
       );
     case _Action.artist:
       openArtistNamed(
@@ -204,6 +232,7 @@ Future<void> showTrackMenu(
 class _TrackMenu extends StatefulWidget {
   const _TrackMenu({
     required this.track,
+    required this.readFavorite,
     required this.source,
     required this.queueable,
     required this.album,
@@ -215,12 +244,15 @@ class _TrackMenu extends StatefulWidget {
     required this.canCast,
     required this.canEditTags,
     required this.canVersions,
+    required this.canHide,
+    required this.canRate,
   });
 
   final Track track;
   final LibrarySource source;
+  final Future<bool>? readFavorite;
   final bool queueable, album, artist, canRemove, canSend, canCast, canShare;
-  final bool canEditTags, canVersions;
+  final bool canEditTags, canVersions, canHide, canRate;
   final String? swapLabel;
 
   @override
@@ -346,12 +378,17 @@ class _TrackMenuState extends State<_TrackMenu>
                   ),
                 ),
               ),
-              _Header(
-                track: t,
-                source: widget.source,
-                onFavorite: t.id.startsWith('file:')
-                    ? null
-                    : () => _pick(_Action.favorite),
+              FutureBuilder<bool>(
+                future: widget.readFavorite,
+                initialData: t.favorite,
+                builder: (context, snapshot) => _Header(
+                  favorite: snapshot.data ?? t.favorite,
+                  track: t,
+                  source: widget.source,
+                  onFavorite: t.id.startsWith('file:')
+                      ? null
+                      : () => _pick(_Action.favorite),
+                ),
               ),
               Container(height: .5, color: c.line),
               Flexible(
@@ -435,6 +472,18 @@ class _TrackMenuState extends State<_TrackMenu>
                           label: context.l10n.libraryVersions,
                           onTap: () => _pick(_Action.versions),
                         ),
+                      if (widget.canRate)
+                        _Row(
+                          icon: Icons.star_outline_rounded,
+                          label: context.l10n.rating,
+                          onTap: () => _pick(_Action.rating),
+                        ),
+                      if (widget.canHide)
+                        _Row(
+                          icon: Icons.visibility_off_outlined,
+                          label: context.l10n.hideTrack,
+                          onTap: () => _pick(_Action.hide),
+                        ),
                       if (widget.canEditTags)
                         _Row(
                           icon: Icons.edit_note_rounded,
@@ -482,6 +531,7 @@ class _TrackMenuState extends State<_TrackMenu>
 /// 一行曲目信息：小封面、标题、格式与艺人专辑，右侧收藏。
 class _Header extends StatelessWidget {
   const _Header({
+    required this.favorite,
     required this.track,
     required this.source,
     required this.onFavorite,
@@ -489,6 +539,7 @@ class _Header extends StatelessWidget {
   final Track track;
   final LibrarySource source;
   final VoidCallback? onFavorite;
+  final bool favorite;
 
   @override
   Widget build(BuildContext context) {
@@ -541,16 +592,14 @@ class _Header extends StatelessWidget {
           ),
           if (onFavorite != null)
             EchoIconButton(
-              icon: track.favorite
+              icon: favorite
                   ? Icons.favorite_rounded
                   : Icons.favorite_border_rounded,
-              label: track.favorite
-                  ? context.l10n.unfavorite
-                  : context.l10n.favorite,
+              label: favorite ? context.l10n.unfavorite : context.l10n.favorite,
               onTap: onFavorite!,
               size: 44,
               iconSize: 22,
-              color: track.favorite ? c.fg : c.fg2,
+              color: favorite ? c.fg : c.fg2,
             ),
         ],
       ),

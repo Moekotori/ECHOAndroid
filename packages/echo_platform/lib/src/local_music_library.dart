@@ -109,6 +109,24 @@ abstract interface class LocalMusicLibrary {
 extension LocalMusicSearch on LocalMusicLibrary {
   bool get supportsLyricSearch => this is _AndroidLocalMusicLibrary;
 
+  /// Zero-based position under the same ordering as tracks. -1 means absent.
+  /// Hosts without a locator return null so the caller can use regular pages.
+  Future<int?> trackIndex(
+    String trackId, {
+    required String query,
+    required Map<String, Object?> browse,
+  }) async {
+    if (this is! _AndroidLocalMusicLibrary) return null;
+    try {
+      return await _AndroidLocalMusicLibrary._methods.invokeMethod<int>(
+        'trackIndex',
+        {'trackId': trackId, 'query': query, 'browse': browse},
+      );
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<({List<LocalLyricHit> rows, int? next})> searchLyrics(
     String query, {
     required int offset,

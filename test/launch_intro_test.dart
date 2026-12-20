@@ -23,9 +23,15 @@ void main() {
     await tester.pumpWidget(_app());
     final home = tester.element(find.text('home'));
     expect(find.byType(EchoWordmark), findsOneWidget);
+    expect(TickerMode.valuesOf(home).enabled, isFalse);
 
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(EchoWordmark), findsOneWidget);
+    expect(TickerMode.valuesOf(home).enabled, isFalse);
+
+    await tester.pump(const Duration(milliseconds: 330));
+    expect(find.byType(EchoWordmark), findsOneWidget);
+    expect(TickerMode.valuesOf(home).enabled, isTrue);
 
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.byType(EchoWordmark), findsNothing);
@@ -47,6 +53,10 @@ void main() {
     await tester.pumpWidget(_app(reduced: true));
     expect(find.byType(EchoWordmark), findsNothing);
     expect(find.text('home'), findsOneWidget);
+    expect(
+      TickerMode.valuesOf(tester.element(find.text('home'))).enabled,
+      isTrue,
+    );
 
     await tester.pumpWidget(_app(enabled: false));
     expect(find.byType(EchoWordmark), findsNothing);

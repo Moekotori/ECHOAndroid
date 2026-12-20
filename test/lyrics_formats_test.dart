@@ -115,6 +115,40 @@ void main() {
     expect(p.lines.single.translation, 'Lights on');
   });
 
+  test('TTML 按 key 匹配独立译文和逐字音译，行内译文优先', () {
+    final lines = LyricsParser.parse('''
+<tt xmlns:itunes="urn:itunes"><head><metadata>
+<translations><translation xml:lang="en"><text for="L2">Moon</text><text for="L1">Sun</text></translation></translations>
+<transliterations><transliteration><text for="L2"><span>tsu</span><span>ki</span></text></transliteration></transliterations>
+</metadata></head><body>
+<p itunes:key="L1" begin="1s">日<span role="x-translation">太阳</span></p>
+<p itunes:key="L2" begin="2s">月</p>
+</body></tt>''').lines;
+    expect(lines.first.translation, '太阳');
+    expect(lines.first.alternates.last.text, 'Sun');
+    expect(lines.last.translation, 'Moon');
+    expect(lines.last.alternates.first.language, 'en');
+    expect(lines.last.romanization, 'tsuki');
+  });
+
+  test('TTML 主唱独立推断时间，无时间的和声沿用所在行', () {
+    final lines = LyricsParser.parse('''
+<tt><body><p end="4s" agent="v1">
+<span role="x-bg" begin="1s">早</span>
+<span begin="2s">唱</span><span role="x-bg">和</span>
+<span role="x-romanization" begin="0s">chang</span>
+</p></body></tt>''').lines;
+    final lead = lines.singleWhere((l) => !l.background);
+    expect(lead.at, ms(2000));
+    expect(lead.text, '唱');
+    expect(lead.romanization, 'chang');
+    expect(lines.first.at, ms(1000));
+    final backing = lines.singleWhere((l) => l.text == '和');
+    expect(backing.at, lead.at);
+    expect(backing.end, ms(4000));
+    expect(backing.speaker, 'v1');
+  });
+
   test('TTML 逐字、翻译，忽略缩进空白', () {
     const ttml = '''
 <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">

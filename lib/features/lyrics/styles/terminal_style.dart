@@ -9,7 +9,7 @@ import '../terminal/terminal_tone.dart';
 /// Terminal Code：整页终端播放界面（见 `terminal/terminal_page.dart`），
 /// 选中后播放页不再分封面与歌词两页，配色由终端页自己决定。
 ///
-/// [buildLine] 只在别处借用样式画单行时使用（例如插件预览），按等宽字体画。
+/// [buildLine] 只在别处借用样式画单行时使用（例如插件预览）。
 class TerminalLyrics extends LyricsStyle {
   const TerminalLyrics();
 

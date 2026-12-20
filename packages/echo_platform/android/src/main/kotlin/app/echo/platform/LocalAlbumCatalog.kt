@@ -6,6 +6,8 @@ import app.echo.android.model.library.LibraryTrackFilter
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import app.echo.android.data.EchoLibraryDatabase
+import app.echo.android.data.EchoLibraryRepository
+import kotlinx.coroutines.flow.first
 import app.echo.android.data.LibraryAlbumDiscOrder
 import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.data.escapeSqlLikeArgument
@@ -19,16 +21,20 @@ import kotlinx.coroutines.withContext
  */
 internal class LocalAlbumCatalog(
     private val database: EchoLibraryDatabase,
+    private val repository: EchoLibraryRepository,
     private val describe: suspend (List<LibraryTrackEntity>) -> List<Map<String, Any?>>,
 ) {
     suspend fun albums(query: String, albumArtist: String?, offset: Int, limit: Int,
         sort: String, descending: Boolean, filter: LibraryTrackFilter?, exactTotal: Boolean = true): Map<String, Any?> {
         val (rows, total) = withContext(Dispatchers.IO) {
             fun read(signal: CancellationSignal? = null): Pair<List<AlbumRow>, Long> {
-                val (predicate, filterArgs) = filter?.let(::localTrackFilterPredicate) ?: ("" to emptyList())
+                val (predicate, filterArgs) = filter?.copy(favoritesOnly = false)?.let(::localTrackFilterPredicate) ?: ("" to emptyList())
                 val args = mutableListOf<Any>()
                 val scope = buildString {
                     append("FROM library_album_summaries s WHERE s.isRemote = 0")
+                    if (filter?.favoritesOnly == true) {
+                        append(" AND s.albumKey IN (SELECT albumKey FROM library_liked_albums)")
+                    }
                     for (term in browseTerms(query)) {
                         val needle = "%${escapeSqlLikeArgument(term)}%"
                         append(""" AND (s.title LIKE ? ESCAPE '\' OR s.albumArtist LIKE ? ESCAPE '\'
@@ -131,15 +137,13 @@ internal class LocalAlbumCatalog(
         return describe(rows)
     }
 
-    suspend fun setFavorite(albumKey: String, favorite: Boolean) = database.withTransaction {
-        val members = "SELECT t.id FROM visible_library_tracks t WHERE t.albumKey = ? AND $local"
-        val db = database.openHelper.writableDatabase
-        if (favorite) {
-            db.execSQL("INSERT OR IGNORE INTO library_favorites(trackId, favoritedAtEpochMs) SELECT id, ? FROM ($members)",
-                arrayOf<Any>(System.currentTimeMillis(), albumKey))
-        } else {
-            db.execSQL("DELETE FROM library_favorites WHERE trackId IN ($members)", arrayOf(albumKey))
-        }
+    suspend fun isFavorite(albumKey: String): Boolean =
+        repository.observeLikedAlbum(albumKey).first()
+            ?: throw LibraryFailure("albumMissing", "Album is no longer available")
+
+    // Album likes have their own Room table. Never infer them from, or rewrite, individual track likes.
+    suspend fun setFavorite(albumKey: String, favorite: Boolean) {
+        if (isFavorite(albumKey) != favorite) repository.setLikedAlbum(albumKey, favorite)
     }
 
     private data class AlbumRow(

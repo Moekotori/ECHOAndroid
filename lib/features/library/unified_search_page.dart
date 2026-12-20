@@ -44,8 +44,12 @@ class UnifiedSearchPage extends StatefulWidget {
     super.key,
     required this.library,
     this.memoryKey = 'library-search',
+    this.initialQuery,
   });
   final String memoryKey;
+
+  /// 从分类内搜索扩展到整个曲库时，沿用输入并清除先前的来源和分类限制。
+  final String? initialQuery;
   final LocalMusicLibrary library;
 
   @override
@@ -116,7 +120,13 @@ class _SearchState extends State<UnifiedSearchPage> {
   @override
   void initState() {
     super.initState();
-    final query = _memory?.read<String>('$_key/query') ?? '';
+    final query =
+        widget.initialQuery ?? _memory?.read<String>('$_key/query') ?? '';
+    if (widget.initialQuery != null) {
+      _memory?.write('$_key/query', query);
+      _memory?.write('$_key/source', null);
+      _memory?.write('$_key/category', null);
+    }
     _input.text = query;
     _restored = query.isNotEmpty;
     _query = _draft = query;
@@ -495,9 +505,13 @@ class _SearchState extends State<UnifiedSearchPage> {
             focusNode: _focus,
             hint: selected != null
                 ? l.pluginSourceSearchHint
-                : global != null && scope == _Scope.all
+                : _category != _Category.all
+                ? l.searchWithin(categories[_category] ?? l.library)
+                : scope != _Scope.all
+                ? l.searchWithin(sources[scope] ?? l.library)
+                : global != null
                 ? l.globalSearchHint
-                : l.searchLibrary,
+                : l.libraryUnifiedSearch,
             autofocus: !_restored,
             onSubmitted: _submit,
             maxLength: 256,
