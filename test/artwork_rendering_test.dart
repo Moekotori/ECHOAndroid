@@ -23,6 +23,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('扫描后重试缺图，保留已显示的封面', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('app.echo.platform/library');
+    var reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      reads++;
+      return reads == 1 ? null : Uint8List.fromList([reads]);
+    });
+    const missing = CoverArt(1, localTrackId: 'scan-miss');
+    const loaded = CoverArt(2, localTrackId: 'scan-hit');
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      CoverImage.invalidateLocal('scan-miss');
+      CoverImage.invalidateLocal('scan-hit');
+    });
+    expect(await CoverImage.thumbnailBytes(missing), isNull);
+    expect(await CoverImage.thumbnailBytes(loaded), [2]);
+    expect(await CoverImage.thumbnailBytes(missing), isNull);
+    CoverImage.retryAfterScan('rescan-cover');
+    expect(await CoverImage.thumbnailBytes(missing), [3]);
+    expect(await CoverImage.thumbnailBytes(loaded), [2]);
+    expect(reads, 3);
+  });
+
   testWidgets('换图后晚到的旧封面不会覆盖新的缓存', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const channel = MethodChannel('app.echo.platform/library');

@@ -73,6 +73,7 @@ internal class LocalSmartRadio(context: Context, private val library: LocalLibra
         started = true
         runtime.scope.launch { runtime.surface.collect { bind() } }
         runtime.scope.launch { runtime.abLoop.collect { refresh() } }
+        runtime.scope.launch { runtime.queuePaging.collect { refresh() } }
     }
 
     fun setEnabled(value: Boolean) {

@@ -67,6 +67,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   LyricCalibration? _calibration;
   bool _busy = true;
   bool _hasPrevious = false;
+  bool _readFailed = false;
 
   @override
   void initState() {
@@ -75,15 +76,18 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   }
 
   Future<void> _load() async {
+    if (!_busy) setState(() => _busy = true);
     try {
+      _hasPrevious = await _files.hasPreviousLyrics(widget.trackId);
       _selection = await _files.lyricsSelection(widget.trackId);
       _offset = await const EchoLocalSync().lyricsOffset(widget.trackId);
       _calibration = LyricCalibration.fromMap(
         await _files.lyricsCalibration(widget.trackId),
       );
-      _hasPrevious = await _files.hasPreviousLyrics(widget.trackId);
+      _readFailed = _selection != null && _selection!.preview == null;
     } on Exception {
-      if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
+      // 读取失败与未选用歌词不同，不能用显示中的简化歌词覆盖原稿。
+      _readFailed = true;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -315,10 +319,19 @@ class _LyricsManagementState extends State<_LyricsManagement> {
           title: Text(l.searchTrackLyrics),
           onTap: _busy ? null : () => _run(_search),
         ),
-        ListTile(
-          title: Text(l.editTrackLyrics),
-          onTap: _busy ? null : () => _run(_edit),
-        ),
+        if (_readFailed)
+          ListTile(
+            title: Text(l.lyricsReadFailed),
+            trailing: TextButton(
+              onPressed: _busy ? null : _load,
+              child: Text(l.retry),
+            ),
+          )
+        else
+          ListTile(
+            title: Text(l.editTrackLyrics),
+            onTap: _busy ? null : () => _run(_edit),
+          ),
         if (widget.current.any((line) => line.text.trim().isNotEmpty))
           ListTile(
             title: Text(l.shareLyricsCard),

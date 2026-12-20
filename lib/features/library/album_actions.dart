@@ -1,3 +1,5 @@
+import 'package:echo_platform/echo_platform.dart'
+    show LocalAlbumTrackPages, LocalPlaybackQueue;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -42,6 +44,35 @@ Future<void> showAlbumActions(
     ],
   );
   if (action == null || !context.mounted) return;
+  if (catalog is DeviceAlbumCatalog &&
+      catalog.library is LocalAlbumTrackPages &&
+      (action == _AlbumAction.next || action == _AlbumAction.queue)) {
+    final player = PlayerScope.read(context);
+    final idle = player.track == null || player.isRadio || player.isPodcast;
+    final next = action == _AlbumAction.next && !idle;
+    try {
+      final id = (await catalog.resolve(album))?.id;
+      if (!context.mounted) return;
+      if (id == null) {
+        showEchoToast(context, l10n.libraryActionFailed);
+        return;
+      }
+      await const LocalPlaybackQueue().enqueueAlbum(id, next: next);
+      if (context.mounted) {
+        showEchoToast(
+          context,
+          idle
+              ? l10n.loadedTrack(album.title)
+              : next
+              ? l10n.willPlayNext
+              : l10n.addedToQueue,
+        );
+      }
+    } on Exception {
+      if (context.mounted) showEchoToast(context, l10n.libraryActionFailed);
+    }
+    return;
+  }
   final List<Track> tracks;
   try {
     tracks = switch (catalog) {
@@ -83,6 +114,7 @@ Future<void> showAlbumActions(
         queue.first,
         queue,
         albumQueue: true,
+        shuffled: true,
       );
     case _AlbumAction.next || _AlbumAction.queue:
       final player = PlayerScope.read(context);

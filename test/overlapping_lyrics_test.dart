@@ -11,6 +11,47 @@ import 'package:http/testing.dart';
 Duration ms(int value) => Duration(milliseconds: value);
 
 void main() {
+  test('PC 分词省略空格时保留原文和逐字时间，正文不同则退回整行', () {
+    final lines = pcLyricsFromResponse({
+      'kind': 'synced',
+      'offsetMs': -100,
+      'lines': [
+        {
+          'timeMs': 1000,
+          'text': 'Stay  here',
+          'words': [
+            {'startMs': 1000, 'endMs': 1400, 'text': 'Stay'},
+            {'startMs': 1500, 'endMs': 2300, 'text': 'here'},
+          ],
+          'backgroundVocals': [
+            {
+              'timeMs': 1100,
+              'text': 'la la',
+              'words': [
+                {'startMs': 1100, 'text': 'la'},
+                {'startMs': 1400, 'text': 'la'},
+              ],
+            },
+          ],
+        },
+        {
+          'timeMs': 2400,
+          'text': 'Different',
+          'words': [
+            {'startMs': 2400, 'text': 'wrong'},
+          ],
+        },
+      ],
+    });
+    expect(lines.first.words.map((w) => w.text), ['Stay  ', 'here']);
+    expect(lines.first.words.first.end, ms(1300));
+    expect(lines.first.words.last.start, ms(1400));
+    expect(lines[1].words.map((w) => w.text), ['la ', 'la']);
+    expect(lines[1].background, isTrue);
+    expect(lines.last.words, isEmpty);
+    expect(lines.last.text, 'Different');
+  });
+
   test(
     'Echo Link keeps the nested harmony, end times and lyric offset',
     () async {

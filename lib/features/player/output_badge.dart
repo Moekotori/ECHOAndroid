@@ -23,8 +23,7 @@ class OutputBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badge = _badge(context);
-    if (onTap == null) return badge;
+    if (onTap == null) return _badge(context);
     return Semantics(
       container: true,
       button: true,
@@ -34,15 +33,47 @@ class OutputBadge extends StatelessWidget {
       excludeSemantics: true,
       child: Pressable(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: badge,
+        child: LayoutBuilder(
+          builder: (context, box) => box.maxWidth < 56
+              ? SizedBox(
+                  width: 40,
+                  height: 22,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icon ??
+                              (usb
+                                  ? Icons.usb_rounded
+                                  : Icons.smartphone_rounded),
+                          size: 17,
+                          color: EchoColors.of(context).fg,
+                        ),
+                        Icon(
+                          Icons.expand_more_rounded,
+                          size: 13,
+                          color: EchoColors.of(context).fg,
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 22),
+                  child: Align(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: _badge(context, compact: box.maxWidth < 84),
+                  ),
+                ),
         ),
       ),
     );
   }
 
-  Widget _badge(BuildContext context) {
+  Widget _badge(BuildContext context, {bool compact = false}) {
     final c = EchoColors.of(context);
     final content = Row(
       mainAxisSize: MainAxisSize.min,
@@ -55,7 +86,7 @@ class OutputBadge extends StatelessWidget {
         const SizedBox(width: 3),
         Flexible(
           child: Text(
-            label,
+            compact && usb && label.startsWith('USB') ? 'USB' : label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

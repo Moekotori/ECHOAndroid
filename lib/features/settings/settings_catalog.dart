@@ -432,8 +432,11 @@ List<SettingSection> backgroundSections(AppLocalizations l10n) => [
     plain: true,
     rows: [
       BackgroundSetting(label: l10n.customBackground),
-      ToggleSetting('showIntroImage', label: l10n.showIntroImage,
-        visible: (s) => s.text('bgIntroImage').isNotEmpty),
+      ToggleSetting(
+        'showIntroImage',
+        label: l10n.showIntroImage,
+        visible: (s) => s.text('bgIntroImage').isNotEmpty,
+      ),
     ],
   ),
   SettingSection(

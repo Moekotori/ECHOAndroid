@@ -16,7 +16,6 @@ import 'package:echo_mobile/features/lyrics/styles/groove_record.dart';
 import 'package:echo_mobile/features/lyrics/styles/legacy_lyrics_look.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
 import 'package:echo_mobile/features/player/legacy_transport.dart';
-import 'package:echo_mobile/features/player/legacy_player_artwork.dart';
 import 'package:echo_mobile/features/player/scrapbook_artwork.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/player/player_page.dart';

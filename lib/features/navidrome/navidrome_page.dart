@@ -4,6 +4,7 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/page_loader.dart';
 import '../../design/swap.dart';
 import '../../design/stagger.dart';
 import '../../design/cover_art.dart';
@@ -71,6 +72,9 @@ class _NavidromePageState extends State<NavidromePage> {
   Timer? _searchDelay;
   int _generation = 0;
   int? _next;
+  int _scope = 0;
+  final _pageEnds = <int, int?>{};
+  int _songs = 0;
   NavidromeRow? _playlistMetadata;
   String? _playlistRevision;
   bool _playlistMovable = false;
@@ -120,6 +124,8 @@ class _NavidromePageState extends State<NavidromePage> {
   }
 
   Future<void> _load({required bool first}) async {
+    if (!first && (_loading || _next == null)) return;
+    if (first) _scope++;
     final generation = ++_generation;
     final offset = first ? 0 : _next!;
     setState(() {
@@ -128,6 +134,8 @@ class _NavidromePageState extends State<NavidromePage> {
       if (first) {
         _rows.clear();
         _starred.clear();
+        _pageEnds.clear();
+        _songs = 0;
         _next = null;
       }
     });
@@ -149,7 +157,11 @@ class _NavidromePageState extends State<NavidromePage> {
       setState(() {
         _reveal.mark(_rows.length);
         _rows.addAll(page.entries);
-        _next = page.nextOffset;
+        _next = page.nextOffset != null && page.nextOffset! > offset
+            ? page.nextOffset
+            : null;
+        _songs += page.entries.where((row) => row.song != null).length;
+        _pageEnds[_songs] = _next;
         _playlistMetadata = page.playlist;
         _playlistRevision = page.revision;
         _playlistMovable = page.movable;
@@ -173,6 +185,8 @@ class _NavidromePageState extends State<NavidromePage> {
               _view = NavidromeView.offline;
               _rows.addAll(offline.entries);
               _next = offline.nextOffset;
+              _songs = offline.entries.where((row) => row.song != null).length;
+              _pageEnds[_songs] = _next;
             });
             return;
           }
@@ -193,6 +207,7 @@ class _NavidromePageState extends State<NavidromePage> {
     if (query == _query) return;
     _searchDelay?.cancel();
     _query = query;
+    _scope++;
     _generation++;
     setState(() {
       _rows.clear();
@@ -246,16 +261,18 @@ class _NavidromePageState extends State<NavidromePage> {
     if (_view == NavidromeView.offlineGroup) {
       _change(() async {
         final start = row.index > 400 ? row.index - 400 : 0;
-        final songs = await widget.library.offlineQueue(
+        final scope = _scope;
+        final page = await widget.library.offlineQueuePage(
           _source,
           widget.parent!.key,
           start,
         );
-        if (!mounted) return;
+        if (!mounted || scope != _scope) return;
+        final songs = page.entries;
         final index = songs.indexWhere(
           (item) => item.index == row.index && item.key == row.key,
         );
-        if (index >= 0) _playRows(songs, index, entireQueue: true);
+        if (index >= 0) _playRows(songs, index, page.nextOffset);
       });
       return;
     }
@@ -264,7 +281,7 @@ class _NavidromePageState extends State<NavidromePage> {
     if (collection &&
         (_next != null || songs.length > NavidromeLibrary.playbackQueueLimit)) {
       _change(() async {
-        final generation = _generation;
+        final scope = _scope;
         final revision = _playlistRevision;
         final page = await widget.library.page(
           _source,
@@ -272,7 +289,7 @@ class _NavidromePageState extends State<NavidromePage> {
           key: widget.parent!.key,
           queueIndex: row.index,
         );
-        if (!mounted || generation != _generation) return;
+        if (!mounted || scope != _scope) return;
         final queue = page.entries
             .where((entry) => entry.song != null)
             .toList();
@@ -285,18 +302,22 @@ class _NavidromePageState extends State<NavidromePage> {
             code: _playlist ? 'navidromePlaylistChanged' : 'folderMissing',
           );
         }
-        _playRows(queue, index, entireQueue: true);
+        _playRows(queue, index, page.nextOffset);
       });
       return;
     }
-    _playRows(songs, songs.indexOf(row), entireQueue: collection);
+    final index = songs.indexOf(row);
+    if (index < 0) return;
+    if (collection) {
+      _playRows(songs, index, null);
+      return;
+    }
+    final start = songs.length <= 200 ? 0 : (index - 50).clamp(0, index);
+    final end = _pageEnds.keys.lastWhere((end) => end <= start + 200);
+    _playRows(songs.sublist(start, end), index - start, _pageEnds[end]);
   }
 
-  void _playRows(
-    List<NavidromeRow> songs,
-    int index, {
-    bool entireQueue = false,
-  }) {
+  void _playRows(List<NavidromeRow> songs, int index, int? next) {
     if (index < 0) return;
     context
         .getInheritedWidgetOfExactType<ConnectedDevice>()
@@ -313,7 +334,18 @@ class _NavidromePageState extends State<NavidromePage> {
           ),
       ],
       index,
-      entireQueue: entireQueue,
+      entireQueue: true,
+      continuation: next == null
+          ? null
+          : {
+              'view': _view.name,
+              'key': ?widget.parent?.key,
+              'folder': ?_folder,
+              'query': _query,
+              'sort': _sort.name,
+              'revision': ?_playlistRevision,
+              'cursor': next,
+            },
     );
   }
 
@@ -1078,12 +1110,9 @@ class _NavidromePageState extends State<NavidromePage> {
       );
     }
     if (_next != null) {
-      return Center(
-        key: const ValueKey('more'),
-        child: TextButton(
-          onPressed: () => _load(first: false),
-          child: Text(context.l10n.cloudLoadMore),
-        ),
+      return PageLoader(
+        key: ValueKey((_generation, _next)),
+        load: () => _load(first: false),
       );
     }
     return _rows.isEmpty

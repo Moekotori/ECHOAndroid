@@ -83,21 +83,34 @@ planCollectionDownload({
   );
 }
 
-Future<void> indexCollectionDownloads(LocalMusicLibrary library) async {
+/// The new MediaStore entries may have arrived after the current scan took its snapshot.
+/// Subscribe before starting, then check the active ID again if the native side was busy.
+Future<void> indexCollectionDownloads(
+  LocalMusicLibrary library, {
+  bool waitForCompletion = true,
+}) async {
   if (!await library.hasAudioAccess() && !await library.requestAudioAccess()) {
     return;
   }
   final finished = <String>{};
   Completer<void>? completed;
   String? waitingFor;
-  final subscription = library.scanProgress.listen((scan) {
-    if (!scan.isFinished || scan.id == null) return;
-    finished.add(scan.id!);
-    final signal = completed;
-    if (scan.id == waitingFor && signal != null && !signal.isCompleted) {
-      signal.complete();
-    }
-  });
+  final subscription = library.scanProgress.listen(
+    (scan) {
+      if (!scan.isFinished || scan.id == null) return;
+      finished.add(scan.id!);
+      final signal = completed;
+      if (scan.id == waitingFor && signal != null && !signal.isCompleted) {
+        signal.complete();
+      }
+    },
+    onError: (Object error, StackTrace stack) {
+      final signal = completed;
+      if (signal != null && !signal.isCompleted) {
+        signal.completeError(error, stack);
+      }
+    },
+  );
   Future<void> waitForScan(LocalScanSnapshot scan) async {
     final id = scan.id;
     if (scan.isFinished || id == null || finished.contains(id)) return;
@@ -121,8 +134,10 @@ Future<void> indexCollectionDownloads(LocalMusicLibrary library) async {
       if (active.isScanning) await waitForScan(active);
       started = await library.startScan();
     }
-    await waitForScan(started);
+    if (waitForCompletion) await waitForScan(started);
   } finally {
-    await subscription.cancel();
+    // This is a shared broadcast. Detach our listener without waiting for
+    // platform channel cleanup, which belongs to the library.
+    unawaited(subscription.cancel());
   }
 }

@@ -11,6 +11,20 @@ import io.flutter.plugin.common.MethodCall
 internal class LocalPlaybackQueue {
     var revision = 0L
         private set
+    private var orderRevision = 0L
+    private var lastTimeline: java.lang.ref.WeakReference<androidx.media3.common.Timeline>? = null
+
+    // Timeline snapshots are immutable. A new engine timeline can change shuffle
+    // order without a change to the controller's playlist or current item.
+    fun shuffleRevision(engine: Player?): Long? {
+        if (engine?.shuffleModeEnabled != true) return null
+        val timeline = engine.currentTimeline
+        if (timeline !== lastTimeline?.get()) {
+            lastTimeline = java.lang.ref.WeakReference(timeline)
+            orderRevision++
+        }
+        return orderRevision
+    }
 
     fun changed() {
         revision++
@@ -32,10 +46,11 @@ internal class LocalPlaybackQueue {
         return order
     }
 
-    fun snapshot(player: Player, engine: Player? = null): Map<String, Any?> = mapOf(
+    fun snapshot(player: Player, engine: Player? = null, knownRevision: Long? = null): Map<String, Any?> = mapOf(
         "revision" to revision,
+        "shuffleRevision" to shuffleRevision(engine),
         "shuffleOrder" to shuffleOrder(player, engine),
-        "items" to List(player.mediaItemCount) { index ->
+        "items" to if (knownRevision == revision) null else List(player.mediaItemCount) { index ->
             val item = player.getMediaItemAt(index)
             val data = item.mediaMetadata
             mapOf(
@@ -47,17 +62,17 @@ internal class LocalPlaybackQueue {
                 "artist" to data.artist?.toString(),
                 "album" to data.albumTitle?.toString(),
                 "durationMs" to (data.durationMs ?: 0L),
-                "hasArtwork" to (data.artworkUri != null),
+                "hasArtwork" to (data.artworkUri != null || localArtworkTrack(item.mediaId)),
             )
         },
     )
 
     /** Bounded preview for the player surface. The full timeline is read only by the queue sheet. */
-    fun upcoming(player: Player): List<Map<String, String?>> {
+    fun upcoming(player: Player, paging: Boolean = false): List<Map<String, String?>> {
         val count = player.mediaItemCount
         val current = player.currentMediaItemIndex
         if (current !in 0 until count || player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return emptyList()
-        val remaining = if (player.repeatMode == Player.REPEAT_MODE_ALL) count - 1 else count - current - 1
+        val remaining = if (!paging && player.repeatMode == Player.REPEAT_MODE_ALL) count - 1 else count - current - 1
         return List(minOf(8, remaining)) { offset ->
             val item = player.getMediaItemAt((current + offset + 1) % count)
             mapOf("id" to item.mediaId, "title" to item.mediaMetadata.title?.toString(), "artist" to item.mediaMetadata.artist?.toString())

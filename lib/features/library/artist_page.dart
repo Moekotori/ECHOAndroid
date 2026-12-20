@@ -88,12 +88,22 @@ class ArtistPage extends StatefulWidget {
     required this.source,
     required this.artist,
     this.heroTag,
+    this.totalTracks,
+    this.onPlayTrack,
+    this.onSearch,
+    this.onRetry,
+    this.searchPending = false,
+    this.loading = false,
   });
 
   final LibraryCatalog catalog;
   final LibrarySource source;
   final ArtistSummary artist;
   final Object? heroTag;
+  final int? totalTracks;
+  final ValueChanged<int>? onPlayTrack;
+  final VoidCallback? onSearch, onRetry;
+  final bool searchPending, loading;
 
   @override
   State<ArtistPage> createState() => _ArtistPageState();
@@ -114,23 +124,34 @@ class _ArtistPageState extends State<ArtistPage> {
   ArtistSummary get _artist => widget.artist;
   List<Track> get _tracks => _artist.tracks;
 
-  /// 有播放记录的曲目按次数排前；都没播过时不单列。
-  late final _top = () {
+  bool get _partial => widget.loading || widget.onRetry != null;
+  bool get _truncated =>
+      !_partial && (widget.totalTracks ?? 0) > _tracks.length;
+  late List<Track> _top;
+  late List<Album> _albums;
+  late List<String> _albumTitles;
+  late Duration _total;
+
+  void _summarize() {
     final played = _tracks.where((t) => t.playCount > 0).toList()
       ..sort((a, b) => b.playCount.compareTo(a.playCount));
-    return played.take(_topCount).toList();
-  }();
+    _top = played.take(_topCount).toList();
+    _albums = [..._artist.albums]
+      ..sort((a, b) => (b.year ?? -1).compareTo(a.year ?? -1));
+    _albumTitles = [for (final album in _albums) album.title];
+    _total = _tracks.fold(Duration.zero, (s, t) => s + t.duration);
+  }
 
-  /// 专辑按年份新到旧，无年份的放最后。
-  late final _albums = [..._artist.albums]
-    ..sort((a, b) => (b.year ?? -1).compareTo(a.year ?? -1));
-  late final _albumTitles = [for (final album in _albums) album.title];
-
-  late final _total = _tracks.fold(Duration.zero, (s, t) => s + t.duration);
+  @override
+  void didUpdateWidget(ArtistPage old) {
+    super.didUpdateWidget(old);
+    if (_artist != old.artist) _summarize();
+  }
 
   @override
   void initState() {
     super.initState();
+    _summarize();
     _scroll.addListener(() {
       _offset.value = _scroll.offset;
       _frost.update(_scroll.offset);
@@ -182,7 +203,8 @@ class _ArtistPageState extends State<ArtistPage> {
               SliverToBoxAdapter(child: SizedBox(height: heroTop + 8)),
               SliverToBoxAdapter(
                 child: ArtistAbout(
-                  name: _artist.group.name,
+                  // 专辑线索齐全后只查一次简介。
+                  name: _partial ? '' : _artist.group.name,
                   albums: _albumTitles,
                   heading: (context, portrait) => CollectionHeading(
                     landscape: landscape,
@@ -197,14 +219,25 @@ class _ArtistPageState extends State<ArtistPage> {
                       order: 2,
                       child: _Heading(
                         artist: _artist,
-                        albums: _albums.length,
+                        trackCount: widget.totalTracks ?? _tracks.length,
+                        partial: _partial,
                         total: _total,
                       ),
                     ),
                   ),
                 ),
               ),
-              if (_top.isNotEmpty) ...[
+              if (widget.onRetry != null)
+                SliverToBoxAdapter(
+                  child: Center(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: Text(context.l10n.retry),
+                      onPressed: widget.onRetry,
+                    ),
+                  ),
+                ),
+              if (!_partial && _top.isNotEmpty) ...[
                 SliverToBoxAdapter(
                   child: StaggerIn(
                     order: order++,
@@ -232,7 +265,9 @@ class _ArtistPageState extends State<ArtistPage> {
               ...[
                 SliverToBoxAdapter(
                   child: SectionHeader(
-                    title: context.l10n.albumListCount(_albums.length),
+                    title: _partial || _truncated
+                        ? context.l10n.albums
+                        : context.l10n.albumListCount(_albums.length),
                     expanded: _albumsOpen,
                     onToggle: () => setState(() => _albumsOpen = !_albumsOpen),
                   ),
@@ -265,7 +300,11 @@ class _ArtistPageState extends State<ArtistPage> {
               ],
               SliverToBoxAdapter(
                 child: SectionHeader(
-                  title: context.l10n.allTracksCount(_tracks.length),
+                  title: _truncated
+                      ? context.l10n.trackCount(_tracks.length)
+                      : context.l10n.allTracksCount(
+                          widget.totalTracks ?? _tracks.length,
+                        ),
                   expanded: _tracksOpen,
                   onToggle: () => setState(() => _tracksOpen = !_tracksOpen),
                 ),
@@ -281,7 +320,13 @@ class _ArtistPageState extends State<ArtistPage> {
                       track: t,
                       isCurrent: player.track == t,
                       playing: player.playing,
-                      onTap: () => _tapTrack(player, t, _tracks),
+                      onTap: () {
+                        if (widget.onPlayTrack == null || player.track == t) {
+                          _tapTrack(player, t, _tracks);
+                        } else {
+                          widget.onPlayTrack!(i);
+                        }
+                      },
                       onMore: () => showTrackMenu(
                         context,
                         track: t,
@@ -299,6 +344,17 @@ class _ArtistPageState extends State<ArtistPage> {
                   },
                 ),
               ],
+              if (_tracksOpen && _partial)
+                SliverToBoxAdapter(
+                  child: widget.onRetry != null
+                      ? Center(
+                          child: TextButton(
+                            onPressed: widget.onRetry,
+                            child: Text(context.l10n.retry),
+                          ),
+                        )
+                      : const LinearProgressIndicator(),
+                ),
               SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 24)),
             ],
           ),
@@ -342,16 +398,27 @@ class _ArtistPageState extends State<ArtistPage> {
                           ),
                         ),
                       ),
-                      EchoIconButton(
-                        icon: Icons.search_rounded,
-                        label: context.l10n.searchLibrary,
-                        onTap: () => openTrackSearch(
-                          context,
-                          _artist.displayName(context.l10n),
-                          _tracks,
-                          widget.source,
+                      if (widget.searchPending)
+                        const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      else
+                        EchoIconButton(
+                          icon: Icons.search_rounded,
+                          label: context.l10n.searchLibrary,
+                          onTap:
+                              widget.onSearch ??
+                              () => openTrackSearch(
+                                context,
+                                _artist.displayName(context.l10n),
+                                _tracks,
+                                widget.source,
+                              ),
                         ),
-                      ),
                       const SizedBox(width: 8),
                     ],
                   ),
@@ -411,21 +478,29 @@ class _Avatar extends StatelessWidget {
 class _Heading extends StatelessWidget {
   const _Heading({
     required this.artist,
-    required this.albums,
+    required this.trackCount,
+    required this.partial,
     required this.total,
   });
   final ArtistSummary artist;
-  final int albums;
+  final int trackCount;
+  final bool partial;
   final Duration total;
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final stats = [
-      ('$albums', context.l10n.albums),
-      ('${artist.tracks.length}', context.l10n.tracks),
-      (formatSpan(total, context.l10n), context.l10n.duration),
-      if (artist.plays > 0) ('${artist.plays}', context.l10n.playsLabel),
+      if (partial || trackCount == artist.tracks.length)
+        (partial ? '…' : '${artist.albums.length}', context.l10n.albums),
+      ('$trackCount', context.l10n.tracks),
+      if (partial || trackCount == artist.tracks.length)
+        (
+          partial ? '…' : formatSpan(total, context.l10n),
+          context.l10n.duration,
+        ),
+      if (!partial && artist.plays > 0)
+        ('${artist.plays}', context.l10n.playsLabel),
     ];
     final lead = CollectionHeading.leading(context);
     return Padding(
@@ -451,42 +526,45 @@ class _Heading extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-          Row(
-            mainAxisSize: lead ? MainAxisSize.min : MainAxisSize.max,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < stats.length; i++) ...[
-                if (i > 0)
-                  Container(
-                    width: 1,
-                    height: 22,
-                    margin: const EdgeInsets.symmetric(horizontal: 16),
-                    color: c.hair,
-                  ),
-                Column(
-                  crossAxisAlignment: lead
-                      ? CrossAxisAlignment.start
-                      : CrossAxisAlignment.center,
-                  children: [
-                    Text(
-                      stats[i].$1,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -.3,
-                        color: c.fg,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < stats.length; i++) ...[
+                  if (i > 0)
+                    Container(
+                      width: 1,
+                      height: 22,
+                      margin: const EdgeInsets.symmetric(horizontal: 16),
+                      color: c.hair,
+                    ),
+                  Column(
+                    crossAxisAlignment: lead
+                        ? CrossAxisAlignment.start
+                        : CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        stats[i].$1,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.3,
+                          color: c.fg,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      stats[i].$2,
-                      style: TextStyle(fontSize: 11, color: c.fg3),
-                    ),
-                  ],
-                ),
+                      const SizedBox(height: 1),
+                      Text(
+                        stats[i].$2,
+                        style: TextStyle(fontSize: 11, color: c.fg3),
+                      ),
+                    ],
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ],
       ),

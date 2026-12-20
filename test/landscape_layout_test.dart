@@ -13,6 +13,7 @@ import 'package:echo_mobile/features/player/player_landscape.dart';
 import 'package:echo_mobile/features/player/player_page.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/preview/sample_library.dart';
+import 'package:echo_mobile/l10n/localization.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -145,7 +146,10 @@ void main() {
     await tester.enterText(address, '192.168.1.20:26789');
     tester.view.viewInsets = const FakeViewPadding(bottom: 205);
     await tester.pump();
-    final submit = find.text('查找设备');
+    final submit = find.descendant(
+      of: find.byKey(const ValueKey('actions')),
+      matching: find.text(tester.element(address).l10n.connect),
+    );
     await tester.ensureVisible(submit);
     await tester.pump();
     expect(submit.hitTestable(), findsOneWidget);

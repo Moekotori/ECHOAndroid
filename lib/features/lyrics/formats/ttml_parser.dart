@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show mergeSort;
+
 import '../lyric_line.dart';
 import 'lyrics_markup.dart';
 import 'parsed_lyrics.dart';
@@ -8,10 +10,13 @@ import 'parsed_lyrics.dart';
 /// 移植自 ECHOAndroid `EchoTtmlParser`（AGPL-3.0）。原版用 DOM 解析；这里自带一个只认
 /// 元素、属性、文本和 CDATA 的小读取器，拒绝 DOCTYPE 与实体声明。
 abstract final class TtmlParser {
-  static bool looksLike(String t) {
-    final l = t.toLowerCase();
-    return l.contains('<tt') || (l.contains('<p ') && l.contains('begin='));
-  }
+  static final _rootTag = RegExp(
+    r'<(?:[\w.-]+:)?tt(?:\s|>)',
+    caseSensitive: false,
+  );
+
+  static bool looksLike(String t) =>
+      _rootTag.hasMatch(t) || (t.contains('<p ') && t.contains('begin='));
 
   static ParsedLyrics parse(String text) {
     if (text.contains('<!DOCTYPE') || text.contains('<!ENTITY')) {
@@ -26,65 +31,134 @@ abstract final class TtmlParser {
       final key = meta.attr('key');
       if (key.isNotEmpty) metadata[key] = meta.attr('value');
     }
-    // 部分 TTML 将译文和音译放在 head 中，通过 for 引用正文的 key。
-    final extras = <String, List<LyricAlternate>>{};
-    for (final track in root.descendants()) {
-      final role = switch (track.tag) {
-        'translation' => 'translation',
-        'transliteration' => 'romanization',
-        _ => null,
-      };
-      if (role == null) continue;
-      for (final item in track.descendants()) {
-        final key = item.attr('for');
-        if (key.isEmpty) continue;
-        final value = item.text().trim();
-        if (value.isEmpty) continue;
-        final lang = item.attr('lang').isEmpty
-            ? track.attr('lang')
-            : item.attr('lang');
-        (extras[key] ??= []).add(
-          LyricAlternate(role, value, language: lang.isEmpty ? null : lang),
-        );
+    final extras = _annotations(root);
+    Iterable<LyricAlternate> annotationsFor(_Element element) sync* {
+      for (final key in {element.attr('key'), element.attr('id')}) {
+        if (key.isNotEmpty) yield* extras[key] ?? const [];
       }
     }
+
     final lines = <LyricLine>[];
     for (final p in root.descendants().where((e) => e.tag == 'p')) {
-      final key = p.attr('key').isEmpty ? p.attr('id') : p.attr('key');
-      final line = _line(p, extras: extras[key] ?? const []);
+      final begin = _clock(p.attr('begin')) ?? _firstSungStart(p);
+      final finish = _end(p, begin);
+      final line = _line(
+        p,
+        start: begin,
+        end: finish,
+        background: p.roles.contains('x-bg'),
+        extras: annotationsFor(p),
+      );
       if (line != null) lines.add(line);
-      for (final voice in p.descendants().where(
-        (e) => e.roles.contains('x-bg'),
-      )) {
+      for (final voice in _backingVoices(p)) {
+        final start =
+            _clock(voice.attr('begin')) ?? _firstSungStart(voice) ?? begin;
         final background = _line(
           voice,
+          start: start,
+          end: _end(voice, start),
           background: true,
           inheritedSpeaker: p.attr('agent'),
-          parentStart: line?.at.inMilliseconds ?? _clock(p.attr('begin')),
-          parentEnd: line?.end?.inMilliseconds ?? _clock(p.attr('end')),
+          parentEnd: finish,
+          extras: annotationsFor(voice),
         );
         if (background != null) lines.add(background);
       }
     }
-    lines.sort((a, b) => a.at.compareTo(b.at));
+    // 纯文本 TTML 仍然可读，混合文件里的无轴行不能抢占播放时钟。
+    final synced = lines.any((line) => !line.at.isNegative);
+    if (synced) {
+      lines.removeWhere((line) => line.at.isNegative);
+      mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
+    }
     return ParsedLyrics(
-      format: LyricsFormat.ttml,
+      format: !synced && lines.isNotEmpty
+          ? LyricsFormat.plain
+          : LyricsFormat.ttml,
       lines: lines,
       metadata: metadata,
     );
   }
 
-  static Iterable<int> _starts(_Element parent) sync* {
+  // 文件头的标识、语言和类型有时标在 text 上，有时标在外层轨道上。
+  static Map<String, List<LyricAlternate>> _annotations(_Element root) {
+    final extras = <String, List<LyricAlternate>>{};
+    void collect(_Element e, String role, String target, String language) {
+      final kind = [
+        e.tag,
+        e.attr('role'),
+        e.attr('type'),
+      ].join(' ').toLowerCase();
+      if (kind.contains('roman') || kind.contains('transliteration')) {
+        role = 'romanization';
+      } else if (kind.contains('translation') || kind.contains('subtitle')) {
+        role = 'translation';
+      }
+      for (final name in const ['for', 'target', 'key']) {
+        final value = e.attr(name).trim();
+        if (value.isNotEmpty) {
+          target = value.startsWith('#') ? value.substring(1) : value;
+          break;
+        }
+      }
+      if (e.attr('lang').isNotEmpty) language = e.attr('lang');
+      final direct =
+          e.attr('for').isNotEmpty &&
+          role.isNotEmpty &&
+          !e.children.whereType<_Element>().any((child) => child.tag == 'text');
+      if (target.isNotEmpty && (e.tag == 'text' || direct)) {
+        final value = e.annotationText();
+        if (value.isNotEmpty) {
+          (extras[target] ??= []).add(
+            LyricAlternate(
+              role.isEmpty ? 'translation' : role,
+              value,
+              language: language.isEmpty ? null : language,
+            ),
+          );
+        }
+        return;
+      }
+      for (final child in e.children.whereType<_Element>()) {
+        collect(child, role, target, language);
+      }
+    }
+
+    for (final head in root.descendants().where((e) => e.tag == 'head')) {
+      collect(head, '', '', '');
+    }
+    return extras;
+  }
+
+  static Iterable<_Element> _backingVoices(_Element parent) sync* {
     for (final child in parent.children.whereType<_Element>()) {
-      if (child.roles.any(_secondary.contains)) continue;
-      final start = _clock(child.attr('begin'));
-      if (start != null) yield start;
-      yield* _starts(child);
+      if (child.roles.contains('x-bg')) yield child;
+      if (!child.roles.any(_annotationsOnly.contains)) {
+        yield* _backingVoices(child);
+      }
     }
   }
 
-  static const _secondary = {
-    'x-bg',
+  // 无行首时只统计当前声部实际唱出的文字，忽略空标签和注释的时间。
+  static int? _firstSungStart(_Element parent, [int? inherited]) {
+    int? first;
+    for (final child in parent.children) {
+      int? time;
+      if (child is _Element) {
+        if (child.roles.contains('x-bg') ||
+            child.roles.any(_annotationsOnly.contains)) {
+          continue;
+        }
+        time = _firstSungStart(child, _clock(child.attr('begin')) ?? inherited);
+      } else if (child is _Text && child.value.trim().isNotEmpty) {
+        time = inherited;
+      }
+      if (time != null && (first == null || time < first)) first = time;
+    }
+    return first;
+  }
+
+  static const _annotationsOnly = {
     'x-translation',
     'x-roman',
     'x-romanization',
@@ -94,16 +168,12 @@ abstract final class TtmlParser {
     _Element p, {
     bool background = false,
     String inheritedSpeaker = '',
-    int? parentStart,
+    required int? start,
+    required int? end,
     int? parentEnd,
-    List<LyricAlternate> extras = const [],
+    required Iterable<LyricAlternate> extras,
   }) {
-    final start =
-        _clock(p.attr('begin')) ??
-        _starts(p).fold<int?>(null, (a, b) => a == null || b < a ? b : a) ??
-        parentStart;
-    if (start == null) return null;
-    final end = _end(p, start);
+    final at = start == null ? LyricLine.untimed : ms(start);
     final agent = p.attr('agent');
     final speaker = agent.isNotEmpty
         ? agent
@@ -113,32 +183,28 @@ abstract final class TtmlParser {
     final words = <_Word>[];
     var timed = false;
     final full = StringBuffer();
-    String? translation, romanization;
     final alternates = <LyricAlternate>[];
+    final seen = <(String, String, String?)>{};
+    void add(LyricAlternate entry) {
+      if (entry.text.isNotEmpty &&
+          seen.add((entry.role, entry.text, entry.language))) {
+        alternates.add(entry);
+      }
+    }
 
     void visit(_Node node, int? ws, int? we) {
       if (node is _Element) {
         final roles = node.roles;
         if (roles.contains('x-bg')) return;
-        if (roles.any(_secondary.contains)) {
-          final v = node.text().trim();
-          if (v.isNotEmpty) {
-            final lang = node.attr('lang');
-            alternates.add(
-              LyricAlternate(
-                roles.contains('x-translation')
-                    ? 'translation'
-                    : 'romanization',
-                v,
-                language: lang.isEmpty ? null : lang,
-              ),
-            );
-            if (roles.contains('x-translation')) {
-              translation ??= v;
-            } else {
-              romanization ??= v;
-            }
-          }
+        if (roles.any(_annotationsOnly.contains)) {
+          final lang = node.attr('lang');
+          add(
+            LyricAlternate(
+              roles.contains('x-translation') ? 'translation' : 'romanization',
+              node.annotationText(),
+              language: lang.isEmpty ? null : lang,
+            ),
+          );
           return;
         }
         if (node.tag == 'br') {
@@ -146,8 +212,9 @@ abstract final class TtmlParser {
           if (words.isNotEmpty) words.last.text += '\n';
           return;
         }
-        final b = _clock(node.attr('begin')) ?? ws;
-        final e = _end(node, b ?? start) ?? we;
+        final ownStart = _clock(node.attr('begin'));
+        final b = ownStart ?? ws;
+        final e = _end(node, b ?? start) ?? (ownStart == null ? we : null);
         for (final c in node.children) {
           visit(c, b, e);
         }
@@ -164,7 +231,7 @@ abstract final class TtmlParser {
         } else if (words.isNotEmpty) {
           words.last.text += v;
         } else {
-          words.add(_Word(start, null, v));
+          words.add(_Word(start ?? 0, null, v));
         }
       }
     }
@@ -174,28 +241,25 @@ abstract final class TtmlParser {
     }
     final text = full.toString().trim();
     if (text.isEmpty) return null;
-    for (final extra in extras) {
-      if (alternates.any(
-        (a) =>
-            a.role == extra.role &&
-            a.text == extra.text &&
-            a.language == extra.language,
-      ))
-        continue;
-      alternates.add(extra);
-      if (extra.role == 'translation') {
-        translation ??= extra.text;
-      } else {
-        romanization ??= extra.text;
-      }
-    }
-    if (!timed) {
-      final until =
-          end ?? (parentEnd != null && parentEnd > start ? parentEnd : null);
+    extras.forEach(add);
+    final translation = alternates
+        .where((a) => a.role == 'translation')
+        .firstOrNull
+        ?.text;
+    final romanization = alternates
+        .where((a) => a.role == 'romanization')
+        .firstOrNull
+        ?.text;
+    final wordEnd = words.lastOrNull?.end;
+    final until = end ?? (background ? wordEnd ?? parentEnd : null);
+    final finish = until != null && start != null && until > start
+        ? ms(until)
+        : null;
+    if (!timed || start == null) {
       return LyricLine(
-        ms(start),
+        at,
         text,
-        end: until == null ? null : ms(until),
+        end: finish,
         speaker: speaker,
         background: background,
         alternates: alternates,
@@ -207,7 +271,7 @@ abstract final class TtmlParser {
     words.first.text = words.first.text.trimLeft();
     words.last.text = words.last.text.trimRight();
     return LyricLine.timed(
-      ms(start),
+      at,
       [
         for (final w in words)
           if (w.text.isNotEmpty)
@@ -217,7 +281,7 @@ abstract final class TtmlParser {
               end: w.end == null ? null : ms(w.end!),
             ),
       ],
-      end: end == null ? null : ms(end),
+      end: finish,
       speaker: speaker,
       background: background,
       alternates: alternates,
@@ -226,27 +290,31 @@ abstract final class TtmlParser {
     );
   }
 
-  static int? _end(_Element e, int start) =>
-      _clock(e.attr('end')) ??
-      switch (_clock(e.attr('dur'))) {
-        final d? => start + d,
-        null => null,
-      };
+  static int? _end(_Element e, int? start) {
+    final end = _clock(e.attr('end'));
+    if (end != null && (start == null || end > start)) return end;
+    final dur = _clock(e.attr('dur'));
+    return start != null && dur != null && dur > 0 ? start + dur : null;
+  }
+
+  // 拆开小数部分，避免 1.001 秒经浮点截断变成 1000 毫秒。
+  static final _time = RegExp(
+    r'^(?:(?:(\d{1,3}):)?(\d{1,3}):)?(\d{1,9})(?:\.(\d+))?s?$',
+  );
 
   static int? _clock(String raw) {
     final v = raw.trim();
     if (v.isEmpty) return null;
     if (v.endsWith('ms')) {
       final n = double.tryParse(v.substring(0, v.length - 2));
-      return n == null ? null : safeMs(n);
+      return n == null || !n.isFinite || n < 0 ? null : safeMs(n);
     }
-    if (v.endsWith('s')) {
-      final n = double.tryParse(v.substring(0, v.length - 1));
-      return n == null ? null : safeMs(n * 1000);
-    }
-    final parts = v.split(':').map(double.tryParse).toList();
-    if (parts.isEmpty || parts.length > 3 || parts.contains(null)) return null;
-    return safeMs(parts.fold<double>(0, (s, n) => s * 60 + n!) * 1000);
+    final m = _time.firstMatch(v.startsWith('.') ? '0$v' : v);
+    if (m == null) return null;
+    return int.parse(m[1] ?? '0') * 3600000 +
+        int.parse(m[2] ?? '0') * 60000 +
+        int.parse(m[3]!) * 1000 +
+        fractionMs(m[4] ?? '');
   }
 }
 
@@ -286,8 +354,26 @@ class _Element extends _Node {
     }
   }
 
-  String text() =>
-      children.map((c) => c is _Text ? c.value : (c as _Element).text()).join();
+  String annotationText() {
+    final out = StringBuffer();
+    void write(_Element e) {
+      for (final c in e.children) {
+        if (c is _Text) {
+          if (c.value.trim().isEmpty && c.value.contains('\n')) continue;
+          out.write(c.value.replaceAll(_space, ' '));
+        } else if (c is _Element) {
+          if (c.tag == 'br') {
+            out.writeln();
+          } else if (!c.roles.contains('x-bg')) {
+            write(c);
+          }
+        }
+      }
+    }
+
+    write(this);
+    return out.toString().trim();
+  }
 }
 
 /// 只够读歌词 TTML 的 XML 读取器：元素、属性、文本、CDATA，跳过注释和处理指令。

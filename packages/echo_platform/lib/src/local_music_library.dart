@@ -1,9 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'local_music_models.dart';
 import 'local_track_lyrics.dart';
 import 'local_track_tags.dart';
+
+/// Direct offsets keep the last track reachable without decoding an entire album.
+abstract interface class LocalAlbumTrackPages {
+  Future<({LocalTrackPage page, Duration duration})> albumTrackPage(
+    String albumId, {
+    required int offset,
+    required int limit,
+  });
+}
 
 /// Local scanning and catalog access. Platform implementations own media grants.
 abstract interface class LocalMusicLibrary {
@@ -13,7 +24,7 @@ abstract interface class LocalMusicLibrary {
       ? _AndroidLocalMusicLibrary.instance
       : null;
 
-  /// Broadcasts the native scan status. Use [latestScan] when joining an active subscription.
+  /// Broadcasts native scan status. Use [latestScan] when joining an active subscription.
   Stream<LocalScanSnapshot> get scanProgress;
 
   Future<LocalScanSnapshot> latestScan();
@@ -105,9 +116,41 @@ abstract interface class LocalMusicLibrary {
   });
 }
 
+extension LocalScanState on LocalMusicLibrary {
+  /// The run already received by another page on this engine, if any.
+  /// Subscribe first so a new event cannot slip between the read and the listener.
+  LocalScanSnapshot? get activeScan => switch (this) {
+    _AndroidLocalMusicLibrary library => library._running,
+    _ => null,
+  };
+}
+
 /// Windows for search lists that only need to know whether more rows exist.
 extension LocalMusicSearch on LocalMusicLibrary {
   bool get supportsLyricSearch => this is _AndroidLocalMusicLibrary;
+
+  /// 只取消滚动经过的窗口，播放、扫描和用户主动定位不共用取消信号。
+  Future<LocalTrackPage> visibleTrackWindow({
+    required String query,
+    required Map<String, Object?> browse,
+    required int offset,
+    required int limit,
+    required Future<void> abort,
+  }) async {
+    if (this is! _AndroidLocalMusicLibrary) {
+      return tracks(query: query, browse: browse, offset: offset, limit: limit);
+    }
+    return LocalTrackPage.fromMap(
+      await _searchWindow(
+        'tracks',
+        query,
+        offset,
+        limit,
+        abort,
+        browse: browse,
+      ),
+    );
+  }
 
   /// Zero-based position under the same ordering as tracks. -1 means absent.
   /// Hosts without a locator return null so the caller can use regular pages.
@@ -204,8 +247,9 @@ extension LocalMusicSearch on LocalMusicLibrary {
     String query,
     int offset,
     int limit,
-    Future<void> abort,
-  ) async {
+    Future<void> abort, {
+    Map<String, Object?>? browse,
+  }) async {
     final id = ++_requestId;
     var pending = true;
     abort.then<void>((_) {
@@ -221,6 +265,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
           .invokeMapMethod<Object?, Object?>(method, {
             'id': id,
             'query': query,
+            'browse': ?browse,
             'offset': offset,
             'limit': limit,
           });
@@ -232,22 +277,51 @@ extension LocalMusicSearch on LocalMusicLibrary {
   }
 }
 
-final class _AndroidLocalMusicLibrary implements LocalMusicLibrary {
+final class _AndroidLocalMusicLibrary
+    implements LocalMusicLibrary, LocalAlbumTrackPages {
   static final instance = _AndroidLocalMusicLibrary();
   static const _methods = MethodChannel('app.echo.platform/library');
   static const _events = EventChannel('app.echo.platform/library/progress');
 
-  @override
-  late final Stream<LocalScanSnapshot> scanProgress = _events
-      .receiveBroadcastStream()
-      .map(
-        (event) => LocalScanSnapshot.fromMap(event as Map<Object?, Object?>),
-      );
+  // StateFlow only replays to the first EventChannel subscriber. Remember its
+  // active run while the channel is attached, never across a gap in listeners.
+  LocalScanSnapshot? _running;
+  StreamSubscription<LocalScanSnapshot>? _nativeScans;
+  late final _progress = StreamController<LocalScanSnapshot>.broadcast(
+    onListen: _attachScans,
+    onCancel: _detachScans,
+  );
+
+  void _attachScans() {
+    _nativeScans = _events
+        .receiveBroadcastStream()
+        .map(
+          (event) => LocalScanSnapshot.fromMap(event as Map<Object?, Object?>),
+        )
+        .listen((scan) {
+          _running = scan.isScanning ? scan : null;
+          _progress.add(scan);
+        }, onError: _progress.addError);
+  }
+
+  void _detachScans() {
+    _running = null;
+    unawaited(_nativeScans?.cancel());
+    _nativeScans = null;
+  }
 
   @override
-  Future<LocalScanSnapshot> latestScan() async => LocalScanSnapshot.fromMap(
-    (await _methods.invokeMapMethod<Object?, Object?>('latestScan'))!,
-  );
+  Stream<LocalScanSnapshot> get scanProgress => _progress.stream;
+
+  @override
+  Future<LocalScanSnapshot> latestScan() async {
+    final value = await _methods.invokeMapMethod<Object?, Object?>(
+      'latestScan',
+    );
+    return value == null
+        ? const LocalScanSnapshot(phase: LocalScanPhase.idle)
+        : LocalScanSnapshot.fromMap(value);
+  }
 
   @override
   Future<LocalScanSnapshot?> lastManualScan() async {
@@ -352,6 +426,22 @@ final class _AndroidLocalMusicLibrary implements LocalMusicLibrary {
       'limit': limit,
     }))!,
   );
+
+  @override
+  Future<({LocalTrackPage page, Duration duration})> albumTrackPage(
+    String albumId, {
+    required int offset,
+    required int limit,
+  }) async {
+    final value = (await _methods.invokeMapMethod<Object?, Object?>(
+      'albumTrackPage',
+      {'albumId': albumId, 'offset': offset, 'limit': limit},
+    ))!;
+    return (
+      page: LocalTrackPage.fromMap(value),
+      duration: Duration(milliseconds: value['durationMs'] as int),
+    );
+  }
 
   @override
   Future<List<LocalMusicTrack>> albumTracks(String albumId) async {

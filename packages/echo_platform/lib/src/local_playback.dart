@@ -169,6 +169,7 @@ final class LocalPlaybackSnapshot {
   const LocalPlaybackSnapshot({
     this.trackId,
     this.queueRevision = 0,
+    this.shuffleRevision,
     this.abLoop,
     this.queueIndex,
     this.repeat,
@@ -232,6 +233,7 @@ final class LocalPlaybackSnapshot {
       LocalPlaybackSnapshot(
         trackId: value['trackId'] as String?,
         queueRevision: value['queueRevision'] as int? ?? 0,
+        shuffleRevision: value['shuffleRevision'] as int?,
         abLoop: switch (value['abLoop']) {
           final Map<Object?, Object?> loop => (
             startMs: loop['startMs'] as int,
@@ -329,6 +331,7 @@ final class LocalPlaybackSnapshot {
 
   final String? trackId, title, artist, album;
   final int queueRevision;
+  final int? shuffleRevision;
   final ({int startMs, int endMs})? abLoop;
   final int? queueIndex;
   final LocalRepeatMode? repeat;
@@ -392,6 +395,11 @@ abstract interface class LocalPlayback {
     'revision': revision,
   });
 
+  /// iOS imports already live in a complete, ordered catalog. Android
+  /// exchanges bounded windows with the Media3 service.
+  static int? get localQueueLimit =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS ? null : 1000;
+
   static bool get supportsTta =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
@@ -430,10 +438,14 @@ abstract interface class LocalPlayback {
   });
   Future<void> playMoment(String query, String bookmarkId);
   Future<void> playLinkTrack(LocalLinkTrack track, {required Duration from});
-  Future<void> playLinkQueue(List<LocalLinkTrack> tracks);
+  Future<void> playLinkQueue(
+    List<LocalLinkTrack> tracks, {
+    Map<String, Object?>? continuation,
+  });
   Future<void> playCloud(
     String sourceId,
     List<CloudEntry> tracks, {
+    Map<String, Object?>? continuation,
     required int index,
     required Duration from,
   });
@@ -625,9 +637,11 @@ final class _NativeLocalPlayback implements LocalPlayback {
   Future<void> playCloud(
     String sourceId,
     List<CloudEntry> tracks, {
+    Map<String, Object?>? continuation,
     required int index,
     required Duration from,
   }) => _methods.invokeMethod<void>('playCloud', {
+    'continuation': ?continuation,
     'sourceId': sourceId,
     'tracks': [for (final track in tracks) track.playbackArguments],
     'index': index,
@@ -642,10 +656,13 @@ final class _NativeLocalPlayback implements LocalPlayback {
       });
 
   @override
-  Future<void> playLinkQueue(List<LocalLinkTrack> tracks) =>
-      _methods.invokeMethod<void>('playLinkQueue', {
-        'tracks': [for (final track in tracks) track.playbackArguments],
-      });
+  Future<void> playLinkQueue(
+    List<LocalLinkTrack> tracks, {
+    Map<String, Object?>? continuation,
+  }) => _methods.invokeMethod<void>('playLinkQueue', {
+    'continuation': ?continuation,
+    'tracks': [for (final track in tracks) track.playbackArguments],
+  });
 
   @override
   Future<void> enqueue(String trackId, {required bool next}) => _methods

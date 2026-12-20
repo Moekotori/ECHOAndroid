@@ -92,10 +92,43 @@ void main() {
     player.refreshLyrics(track.id);
     await tester.pumpAndSettle();
     expect(find.text('Current line'), findsOneWidget);
+    settings.set('miniTranslation', true);
+    lines = const [
+      LyricLine(
+        Duration.zero,
+        'Current line',
+        translation: '译文',
+        end: Duration(seconds: 1),
+      ),
+    ];
+    player.refreshLyrics(track.id);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('译文')).dy,
+      greaterThan(tester.getTopLeft(find.text('Current line')).dy),
+    );
+    settings.set('miniTranslation', false);
+    settings.set('outsideTranslation', true);
+    await tester.pumpAndSettle();
+    expect(find.text('译文'), findsNothing);
     player.seek(const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(find.text('Current line'), findsNothing);
     expect(find.text('Artist'), findsOneWidget);
+  });
+
+  test('旧译文偏好迁移后允许单独关闭迷你栏翻译', () {
+    final settings = SettingsController(initial: {'outsideTranslation': true});
+    addTearDown(settings.dispose);
+    expect(settings.flag('miniTranslation'), isTrue);
+    settings.restorePreferences({'outsideTranslation': false});
+    expect(settings.flag('miniTranslation'), isFalse);
+    settings.restorePreferences({
+      'outsideTranslation': true,
+      'miniTranslation': false,
+    });
+    expect(settings.flag('outsideTranslation'), isTrue);
+    expect(settings.flag('miniTranslation'), isFalse);
   });
 
   testWidgets('迷你播放条副标题显示当前句，关掉后回到歌手', (tester) async {
@@ -112,9 +145,12 @@ void main() {
     player.seek(const Duration(seconds: 19));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    final line = find.descendant(of: mini, matching: find.byWidgetPredicate(
-      (widget) => widget is LyricText && widget.line.text == '傍晚的风吹过站台',
-    ));
+    final line = find.descendant(
+      of: mini,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is LyricText && widget.line.text == '傍晚的风吹过站台',
+      ),
+    );
     expect(line, findsOneWidget);
     final progress = tester.widget<LyricText>(line).line.sweep!;
     expect(progress.value, inExclusiveRange(0, 8));

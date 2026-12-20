@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'device_scan_rules.dart';
 import 'directory_playlists_page.dart';
 import 'directory_scan_result.dart';
+import 'scan_status.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -241,6 +242,7 @@ class _DeviceFoldersPageState extends State<DeviceFoldersPage> {
                   child: _scanStatus(
                     context,
                     scanning: scanning,
+                    folders: folders,
                     resultFolder: resultFolder,
                     activeFolder: activeFolder,
                   ),
@@ -292,23 +294,28 @@ class _DeviceFoldersPageState extends State<DeviceFoldersPage> {
   Widget _scanStatus(
     BuildContext context, {
     required bool scanning,
+    required List<LocalMusicFolder> folders,
     required LocalMusicFolder? resultFolder,
     required LocalMusicFolder? activeFolder,
   }) {
     final l10n = context.l10n;
     if (scanning) {
+      final scan = _scan!;
+      final id = scan.id;
       return ListTile(
         key: const ValueKey('scanning'),
-        title: Text(l10n.scanningTrackCount(_scan?.scannedCount ?? 0)),
+        title: Text(scanProgressLabel(l10n, scan)),
         subtitle: Text(
           [?activeFolder?.location, ?_scan?.currentTitle].join('\n'),
         ),
         trailing: TextButton(
-          onPressed: () => _run(() async {
-            if (_scan?.id case final id?) {
-              await widget.library.cancelScan(id);
-            }
-          }),
+          onPressed: _busy || id == null
+              ? null
+              : () => _run(() async {
+                  if (_scan?.id == id && _scan?.isScanning == true) {
+                    await widget.library.cancelScan(id);
+                  }
+                }),
           child: Text(l10n.cancel),
         ),
       );
@@ -316,10 +323,15 @@ class _DeviceFoldersPageState extends State<DeviceFoldersPage> {
     if (_lastManual == null) {
       return const SizedBox(key: ValueKey('idle'), width: double.infinity);
     }
+    final result = _lastManual!;
     return DirectoryScanResult(
-      key: const ValueKey('result'),
-      scan: _lastManual!,
+      key: ValueKey(result.id ?? 'result'),
+      scan: result,
       folder: resultFolder,
+      folders: folders,
+      onFolderAction: _busy
+          ? null
+          : (folder, restore) => restore ? _choose(folder) : _rescan(folder),
       onRetry: _busy || resultFolder == null
           ? null
           : () => _rescan(resultFolder),

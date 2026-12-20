@@ -26,12 +26,12 @@ internal fun backupSettingValue(value: Any?): Any? = when (value) {
 }
 
 internal fun encodeBackupPayload(document: EchoBackupDocument, preferences: Map<String, Any>, filePlaylists: JSONArray,
-    clips: JSONArray = JSONArray(), albums: JSONArray = JSONArray()): ByteArray {
+    clips: JSONArray = JSONArray(), albums: JSONArray = JSONArray(), choices: JSONArray = JSONArray()): ByteArray {
     require(filePlaylists.length() <= MAX_FILE_PLAYLISTS)
     val settings = preferences.filterKeys { it != "linkSavedDevices" && !EchoBackupCodec.isForbiddenKey(it) }
     val bytes = JSONObject(EchoBackupCodec.encode(document))
         .put("mobileSettings", JSONObject(settings)).put("mobileFilePlaylists", filePlaylists)
-        .put("mobileClips", clips).put("mobileAlbums", albums)
+        .put("mobileClips", clips).put("mobileAlbums", albums).put("mobileTrackChoices", choices)
         .toString().toByteArray(Charsets.UTF_8)
     require(bytes.size <= BACKUP_BYTES)
     return bytes

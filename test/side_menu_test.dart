@@ -80,6 +80,28 @@ void main() {
     expect(find.byType(SideMenu), findsNothing);
   });
 
+  testWidgets('侧栏拖过半程后被取消，打开和收起都回到起点', (tester) async {
+    await openMenu(tester);
+    Future<void> cancelDrag(Finder target, double dx) async {
+      final finger = await tester.startGesture(tester.getCenter(target));
+      for (var i = 0; i < 8; i++) {
+        await finger.moveBy(Offset(dx, 0));
+        await tester.pump(const Duration(milliseconds: 24));
+      }
+      await finger.cancel();
+      await step(tester);
+      await step(tester);
+    }
+
+    await cancelDrag(find.text('均衡器').first, -26);
+    expect(tester.getTopLeft(find.byType(SideMenu)).dx, 0);
+    await tester.binding.handlePopRoute();
+    await step(tester);
+    await cancelDrag(find.byType(HomeGreeting).first, 26);
+    expect(find.byType(SideMenu), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('在首页向右滑跟手拉出菜单，滑得不够就弹回', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 860));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -122,14 +144,10 @@ void main() {
 
   testWidgets('设备区搜到电脑后可点选切换，管理与设置切到对应标签', (tester) async {
     await openMenu(tester);
-    Finder inMenu(String text) => find.descendant(
-      of: find.byType(SideMenu),
-      matching: find.text(text),
-    );
-    Finder rowOf(String name) => find.ancestor(
-      of: inMenu(name),
-      matching: find.byType(Row),
-    );
+    Finder inMenu(String text) =>
+        find.descendant(of: find.byType(SideMenu), matching: find.text(text));
+    Finder rowOf(String name) =>
+        find.ancestor(of: inMenu(name), matching: find.byType(Row));
     // 打开菜单时没连电脑就搜一轮；样例里上次用过的 MyGO 被发现后自动连上。
     for (var i = 0; i < 4; i++) {
       await step(tester);

@@ -150,16 +150,20 @@ class _MiniLyricLineState extends State<MiniLyricLine> {
           : null,
       hue: widget.track.cover.hue,
     );
-    if (translation == null || translation.isEmpty || translation == text)
+    if (translation == null || translation.isEmpty || translation == text) {
       return row(text);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        row(text),
-        const SizedBox(height: 1),
-        row(translation, secondary: true),
-      ],
+    }
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.16,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          row(text),
+          const SizedBox(height: 1),
+          row(translation, secondary: true),
+        ],
+      ),
     );
   }
 

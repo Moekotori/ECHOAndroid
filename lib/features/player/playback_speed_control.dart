@@ -23,6 +23,7 @@ class PlaybackSpeedControl extends StatefulWidget {
 
 class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
   double? _drag;
+  int? _pointer;
 
   /// 打开开关但还没拖动时速度仍是 1.00×，靠它保持展开。
   bool _opened = false;
@@ -38,13 +39,21 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
     void setRate(double rate) =>
         player.setPlaybackSpeed(rate, nightcore: player.nightcore);
     // 等这次触摸的手势全部结算完（轻点会在抬手时才定位）再下发。
-    void commit() => scheduleMicrotask(() {
+    void commit(int pointer) => scheduleMicrotask(() {
+      if (!mounted || _pointer != pointer) return;
+      _pointer = null;
       final rate = _drag;
-      if (!mounted || rate == null) return;
+      if (rate == null) return;
       setState(() => _drag = null);
       if (rate != player.speed) setRate(rate);
     });
+    void cancel() {
+      _pointer = null;
+      if (_drag != null) setState(() => _drag = null);
+    }
+
     void toggle(bool v) {
+      cancel();
       setState(() => _opened = v);
       if (!v && (player.speed != 1 || player.nightcore)) {
         player.setPlaybackSpeed(1, nightcore: false);
@@ -111,8 +120,10 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Listener(
-                              onPointerUp: (_) => commit(),
-                              onPointerCancel: (_) => commit(),
+                              onPointerDown: (event) =>
+                                  _pointer = event.pointer,
+                              onPointerUp: (event) => commit(event.pointer),
+                              onPointerCancel: (_) => cancel(),
                               child: ChannelSlider(
                                 value: value,
                                 min: .5,
@@ -124,7 +135,14 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
                                 height: 28,
                                 label: l10n.linkPlaybackRate,
                                 valueText: (v) => '${v.toStringAsFixed(2)}×',
-                                onChanged: (v) => setState(() => _drag = v),
+                                onChanged: (v) {
+                                  // 读屏的增减动作没有触摸抬起事件，直接下发。
+                                  if (_pointer == null) {
+                                    setRate(v);
+                                  } else {
+                                    setState(() => _drag = v);
+                                  }
+                                },
                               ),
                             ),
                           ),

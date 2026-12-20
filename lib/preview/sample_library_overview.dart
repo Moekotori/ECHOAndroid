@@ -110,28 +110,46 @@ class SampleLibraryOverview extends LibraryOverviewSource {
   Future<void> scanFolder(String id, {bool reread = false}) async =>
       _simulateScan(id);
 
+  int _nextRun = 0;
+
+  @override
+  Future<bool> cancelScan(String id) async {
+    if (!_latest.isScanning || _latest.id != id) return false;
+    _emit(
+      LocalScanSnapshot(
+        id: id,
+        phase: LocalScanPhase.cancelled,
+        folderId: _latest.folderId,
+        scannedCount: _latest.scannedCount,
+      ),
+    );
+    return true;
+  }
+
   void _simulateScan(String? folderId) {
     if (_latest.isScanning) return;
+    final id = 'sample-${++_nextRun}';
     final total = folderId == null ? SampleLibrary.device.trackCount : 186;
     unawaited(() async {
       for (var step = 0; step <= 20; step++) {
         _emit(
           LocalScanSnapshot(
             phase: LocalScanPhase.diffing,
-            id: 'sample',
+            id: id,
             folderId: folderId,
             scannedCount: total * step ~/ 20,
             totalCount: total,
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 90));
+        if (!_latest.isScanning || _latest.id != id) return;
       }
       _lastScan = DateTime.now();
       importSettings.markScanned(folderId, _lastScan);
       _emit(
         LocalScanSnapshot(
           phase: LocalScanPhase.completed,
-          id: 'sample',
+          id: id,
           folderId: folderId,
           scannedCount: total,
           totalCount: total,

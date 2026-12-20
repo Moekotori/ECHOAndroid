@@ -8,11 +8,18 @@ final class LocalLinkStreams {
   const LocalLinkStreams();
   static const _channel = MethodChannel('app.echo.platform/link-playback');
 
-  void bind(ResolveLocalLinkStream? resolve) {
+  void bind(
+    ResolveLocalLinkStream? resolve, {
+    Future<Map<String, Object?>> Function(Map<Object?, Object?> cursor)?
+    loadPage,
+  }) {
     _channel.setMethodCallHandler(
       resolve == null
           ? null
           : (call) async {
+              if (call.method == 'loadQueuePage' && loadPage != null) {
+                return loadPage(call.arguments as Map<Object?, Object?>);
+              }
               if (call.method != 'resolveStream') {
                 throw MissingPluginException();
               }

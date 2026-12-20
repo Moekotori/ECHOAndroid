@@ -34,7 +34,7 @@ import app.echo.android.model.library.CueSheetPolicy
 import app.echo.android.playback.EchoPlaybackCatalog
 import app.echo.android.playback.EchoReplayGainScanner
 import app.echo.android.playback.EchoReplayGainMeasurement
-import app.echo.android.data.skipManagedFolders
+import app.echo.android.data.forLibraryTree
 import app.echo.android.data.ScannedPlaylistRepository
 import app.echo.android.model.library.LibraryFolderScanRules
 import app.echo.android.model.library.LibraryScanOptions
@@ -99,7 +99,7 @@ internal class LocalLibrary private constructor(private val context: Context) {
     val lyricSearch by lazy { LocalLyricSearch(context, database, collections::describe) }
     val lyricFont by lazy { LocalLyricsFont(context, settings) }
     val linkSync by lazy { EchoLocalSync(context, repository) }
-    val summary by lazy { LocalLibrarySummary(database) }
+    val summary by lazy { LocalLibrarySummary(database) { importPrefs.getLong("lastMediaScanMs", 0L) } }
     val smartRadio by lazy { LocalSmartRadio(context, this, SmartRadioCatalog(database)) }
     private val tagEditor by lazy { LocalTrackTagEditor(repository, resolver) }
     val trackLyrics by lazy {
@@ -112,8 +112,9 @@ internal class LocalLibrary private constructor(private val context: Context) {
         private set
 
     private fun publishFinished(snapshot: ScanSnapshot) {
-        if (!snapshot.automatic) lastManualResult = snapshot
-        state.value = snapshot
+        val result = snapshot.withPendingFolderRetries(lastManualResult)
+        if (!snapshot.automatic) lastManualResult = result
+        state.value = result
     }
     private val folderChanges = Mutex()
     private val tagWrites = Mutex()
@@ -121,6 +122,7 @@ internal class LocalLibrary private constructor(private val context: Context) {
     private val replayGainScanner by lazy { EchoReplayGainScanner(context) }
     private var scanJob: Job? = null
     private var lastMediaStoreScanAt: Long? = null
+    private var lastSuccessfulMediaStart: Long? = null
     private var autoScanQuietUntil = 0L
     private val watch = LocalLibraryWatch(context, scope, ::refreshFromWatch)
 
@@ -144,10 +146,11 @@ internal class LocalLibrary private constructor(private val context: Context) {
 
     private suspend fun refreshFromWatch(includeMediaStore: Boolean) {
         if (includeMediaStore && hasAudioAccess() && settings.watchedLibraryTrees().isEmpty()) {
-            // Merge bursty downloads and let manual scans finish first.
+            // A manual scan started after this event already covers it if that scan succeeds.
+            val pendingSince = SystemClock.elapsedRealtime()
             val last = lastMediaStoreScanAt
-            if (last != null) delay((last + 10_000L - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-            scanWhenIdle(null)
+            if (last != null) delay((last + 10_000L - pendingSince).coerceAtLeast(0L))
+            scanWhenIdle(null, mediaChangeAt = pendingSince)
         }
         val granted = readGrants()
         val due = LibraryFolderWatchPolicy.treesDueForAutoScan(
@@ -156,26 +159,28 @@ internal class LocalLibrary private constructor(private val context: Context) {
         )
         val failed = mutableListOf<WatchedLibraryTree>()
         for (tree in due) {
-            val current = settings.watchedLibraryTrees().firstOrNull { it.uri == tree.uri } ?: continue
-            if (current.rules.watch && current.uri in readGrants()) {
-                val result = scanWhenIdle(current.documentId)
-                if (result != null && result.error != null) failed += current
+            val result = scanWhenIdle(tree)
+            if (result?.error != null) {
+                settings.watchedLibraryTrees().firstOrNull {
+                    it.uri == tree.uri && it.lastScanEpochMs == tree.lastScanEpochMs
+                }?.let(failed::add)
             }
         }
         if (failed.isNotEmpty()) {
             delay(LibraryFolderWatchPolicy.FailedScanRetryDelayMs)
-            for (tree in failed) {
-                val current = settings.watchedLibraryTrees().firstOrNull { it.uri == tree.uri } ?: continue
-                if (current.rules.watch && current.uri in readGrants() &&
-                    current.lastScanEpochMs <= tree.lastScanEpochMs) scanWhenIdle(current.documentId)
-            }
+            for (tree in failed) scanWhenIdle(tree)
         }
     }
 
-    private suspend fun scanWhenIdle(folderId: String?): ScanSnapshot? {
+    private suspend fun scanWhenIdle(tree: WatchedLibraryTree?, mediaChangeAt: Long? = null): ScanSnapshot? {
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (SystemClock.elapsedRealtime() < autoScanQuietUntil) return null
+            // Keep this coalesced change pending. A timer tick alone does not trigger MediaStore.
+            val quietMs = autoScanQuietUntil - SystemClock.elapsedRealtime()
+            if (quietMs > 0L) {
+                delay(quietMs)
+                continue
+            }
             if (scanJob?.isCompleted == false) {
                 scanJob?.join()
                 continue
@@ -184,12 +189,18 @@ internal class LocalLibrary private constructor(private val context: Context) {
                 delay(1_200L)
                 continue
             }
-            if (folderId != null || hasAudioAccess()) {
+            if (tree != null || hasAudioAccess()) {
                 val folders = settings.watchedLibraryTrees()
-                if (folderId == null && folders.isNotEmpty()) return null
-                if (folderId != null && folders.none { it.documentId == folderId && it.rules.watch }) return null
-                if (scanJob?.isActive == true || tagWrites.isLocked || playbackBusy()) continue
-                val started = startScan(folderId, forceMetadataRead = false, automatic = true)
+                if (tree == null) {
+                    if (folders.isNotEmpty() || !hasAudioAccess()) return null
+                    if (mediaChangeAt != null && (lastSuccessfulMediaStart ?: -1L) >= mediaChangeAt) return null
+                } else {
+                    val current = folders.firstOrNull { it.uri == tree.uri } ?: return null
+                    if (!current.stillDue(tree, readGrants(), folderStorage.describe(current.documentId).readable)) return null
+                }
+                if (scanJob?.isCompleted == false || tagWrites.isLocked || playbackBusy() ||
+                    SystemClock.elapsedRealtime() < autoScanQuietUntil) continue
+                val started = startScan(tree?.documentId, forceMetadataRead = false, automatic = true)
                 val running = scanJob ?: return null
                 while (running.isActive && !playbackBusy()) {
                     kotlinx.coroutines.withTimeoutOrNull(750L) { running.join() }
@@ -293,6 +304,9 @@ internal class LocalLibrary private constructor(private val context: Context) {
         // Keep the read grant for previously indexed media, as the legacy catalog does.
         settings.watchedLibraryTrees().firstOrNull { it.documentId == id }?.let {
             settings.removeWatchedLibraryTree(it.uri)
+            lastManualResult = lastManualResult?.let { scan -> scan.copy(folderErrors = scan.folderErrors - id) }
+            val current = state.value
+            if (id in current.folderErrors) state.value = current.copy(folderErrors = current.folderErrors - id)
         }
     }
 
@@ -322,6 +336,7 @@ internal class LocalLibrary private constructor(private val context: Context) {
         val started = ScanSnapshot(
             UUID.randomUUID().toString(), folderIds.singleOrNull(),
             LibraryScanProgress(phase = LibraryScanPhase.Preparing), automatic = automatic,
+            folderCount = folderIds.size,
         )
         state.value = started
         scanJob = scope.launch {
@@ -333,7 +348,12 @@ internal class LocalLibrary private constructor(private val context: Context) {
                         state.value = started.copy(progress = progress)
                     }
                 }
-                publishFinished(started.copy(progress = result.progress, error = result.error))
+                currentCoroutineContext().ensureActive()
+                if (folderIds.isEmpty() && result.progress.phase == LibraryScanPhase.Completed && result.error == null) {
+                    lastSuccessfulMediaStart = lastMediaStoreScanAt
+                    importPrefs.edit().putLong("lastMediaScanMs", System.currentTimeMillis()).apply()
+                }
+                publishFinished(started.copy(progress = result.progress, error = result.error, folderErrors = result.folderErrors))
             } catch (cancelled: CancellationException) {
                 finishScan(LibraryScanPhase.Cancelled)
                 throw cancelled
@@ -348,50 +368,46 @@ internal class LocalLibrary private constructor(private val context: Context) {
         return started
     }
 
-    private data class ScanResult(val progress: LibraryScanProgress, val error: String?)
+    private data class ScanResult(
+        val progress: LibraryScanProgress,
+        val error: String?,
+        val folderErrors: Map<String, String> = emptyMap(),
+    )
 
     private suspend fun scanRegisteredFolders(started: ScanSnapshot, folderIds: List<String>): ScanResult {
         var combined = LibraryScanProgress()
         var completed = 0
-        var firstError: String? = null
-        for (folderId in folderIds) {
+        val failures = linkedMapOf<String, String>()
+        for ((index, folderId) in folderIds.withIndex()) {
             currentCoroutineContext().ensureActive()
+            val active = started.copy(folderId = folderId, folderIndex = index + 1, folderErrors = failures.toMap())
+            state.value = active.copy(progress = combined.addFolderProgress(started.progress))
             val result = try {
                 scanOneSource(folderId, forceMetadataRead = false, automatic = false) { progress ->
-                    state.value = started.copy(progress = combined.addFolderProgress(progress))
+                    state.value = active.copy(progress = combined.addFolderProgress(progress))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: LibraryFailure) {
-                firstError = firstError ?: error.code
+                failures[folderId] = error.code
                 continue
             } catch (_: SecurityException) {
-                firstError = firstError ?: "folderPermission"
+                failures[folderId] = "folderPermission"
+                continue
+            } catch (_: Exception) {
+                failures[folderId] = "scanFailed"
                 continue
             }
             combined = combined.addFolderProgress(result.progress)
             if (result.progress.phase == LibraryScanPhase.Completed) completed++
-            firstError = firstError ?: result.error
+            if (result.error != null) failures[folderId] = result.error
+            else if (result.progress.playlistImportPartial) failures[folderId] = "partialPlaylists"
         }
         val phase = if (completed > 0) LibraryScanPhase.Completed else LibraryScanPhase.Error
+        val firstError = failures.values.firstOrNull { it != "partialPlaylists" }
         val error = if (firstError != null && completed > 0) "partialScan" else firstError
-        return ScanResult(combined.copy(phase = phase, isCompleted = true), error)
+        return ScanResult(combined.copy(phase = phase, isCompleted = true), error, failures)
     }
-
-    private fun LibraryScanProgress.addFolderProgress(next: LibraryScanProgress): LibraryScanProgress = next.copy(
-        scannedCount = scannedCount + next.scannedCount,
-        insertedCount = insertedCount + next.insertedCount,
-        updatedCount = updatedCount + next.updatedCount,
-        deletedCount = deletedCount + next.deletedCount,
-        skippedCount = skippedCount + next.skippedCount,
-        unmatchedCueCount = unmatchedCueCount + next.unmatchedCueCount,
-        skipReasons = (skipReasons.keys + next.skipReasons.keys).associateWith {
-            (skipReasons[it] ?: 0) + (next.skipReasons[it] ?: 0)
-        },
-        skippedSamples = (skippedSamples + next.skippedSamples).take(40),
-        importedPlaylistCount = importedPlaylistCount + next.importedPlaylistCount,
-        playlistImportPartial = playlistImportPartial || next.playlistImportPartial,
-    )
 
     private suspend fun scanOneSource(
         folderId: String?,
@@ -407,13 +423,15 @@ internal class LocalLibrary private constructor(private val context: Context) {
             folders.firstOrNull { it.documentId == id }
                 ?: throw LibraryFailure("folderMissing", "Music folder is not registered")
         }
-        val savedOptions = settings.libraryScanOptions().withFolderIgnoredPaths(folders)
-        val options = if (!automatic) savedOptions else savedOptions.skipManagedFolders(
-            folders.filter { folder == null || (it.documentId != folder.documentId &&
-                LibraryFolderWatchPolicy.documentIdCovers(folder.documentId, it.documentId)) },
-        )
+        val savedOptions = settings.libraryScanOptions()
+        val options = if (folder == null) savedOptions.withFolderIgnoredPaths(folders)
+            else savedOptions.forLibraryTree(folder, folders)
         val updates = if (folder == null) {
-            repository.refreshMediaStoreSnapshot(options = options, removeExcludedFromLibrary = !automatic)
+            repository.refreshMediaStoreSnapshot(
+                options = options,
+                removeExcludedFromLibrary = !automatic,
+                canReconcile = { hasAudioAccess() },
+            )
         } else {
             if (!folderStorage.describe(folder.documentId).readable) {
                 throw LibraryFailure("storageOffline", "Reconnect the storage and retry")
@@ -428,6 +446,14 @@ internal class LocalLibrary private constructor(private val context: Context) {
                 options = options,
                 removeExcludedFromLibrary = !automatic,
                 forceMetadataRead = forceMetadataRead,
+                canReconcile = {
+                    val current = settings.watchedLibraryTrees()
+                    val owner = current.firstOrNull { it.uri == folder.uri }
+                    owner != null && (!automatic || owner.rules.watch) &&
+                        owner.documentId == folder.documentId &&
+                        savedOptions.forLibraryTree(owner, current) == options &&
+                        folderStorage.describe(owner.documentId).readable && owner.uri in readGrants()
+                },
             )
         }
         var terminal: LibraryScanProgress? = null
@@ -436,11 +462,13 @@ internal class LocalLibrary private constructor(private val context: Context) {
         }
         var result = checkNotNull(terminal)
         if (folder != null) {
-            result = finishFolderScan(folder, options, result)
+            result = finishFolderScan(folder, options, result, onProgress)
         }
         val error = when {
             (result.phase == LibraryScanPhase.Error || result.error != null) && folder != null &&
                 !folderStorage.describe(folder.documentId).readable -> "storageOffline"
+            result.phase == LibraryScanPhase.Error && folder != null && folder.uri !in readGrants() -> "folderPermission"
+            result.phase == LibraryScanPhase.Error && folder == null && !hasAudioAccess() -> "audioPermission"
             result.phase == LibraryScanPhase.Error -> "scanFailed"
             result.error != null -> "partialScan"
             else -> null
@@ -452,9 +480,11 @@ internal class LocalLibrary private constructor(private val context: Context) {
         folder: WatchedLibraryTree,
         options: LibraryScanOptions,
         progress: LibraryScanProgress,
+        onProgress: (LibraryScanProgress) -> Unit,
     ): LibraryScanProgress {
-        val result = if (progress.phase == LibraryScanPhase.Completed &&
+        val result = if (progress.phase == LibraryScanPhase.Completed && progress.error == null &&
             (folder.rules.importITunes || folder.rules.importOtherPlaylists)) {
+            onProgress(progress.copy(phase = LibraryScanPhase.WritingDatabase, importingPlaylists = true, isCompleted = false))
             val (count, partial) = try {
                 discovered.repository.importNew(folder.uri, options, folder.rules)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -661,23 +691,3 @@ internal class LocalLibrary private constructor(private val context: Context) {
 }
 
 internal class LibraryFailure(val code: String, message: String) : Exception(message)
-
-internal data class ScanSnapshot(
-    val id: String?,
-    val folderId: String?,
-    val progress: LibraryScanProgress,
-    val error: String? = null,
-    val automatic: Boolean = false,
-) {
-    fun toChannel(): Map<String, Any?> = mapOf(
-        "id" to id, "folderId" to folderId, "phase" to progress.phase.name.replaceFirstChar(Char::lowercaseChar),
-        "scannedCount" to progress.scannedCount, "totalCount" to progress.totalCount,
-        "insertedCount" to progress.insertedCount, "updatedCount" to progress.updatedCount,
-        "deletedCount" to progress.deletedCount, "skippedCount" to progress.skippedCount,
-        "unmatchedCueCount" to progress.unmatchedCueCount, "currentTitle" to progress.currentTitle,
-        "error" to error, "automatic" to automatic,
-        "importedPlaylists" to progress.importedPlaylistCount, "partialPlaylists" to progress.playlistImportPartial,
-        "skipReasons" to progress.skipReasons.mapKeys { it.key.name },
-        "skippedSamples" to progress.skippedSamples.map { mapOf("reason" to it.reason.name, "name" to it.name, "path" to it.path) },
-    )
-}

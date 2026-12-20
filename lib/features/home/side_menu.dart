@@ -42,6 +42,7 @@ class SideMenuServices {
     this.onOpenLink,
     this.onOpenSettings,
     this.onSearch,
+    this.searchIncludesMusic = false,
     this.progress,
   });
 
@@ -64,6 +65,7 @@ class SideMenuServices {
 
   /// 顶部的全局搜索框：菜单收起后在 [NavigatorState]（首页所在的标签栈）里打开搜索页。
   final void Function(NavigatorState pages)? onSearch;
+  final bool searchIncludesMusic;
 
   /// 菜单露出的比例，外壳据此让首页跟着轻微右移。
   final ValueNotifier<double>? progress;
@@ -246,6 +248,7 @@ class _SideMenuState extends State<SideMenu>
       if (widget.services.onSearch case final search?)
         enter(
           _SearchEntry(
+            includesMusic: widget.services.searchIncludesMusic,
             onTap: () {
               Navigator.of(context).pop();
               search(widget.pages);
@@ -372,13 +375,16 @@ class _SideMenuState extends State<SideMenu>
 
 /// 字标下的一条浅色搜索框，点开全局搜索。
 class _SearchEntry extends StatelessWidget {
-  const _SearchEntry({required this.onTap});
+  const _SearchEntry({required this.onTap, required this.includesMusic});
   final VoidCallback onTap;
+  final bool includesMusic;
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
-    final hint = context.l10n.globalSearchHint;
+    final hint = includesMusic
+        ? context.l10n.globalSearchHint
+        : context.l10n.searchSettingsAndActions;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
       child: ClipRRect(
@@ -848,14 +854,17 @@ class _Foot extends StatelessWidget {
     final style = TextStyle(fontSize: 12.5, color: c.fg3);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
+      child: OverflowBar(
+        alignment: _version.isEmpty
+            ? MainAxisAlignment.end
+            : MainAxisAlignment.spaceBetween,
+        overflowAlignment: OverflowBarAlignment.end,
         children: [
           if (_version.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(left: 12),
               child: Text('ECHO $_version', style: style),
             ),
-          const Spacer(),
           TextButton(
             onPressed: onAbout,
             style: TextButton.styleFrom(foregroundColor: c.fg3),

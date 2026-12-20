@@ -1,10 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:echo_link/echo_link.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
+import '../../design/motion.dart';
+import '../../design/page_activity.dart';
 import '../../design/pressable.dart';
+import '../../design/visual_ticks.dart';
 import '../library/track.dart';
 import '../../l10n/localization.dart';
 
@@ -30,104 +35,168 @@ class PcNowPlayingCard extends StatelessWidget {
     final c = EchoColors.of(context);
     final cover = sampleTrack?.cover;
     final ink = c.tintInk(cover?.hue ?? 232);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                // 卡片只出现在以设备名命名的标签里，标题不再重复设备名。
-                child: Text(
-                  context.l10n.currentPlayback,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -.4,
-                    color: c.fg,
+    return _CardViewport(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  // 卡片只出现在以设备名命名的标签里，标题不再重复设备名。
+                  child: Text(
+                    context.l10n.currentPlayback,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -.4,
+                      color: c.fg,
+                    ),
                   ),
                 ),
-              ),
-              if (pc.playing) _Pulse(color: ink),
-              const SizedBox(width: 6),
-              Text(
-                pc.playing ? context.l10n.playing : context.l10n.paused,
-                style: TextStyle(fontSize: 12, color: c.fg2),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              SizedBox.square(
-                dimension: 56,
-                child: cover != null
-                    ? CoverImage(cover, radius: 10)
-                    : Icon(Icons.album_rounded, size: 44, color: c.fg3),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      pc.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -.15,
-                        color: c.fg,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      [
-                        pc.artist,
-                        if (sampleTrack != null) sampleTrack!.album,
-                      ].where((s) => s.isNotEmpty).join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, color: c.fg2),
-                    ),
-                    const SizedBox(height: 8),
-                    _LiveProgress(pc: pc, capturedAt: capturedAt, color: ink),
-                  ],
+                if (pc.playing) _Pulse(color: ink),
+                const SizedBox(width: 6),
+                Text(
+                  pc.playing ? context.l10n.playing : context.l10n.paused,
+                  style: TextStyle(fontSize: 12, color: c.fg2),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: _PillButton(
-                  icon: Icons.settings_remote_rounded,
-                  label: context.l10n.remoteControl,
-                  filled: false,
-                  onTap: onRemote,
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                SizedBox.square(
+                  dimension: 56,
+                  child: cover != null
+                      ? CoverImage(cover, radius: 10)
+                      : Icon(Icons.album_rounded, size: 44, color: c.fg3),
                 ),
-              ),
-              if (onTakeOver case final takeOver?) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: _PillButton(
-                    icon: Icons.phone_android_rounded,
-                    label: context.l10n.handoffToPhone,
-                    filled: true,
-                    onTap: takeOver,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pc.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -.15,
+                          color: c.fg,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        [
+                          pc.artist,
+                          if (sampleTrack != null) sampleTrack!.album,
+                        ].where((s) => s.isNotEmpty).join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, color: c.fg2),
+                      ),
+                      const SizedBox(height: 8),
+                      _LiveProgress(pc: pc, capturedAt: capturedAt, color: ink),
+                    ],
                   ),
                 ),
               ],
-            ],
-          ),
-        ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: _PillButton(
+                    icon: Icons.settings_remote_rounded,
+                    label: context.l10n.remoteControl,
+                    filled: false,
+                    onTap: onRemote,
+                  ),
+                ),
+                if (onTakeOver case final takeOver?) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _PillButton(
+                      icon: Icons.phone_android_rounded,
+                      label: context.l10n.handoffToPhone,
+                      filled: true,
+                      onTap: takeOver,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
       ),
     );
+  }
+}
+
+/// 卡片可留在同一个长分区中。退出视口时一并关闭状态点和进度时钟。
+class _CardViewport extends StatefulWidget {
+  const _CardViewport({required this.child});
+  final Widget child;
+  @override
+  State<_CardViewport> createState() => _CardViewportState();
+}
+
+class _CardViewportState extends State<_CardViewport> with PageActivity {
+  ScrollPosition? _position;
+  bool _pending = false;
+  bool _visible = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = Scrollable.maybeOf(context)?.position;
+    if (next != _position) {
+      _position?.removeListener(_schedule);
+      _position = next;
+      _position?.addListener(_schedule);
+    }
+    _schedule();
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    if (active) _schedule();
+  }
+
+  void _schedule() {
+    if (!pageActive || _pending) return;
+    _pending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pending = false;
+      if (!mounted || !pageActive) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      final visible =
+          viewport == null ||
+          MatrixUtils.transformRect(
+            box.getTransformTo(viewport),
+            box.paintBounds,
+          ).overlaps(viewport.paintBounds);
+      if (visible != _visible) setState(() => _visible = visible);
+    });
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_schedule);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _schedule();
+    return TickerMode(enabled: _visible, child: widget.child);
   }
 }
 
@@ -183,22 +252,23 @@ class _Pulse extends StatefulWidget {
   State<_Pulse> createState() => _PulseState();
 }
 
-class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1000),
-    lowerBound: .35,
-  )..repeat(reverse: true);
+class _PulseState extends State<_Pulse> with VisualTicks {
+  double _phase = 0;
 
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    visualRate = Motion.reduced(context) ? null : VisualRate.calm;
   }
 
   @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: _c,
+  void onVisualTick(Duration delta) {
+    setState(() => _phase = (_phase + delta.inMicroseconds / 1000000) % 2);
+  }
+
+  @override
+  Widget build(BuildContext context) => Opacity(
+    opacity: .675 + .325 * math.cos(_phase * math.pi),
     child: Container(
       width: 6,
       height: 6,
@@ -207,7 +277,7 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
   );
 }
 
-/// 每帧更新的细进度条，时间文字每秒变化一次。
+/// 复用播放进度时钟，时间文字每秒变化一次。
 class _LiveProgress extends StatefulWidget {
   const _LiveProgress({
     required this.pc,
@@ -221,27 +291,36 @@ class _LiveProgress extends StatefulWidget {
   State<_LiveProgress> createState() => _LiveProgressState();
 }
 
-class _LiveProgressState extends State<_LiveProgress>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker((_) => _sync());
+class _LiveProgressState extends State<_LiveProgress> with VisualTicks {
   final _fraction = ValueNotifier<double>(0);
   final _seconds = ValueNotifier<int>(0);
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     _sync();
-    if (widget.pc.playing) _ticker.start();
+    _rate();
   }
 
   @override
   void didUpdateWidget(_LiveProgress old) {
     super.didUpdateWidget(old);
     _sync();
-    if (widget.pc.playing != old.pc.playing) {
-      widget.pc.playing ? _ticker.start() : _ticker.stop();
-    }
+    _rate();
   }
+
+  void _rate() {
+    final pc = widget.pc;
+    visualRate = pc.playing && pc.durationMs > 0
+        ? VisualRate.forTrack(
+            Duration(milliseconds: pc.durationMs),
+            pc.playbackRate,
+          )
+        : null;
+  }
+
+  @override
+  void onVisualTick(Duration delta) => _sync();
 
   void _sync() {
     final pc = widget.pc;
@@ -259,7 +338,6 @@ class _LiveProgressState extends State<_LiveProgress>
 
   @override
   void dispose() {
-    _ticker.dispose();
     _fraction.dispose();
     _seconds.dispose();
     super.dispose();

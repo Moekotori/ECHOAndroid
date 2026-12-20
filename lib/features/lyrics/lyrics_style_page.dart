@@ -7,6 +7,7 @@ import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/cover_tint.dart';
 import '../../design/motion.dart';
+import '../../design/page_activity.dart';
 import '../../design/press_highlight.dart';
 import '../../l10n/localization.dart';
 import '../player/player_controller.dart';
@@ -45,16 +46,28 @@ class LyricsStylePage extends StatefulWidget {
   State<LyricsStylePage> createState() => _LyricsStylePageState();
 }
 
-class _LyricsStylePageState extends State<LyricsStylePage> {
+class _LyricsStylePageState extends State<LyricsStylePage> with PageActivity {
   /// 所有预览共用的当前行，定时往下走，让换行动效也能看到。
   final _line = ValueNotifier(1);
   Timer? _timer;
+  bool _still = true;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final still = Motion.reduced(context);
-    if (still) {
+    _still = Motion.reduced(context);
+    _syncTimer();
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    _syncTimer();
+    // 页面正换行时退到后台，也要暂停已经启动的隐式动画。
+    setState(() {});
+  }
+
+  void _syncTimer() {
+    if (_still || !pageActive) {
       _timer?.cancel();
       _timer = null;
     } else {
@@ -93,44 +106,47 @@ class _LyricsStylePageState extends State<LyricsStylePage> {
       line: _line,
       onTap: () => settings.set(LyricsAppearance.styleKey, style.name),
     );
-    return LargeTitleScaffold(
-      title: l10n.lyricsStylePageTitle,
-      onBack: () => Navigator.of(context).maybePop(),
-      slivers: [
-        if (pluginActive)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-              child: Text(
-                l10n.pluginLyricsAppearance,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: EchoColors.of(context).fg3,
+    return TickerMode(
+      enabled: pageActive,
+      child: LargeTitleScaffold(
+        title: l10n.lyricsStylePageTitle,
+        onBack: () => Navigator.of(context).maybePop(),
+        slivers: [
+          if (pluginActive)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Text(
+                  l10n.pluginLyricsAppearance,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: EchoColors.of(context).fg3,
+                  ),
                 ),
               ),
             ),
-          ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          sliver: SliverList.separated(
-            itemCount: (styles.length + 1) ~/ 2,
-            separatorBuilder: (_, _) => const SizedBox(height: 18),
-            itemBuilder: (context, row) => Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var i = row * 2; i < row * 2 + 2; i++) ...[
-                  if (i > row * 2) const SizedBox(width: 12),
-                  Expanded(
-                    child: i < styles.length
-                        ? option(styles[i])
-                        : const SizedBox.shrink(),
-                  ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            sliver: SliverList.separated(
+              itemCount: (styles.length + 1) ~/ 2,
+              separatorBuilder: (_, _) => const SizedBox(height: 18),
+              itemBuilder: (context, row) => Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = row * 2; i < row * 2 + 2; i++) ...[
+                    if (i > row * 2) const SizedBox(width: 12),
+                    Expanded(
+                      child: i < styles.length
+                          ? option(styles[i])
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

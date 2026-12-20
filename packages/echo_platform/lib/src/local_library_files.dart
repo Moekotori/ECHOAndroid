@@ -27,9 +27,15 @@ final class LocalLibraryFiles {
         'session': session,
       });
 
-  Future<Map<String, Object?>> restoreBackup([String? session]) async =>
+  Future<Map<String, Object?>> restoreBackup([
+    String? session,
+    String ruleAction = 'keep',
+    bool replaceLabels = false,
+  ]) async =>
       (await _channel.invokeMapMethod<String, Object?>('restoreLibraryBackup', {
         'session': ?session,
+        if (ruleAction != 'keep') 'ruleAction': ruleAction,
+        if (replaceLabels) 'replaceLabels': true,
       }))!;
 
   Future<void> discardBackup([String? session]) => _channel.invokeMethod<void>(

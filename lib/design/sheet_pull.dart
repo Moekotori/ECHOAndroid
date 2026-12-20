@@ -9,8 +9,15 @@ import 'motion.dart';
 ///
 /// 系统弹层只在列表以外的地方接拖动，这里补上列表区域。滚轮选择器（时间弹层）不参与。
 class SheetPullDown extends StatefulWidget {
-  const SheetPullDown({super.key, required this.child});
+  const SheetPullDown({
+    super.key,
+    required this.child,
+    this.dragSurface = false,
+  });
   final Widget child;
+
+  /// 同时处理列表外的标题和空白区域，配合关闭系统弹层自带拖动使用。
+  final bool dragSurface;
 
   @override
   State<SheetPullDown> createState() => _SheetPullDownState();
@@ -23,6 +30,8 @@ class _SheetPullDownState extends State<SheetPullDown>
 
   double _pull = 0;
   bool _closing = false;
+  bool _cancelled = false;
+  bool _draggingSurface = false;
   late final AnimationController _back = AnimationController.unbounded(
     vsync: this,
   )..addListener(() => setState(() => _pull = math.max(0, _back.value)));
@@ -46,7 +55,8 @@ class _SheetPullDownState extends State<SheetPullDown>
 
   @override
   Future<void> releasePull(double velocity) async {
-    if (_pull >= _closeDistance || velocity >= _closeVelocity) {
+    if (!_cancelled &&
+        (_pull >= _closeDistance || velocity >= _closeVelocity)) {
       _closing = true;
       // 保留当前下移量，弹层从手指位置接着滑出。
       if (await Navigator.of(context).maybePop()) return;
@@ -67,15 +77,37 @@ class _SheetPullDownState extends State<SheetPullDown>
     super.dispose();
   }
 
+  void _endSurfaceDrag(double velocity, {bool cancelled = false}) {
+    if (!_draggingSurface) return;
+    _draggingSurface = false;
+    if (cancelled) _cancelled = true;
+    if (pulling) releasePull(velocity);
+  }
+
   @override
-  Widget build(BuildContext context) => Transform.translate(
-    offset: Offset(0, _pull),
-    child: ScrollConfiguration(
-      // 弹层自己会动，列表顶端不再叠拉伸效果。
-      behavior: ScrollConfiguration.of(
-        context,
-      ).copyWith(physics: _physics, overscroll: false),
-      child: widget.child,
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => _cancelled = false,
+    onPointerCancel: (_) => _cancelled = true,
+    child: Transform.translate(
+      offset: Offset(0, _pull),
+      child: ScrollConfiguration(
+        // 弹层自己会动，列表顶端不再叠拉伸效果。
+        behavior: ScrollConfiguration.of(
+          context,
+        ).copyWith(physics: _physics, overscroll: false),
+        child: widget.dragSurface
+            ? GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onVerticalDragStart: (_) => _draggingSurface = true,
+                onVerticalDragUpdate: (event) => pullBy(event.delta.dy),
+                onVerticalDragEnd: (event) =>
+                    _endSurfaceDrag(event.primaryVelocity ?? 0),
+                onVerticalDragCancel: () => _endSurfaceDrag(0, cancelled: true),
+                child: widget.child,
+              )
+            : widget.child,
+      ),
     ),
   );
 }

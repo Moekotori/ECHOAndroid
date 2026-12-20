@@ -102,7 +102,14 @@ abstract interface class PluginRuntime {
     String? collectionId,
     int page,
   );
-  Future<void> playSource(String id, PluginSourceTrack track);
+  Future<void> playSource(
+    String id,
+    PluginSourceTrack track, {
+    PluginSourcePage? page,
+    int? next,
+    String? query,
+    String? collectionId,
+  });
   Future<void> submitSourceQueue(
     String id,
     List<PluginSourceTrack> tracks,
@@ -181,8 +188,27 @@ class AndroidPluginRuntime implements PluginRuntime {
   );
 
   @override
-  Future<void> playSource(String id, PluginSourceTrack track) =>
-      _methods.invokeMethod('playSource', {'id': id, ...track._toQueueMap()});
+  Future<void> playSource(
+    String id,
+    PluginSourceTrack track, {
+    PluginSourcePage? page,
+    int? next,
+    String? query,
+    String? collectionId,
+  }) => _methods.invokeMethod('playSource', {
+    'id': id,
+    ...track._toQueueMap(),
+    if (page != null) ...{
+      'tracks': [for (final item in page.tracks) item._toQueueMap()],
+      'index': page.tracks.indexOf(track),
+      if (page.hasMore && next != null)
+        'continuation': {
+          'page': next,
+          'query': ?query,
+          'collectionId': ?collectionId,
+        },
+    },
+  });
   @override
   Future<void> submitSourceQueue(
     String id,

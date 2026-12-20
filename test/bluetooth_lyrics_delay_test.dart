@@ -1,6 +1,7 @@
 import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/app/playback_lyrics_sync.dart';
 import 'package:echo_mobile/design/echo_switch.dart';
+import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/features/settings/settings_rows.dart';
@@ -75,6 +76,77 @@ void main() {
     await publish('usb');
     expect(player.onBluetoothOutput, isFalse);
     expect(PlayerController().onBluetoothOutput, isFalse);
+  });
+
+  testWidgets('通知和悬浮歌词在间奏和曲尾清屏，重叠时不清掉下一句', (tester) async {
+    late MockStreamHandlerEventSink sink;
+    messenger.setMockMethodCallHandler(playback, (_) async => null);
+    messenger.setMockStreamHandler(
+      state,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+        },
+      ),
+    );
+    List<dynamic>? sent;
+    messenger.setMockMethodCallHandler(lyrics, (call) async {
+      if (call.method == 'setLyrics') {
+        sent = (call.arguments as Map)['lines'] as List;
+      }
+      return null;
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    final settings = SettingsController(initial: {'lockLyrics': true});
+    Duration ms(int value) => Duration(milliseconds: value);
+    final sync = PlaybackLyricsSync(
+      player,
+      settings,
+      (_) async => [
+        LyricLine(ms(1000), '一', end: ms(1800), translation: 'One'),
+        LyricLine(ms(1500), '和', end: ms(2100), background: true),
+        LyricLine(ms(3000), '二', end: ms(5000)),
+        LyricLine(ms(4000), '三', end: ms(5500)),
+        LyricLine(ms(5500), ''),
+        LyricLine.timed(ms(6000), [LyricWord(ms(6000), '四', end: ms(6400))]),
+      ],
+    );
+    addTearDown(() {
+      sync.dispose();
+      player.dispose();
+      settings.dispose();
+      messenger.setMockMethodCallHandler(playback, null);
+      messenger.setMockMethodCallHandler(lyrics, null);
+      messenger.setMockStreamHandler(state, null);
+    });
+    sync.start(background: true);
+    await tester.pump();
+    sink.success({
+      'trackId': 'a',
+      'title': 'Song',
+      'durationMs': 8000,
+      'playing': true,
+      'buffering': false,
+      'positionMs': 0,
+      'speed': 1.0,
+      'hasNext': false,
+      'hasPrevious': false,
+      'exclusive': false,
+      'output': 'system',
+    });
+    await tester.pump();
+    expect(sent, isNotNull);
+    expect(sent!.map((row) => row['atMs']), [
+      1000,
+      1800,
+      3000,
+      4000,
+      5500,
+      6000,
+      6400,
+    ]);
+    expect(sent!.map((row) => row['text']), ['一', '', '二', '三', '', '四', '']);
+    expect(sent!.first['translation'], 'One');
   });
 
   testWidgets('通知和悬浮歌词拿到的补偿跟着开关走', (tester) async {

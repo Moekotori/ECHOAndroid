@@ -117,7 +117,11 @@ class LyricsEdit {
       throw const FormatException('empty');
     }
     final timed = edits.any((e) => e.start >= 0);
-    if (timed && edits.any((e) => e.start < 0)) {
+    // 已有的混合时间轴允许原位改字，不能让一次普通改字被未打轴的原行拦住。
+    final sameTimeline =
+        edits.length == _leads.length &&
+        edits.indexed.every((e) => e.$2.start == _leads[e.$1]['start']);
+    if (!sameTimeline && timed && edits.any((e) => e.start < 0)) {
       throw const FormatException('mixed');
     }
     final matches = List<int?>.filled(edits.length, null);
@@ -143,9 +147,16 @@ class LyricsEdit {
       }
     }
 
-    match((e) => e);
-    match((e) => e.start < 0 ? null : e.start);
-    match((e) => e.text.isEmpty ? null : e.text);
+    if (sameTimeline) {
+      for (var i = 0; i < edits.length; i++) {
+        used.add(i);
+        matches[i] = i;
+      }
+    } else {
+      match((e) => e);
+      match((e) => e.start < 0 ? null : e.start);
+      match((e) => e.text.isEmpty ? null : e.text);
+    }
     if (original.length == edits.length) {
       for (var i = 0; i < edits.length; i++) {
         if (matches[i] == null && !used.contains(i)) {
@@ -154,7 +165,9 @@ class LyricsEdit {
         }
       }
     }
-    var warn = used.length != original.length;
+    var warn =
+        used.length != original.length ||
+        (!timed && original.any((row) => row.start >= 0));
     final changed = <_Row>[];
     for (final (i, edit) in edits.indexed) {
       final source = matches[i];
@@ -191,7 +204,15 @@ class LyricsEdit {
       });
     }
     final background = _rows.where((r) => r['background'] == true);
-    if (timed) {
+    if (sameTimeline) {
+      // 同时出现的主唱与和声也保留其原始相对次序。
+      final leads = List<_Row>.of(changed);
+      var index = 0;
+      changed.clear();
+      for (final row in _rows) {
+        changed.add(row['background'] == true ? row : leads[index++]);
+      }
+    } else if (timed) {
       changed.addAll(background);
       mergeSort(
         changed,

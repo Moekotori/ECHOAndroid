@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import '../../design/page_activity.dart';
 import '../../design/remembered_scroll.dart';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
@@ -30,6 +32,8 @@ import 'catalog_playlist_actions.dart';
 import 'track.dart';
 import 'track_search_page.dart';
 import 'device_album_catalog.dart';
+import 'device_song_window.dart';
+import 'device_track.dart';
 import 'device_playlist_actions.dart' show localCollectionChanges;
 import 'device_library_page.dart';
 import 'package:echo_platform/echo_platform.dart';
@@ -148,7 +152,7 @@ class AlbumPage extends StatefulWidget {
   State<AlbumPage> createState() => _AlbumPageState();
 }
 
-class _AlbumPageState extends State<AlbumPage> {
+class _AlbumPageState extends State<AlbumPage> with PageActivity {
   static const _bar = 52.0;
 
   final _position = RememberedScroll();
@@ -159,13 +163,30 @@ class _AlbumPageState extends State<AlbumPage> {
   late var _more = albumsOf(
     widget.catalog.tracksOf(widget.source),
   ).where((a) => a.artist == widget.album.artist && a != widget.album).toList();
-  Duration get _total => _tracks.fold(Duration.zero, (s, t) => s + t.duration);
+  final _window = DeviceSongWindow();
+  final _pendingPages = <int>{};
+  final _failedPages = <int>{};
+  int? _albumCount;
+  Duration? _albumDuration;
+  int get _count => _albumCount ?? _tracks.length;
+  Duration get _total =>
+      _albumDuration ?? _tracks.fold(Duration.zero, (s, t) => s + t.duration);
+  int? get _firstCursor => _tracks.length < _count ? _tracks.length : null;
+
+  bool _contains(Track? track) =>
+      track != null &&
+      (_tracks.contains(track) ||
+          (_albumCount != null &&
+              (track.albumId == _album.id || _window.indexOf(track) >= 0)));
   late Album _album = widget.album;
   bool _favorite = false;
   bool _favoriteLoaded = false;
   bool _savingFavorite = false;
   bool _loadedTracks = false;
   int _loadRequest = 0;
+  bool _refreshPending = true;
+  bool _reading = false;
+  bool _loadingDetails = false;
 
   Future<void> _toggleFavorite() async {
     if (widget.catalog is! DeviceAlbumCatalog) {
@@ -201,11 +222,35 @@ class _AlbumPageState extends State<AlbumPage> {
     if (widget.catalog is DeviceAlbumCatalog) {
       localCollectionChanges.addListener(_reload);
     }
-    _reload();
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    if (active && _refreshPending) _reload();
+    if (!active) {
+      _loadRequest++;
+      if (_pendingPages.isNotEmpty) _refreshPending = true;
+      _pendingPages.clear();
+      if (_reading || _loadingDetails) _refreshPending = true;
+      _loadingDetails = false;
+    }
   }
 
   void _reload() {
-    if (widget.catalog case final AsyncAlbumCatalog catalog) _load(catalog);
+    if (!pageActive || _reading) {
+      _refreshPending = true;
+      return;
+    }
+    _refreshPending = false;
+    if (widget.catalog case final AsyncAlbumCatalog catalog) {
+      _reading = true;
+      unawaited(
+        _load(catalog).whenComplete(() {
+          _reading = false;
+          if (mounted && pageActive && _refreshPending) _reload();
+        }),
+      );
+    }
   }
 
   Future<void> _load(AsyncAlbumCatalog catalog) async {
@@ -220,32 +265,149 @@ class _AlbumPageState extends State<AlbumPage> {
         }
         _album = resolved;
       }
-      final loaded = await catalog.loadAlbumTracks(widget.source, _album);
+      final LocalAlbumTrackPages? library = switch (catalog) {
+        DeviceAlbumCatalog(library: final LocalAlbumTrackPages source) =>
+          source,
+        _ => null,
+      };
+      final first = library != null && _album.id != null
+          ? await library.albumTrackPage(
+              _album.id!,
+              offset: 0,
+              limit: DeviceSongWindow.maxRequest,
+            )
+          : null;
+      final loaded = first == null
+          ? await catalog.loadAlbumTracks(widget.source, _album)
+          : first.page.tracks.map(displayDeviceTrack).toList(growable: false);
       if (!mounted || request != _loadRequest) return;
       setState(() {
         _loadedTracks = true;
         _tracks = loaded;
+        _albumCount = first?.page.totalCount;
+        _albumDuration = first?.duration;
+        _window.clear();
+        _pendingPages.clear();
+        _failedPages.clear();
+        if (first != null) _window.put(0, first.page);
       });
-      if (_album.id case final String id when catalog is DeviceAlbumCatalog) {
-        final favorite = await const LocalCollections().isAlbumFavorite(id);
-        if (!mounted || request != _loadRequest) return;
-        setState(() {
-          _favoriteLoaded = favorite != null;
-          _favorite = favorite == true;
-        });
+      if (!_refreshPending) {
+        _loadingDetails = true;
+        unawaited(_loadDetails(catalog, request));
       }
     } on Exception {
       if (mounted && request == _loadRequest) {
         showEchoToast(context, context.l10n.libraryActionFailed);
       }
     }
-    if (!mounted || request != _loadRequest) return;
-    try {
-      final loaded = await catalog.loadMoreAlbums(widget.source, _album);
-      if (mounted && request == _loadRequest) setState(() => _more = loaded);
-    } on Exception {
-      // The shelf is optional; the album itself stays usable.
+  }
+
+  // Visible rows request just their window, including after jumping straight to the end.
+  Widget _missingRow(int index) {
+    const size = DeviceSongWindow.maxRequest;
+    final offset = index ~/ size * size;
+    final failed = _failedPages.contains(offset);
+    if (!failed &&
+        pageActive &&
+        _pendingPages.length < 2 &&
+        _pendingPages.add(offset)) {
+      final request = _loadRequest;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !pageActive || request != _loadRequest) return;
+        unawaited(_loadPage(offset, request));
+      });
     }
+    return const SizedBox(height: 56);
+  }
+
+  Future<void> _loadPage(int offset, int request) async {
+    final library =
+        (widget.catalog as DeviceAlbumCatalog).library as LocalAlbumTrackPages;
+    try {
+      final result = await library.albumTrackPage(
+        _album.id!,
+        offset: offset,
+        limit: DeviceSongWindow.maxRequest,
+      );
+      if (!mounted || !pageActive || request != _loadRequest) return;
+      if (result.page.totalCount != _albumCount ||
+          result.duration != _albumDuration) {
+        _reload();
+        return;
+      }
+      setState(() {
+        if (result.page.tracks.isEmpty) {
+          _failedPages.add(offset);
+        } else {
+          _window.put(offset, result.page);
+        }
+      });
+    } on Exception {
+      if (mounted && request == _loadRequest) {
+        setState(() => _failedPages.add(offset));
+      }
+    } finally {
+      if (request == _loadRequest) _pendingPages.remove(offset);
+    }
+  }
+
+  void _playRow(Track track, int index) {
+    if (_albumCount == null) {
+      playFromLibrary(
+        context,
+        widget.source.kind,
+        track,
+        _tracks,
+        startIndex: index,
+        albumQueue: true,
+      );
+      return;
+    }
+    final window = _window.queueAt(index);
+    if (window.tracks.isEmpty) return;
+    playFromLibrary(
+      context,
+      widget.source.kind,
+      track,
+      window.tracks,
+      startIndex: window.selected,
+      albumQueue: true,
+      albumId: _album.id,
+      albumCursor: window.cursor < _count ? window.cursor : null,
+    );
+  }
+
+  // 收藏和推荐都是附加信息，不能让较慢的读取挡住标签、曲目的更新。
+  Future<void> _loadDetails(AsyncAlbumCatalog catalog, int request) async {
+    bool current() => mounted && request == _loadRequest && pageActive;
+    Future<void> favorite(String id) async {
+      try {
+        final value = await const LocalCollections().isAlbumFavorite(id);
+        if (!current() || _savingFavorite) return;
+        setState(() {
+          _favoriteLoaded = value != null;
+          _favorite = value == true;
+        });
+      } on Exception {
+        // 旧宿主没有独立的专辑收藏状态。
+      }
+    }
+
+    Future<void> shelf() async {
+      try {
+        final loaded = await catalog.loadMoreAlbums(widget.source, _album);
+        if (current()) setState(() => _more = loaded);
+      } on Exception {
+        // 没有推荐时仍可浏览和播放专辑。
+      }
+    }
+
+    await Future.wait([
+      if (_album.id case final String id when catalog is DeviceAlbumCatalog)
+        favorite(id),
+      shelf(),
+    ]);
+    if (current()) _loadingDetails = false;
   }
 
   @override
@@ -279,7 +441,7 @@ class _AlbumPageState extends State<AlbumPage> {
 
   void _play(PlayerController player) {
     final pc = playsOnPc(context, widget.source.kind);
-    if (!pc && _tracks.contains(player.track)) {
+    if (!pc && _contains(player.track)) {
       player.toggle();
     } else if (_tracks.isNotEmpty) {
       playFromLibrary(
@@ -288,6 +450,8 @@ class _AlbumPageState extends State<AlbumPage> {
         _tracks.first,
         _tracks,
         albumQueue: true,
+        albumId: _album.id,
+        albumCursor: _firstCursor,
       );
     }
   }
@@ -301,6 +465,9 @@ class _AlbumPageState extends State<AlbumPage> {
       queue.first,
       queue,
       albumQueue: true,
+      albumId: _album.id,
+      albumCursor: _firstCursor,
+      shuffled: true,
     );
   }
 
@@ -328,7 +495,7 @@ class _AlbumPageState extends State<AlbumPage> {
     final actions = <Widget>[
       _PlayButton(
         player: player,
-        inAlbum: _tracks.contains(player.track),
+        inAlbum: _contains(player.track),
         onTap: () => _play(player),
       ),
       const ActionDivider(),
@@ -372,7 +539,7 @@ class _AlbumPageState extends State<AlbumPage> {
                     order: 2,
                     child: _Heading(
                       album: album,
-                      count: _tracks.length,
+                      count: _count,
                       total: _total,
                       onArtist: _browsable
                           ? () => openArtistNamed(
@@ -400,9 +567,10 @@ class _AlbumPageState extends State<AlbumPage> {
                   ),
                 ),
               SliverList.builder(
-                itemCount: _tracks.length,
+                itemCount: _count,
                 itemBuilder: (context, i) {
-                  final t = _tracks[i];
+                  final t = _albumCount == null ? _tracks[i] : _window[i];
+                  if (t == null) return _missingRow(i);
                   return StaggerIn(
                     order: 4 + math.min(i, 8),
                     child: _AlbumTrackRow(
@@ -410,22 +578,17 @@ class _AlbumPageState extends State<AlbumPage> {
                       track: t,
                       showArtist: t.artist != album.artist,
                       showQuality: t.quality.badge != quality.badge,
-                      divider: i < _tracks.length - 1,
+                      divider: i < _count - 1,
                       isCurrent: player.track == t,
                       playing: player.playing,
                       onTap: () =>
                           player.track == t &&
-                              _tracks.indexOf(t) == _tracks.lastIndexOf(t) &&
+                              (_albumCount != null ||
+                                  _tracks.indexOf(t) ==
+                                      _tracks.lastIndexOf(t)) &&
                               !playsOnPc(context, widget.source.kind)
                           ? player.toggle()
-                          : playFromLibrary(
-                              context,
-                              widget.source.kind,
-                              t,
-                              _tracks,
-                              startIndex: i,
-                              albumQueue: true,
-                            ),
+                          : _playRow(t, i),
                       onMore: () => showTrackMenu(
                         context,
                         track: t,
@@ -472,6 +635,19 @@ class _AlbumPageState extends State<AlbumPage> {
               SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 12)),
             ],
           ),
+          if (_failedPages.isNotEmpty)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: pad.bottom + 12,
+              child: Center(
+                child: FilledButton.tonalIcon(
+                  onPressed: () => setState(_failedPages.clear),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: Text(context.l10n.retry),
+                ),
+              ),
+            ),
           Positioned(
             left: 0,
             right: 0,
@@ -568,7 +744,7 @@ class _AlbumPageState extends State<AlbumPage> {
                                       'id': album.id!,
                                       'title': album.title,
                                       'subtitle': album.artist,
-                                      'count': _tracks.length,
+                                      'count': _count,
                                     }),
                                   ),
                                 ),
@@ -721,11 +897,13 @@ class _Heading extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
-            mainAxisSize: MainAxisSize.min,
+          Wrap(
+            alignment: lead ? WrapAlignment.start : WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               FormatBadge(album.lead.quality),
-              const SizedBox(width: 8),
               Text(
                 meta,
                 style: TextStyle(

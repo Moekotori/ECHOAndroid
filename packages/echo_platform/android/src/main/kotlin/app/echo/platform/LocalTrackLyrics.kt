@@ -64,8 +64,8 @@ internal class LocalTrackLyrics(
     private val calibrationKeys = listOf("lyricStart", "lyricEnd", "audioStart", "audioEnd")
     @Volatile var sharedPriority: String = "embedded"
 
-    suspend fun selection(trackId: String): Map<String, Any?>? = withContext(Dispatchers.IO) {
-        val saved = selections.readSaved(trackId, selected = true)
+    suspend fun selection(trackId: String, reportReadFailure: Boolean = false): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        val saved = selections.readSaved(trackId, selected = true, reportReadFailure = reportReadFailure)
         if (saved != null) {
             return@withContext mapOf("name" to "Lyrics.json", "text" to EchoLyricsJson.encode(saved),
                 "preview" to saved.toChannel(), "lossy" to false)
@@ -75,7 +75,8 @@ internal class LocalTrackLyrics(
                 readPicked(uri)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                if (reportReadFailure) throw error
                 null
             }
         }
@@ -97,6 +98,20 @@ internal class LocalTrackLyrics(
         }
     }
 
+    suspend fun canRestoreSelection(id: String, document: String?, offset: Long): Boolean = editLock.withLock {
+        selectionCompatible(id, document, offset)
+    }
+
+    private suspend fun selectionCompatible(id: String, document: String?, offset: Long): Boolean {
+        val current = selections.readSaved(id, true, touchLastAccess = false, reportReadFailure = true)
+        val existingOffset = selections.lyricsOffsetForTrack(id)
+        if (existingOffset != 0L && existingOffset != offset) return false
+        if (document == null) return true
+        val incoming = EchoLyricsJson.decode(document)
+        if (current != null) return current == incoming
+        return selections.lyricsUriForTrack(id) == null
+    }
+
     // A song may have been edited between opening the preview and tapping Restore.
     suspend fun restoreSelection(id: String, document: String?, offset: Long): Boolean = editLock.withLock {
         val current = selections.readSaved(id, true, touchLastAccess = false, reportReadFailure = true)
@@ -104,7 +119,7 @@ internal class LocalTrackLyrics(
         if (existingOffset != 0L && existingOffset != offset) return@withLock false
         if (document != null) {
             val incoming = EchoLyricsJson.decode(document)
-            if (current != null && current != incoming || current == null && selections.lyricsUriForTrack(id) != null) {
+            if ((current != null && current != incoming) || (current == null && selections.lyricsUriForTrack(id) != null)) {
                 return@withLock false
             }
             if (current == null) selections.save(id, incoming, selected = true)
@@ -121,7 +136,7 @@ internal class LocalTrackLyrics(
 
     fun hasPrevious(id: String): Boolean = previousFile(id).baseFile.isFile
 
-    private suspend fun rememberPrevious(id: String) {
+    private suspend fun saveEdit(id: String, lyrics: EchoLyrics) {
         val current = selections.readSaved(id, selected = true, reportReadFailure = true)
         val snapshot = JSONObject().apply {
             put("version", 1)
@@ -135,6 +150,9 @@ internal class LocalTrackLyrics(
         val output = file.startWrite()
         try {
             output.write(snapshot)
+            // 新选用歌词写入失败时回滚暂存文件，仍可恢复上次成功编辑前的版本。
+            output.fd.sync()
+            selections.save(id, lyrics, selected = true)
             file.finishWrite(output)
         } catch (error: Exception) {
             file.failWrite(output)
@@ -170,9 +188,12 @@ internal class LocalTrackLyrics(
             throw LibraryFailure("invalidLyrics", "The lyrics contain no text")
         }
         editLock.withLock {
-            if (edited) rememberPrevious(trackId)
-            selections.save(trackId, lyrics, selected = true)
-            if (!edited) previousFile(trackId).delete()
+            if (edited) {
+                saveEdit(trackId, lyrics)
+            } else {
+                selections.save(trackId, lyrics, selected = true)
+                previousFile(trackId).delete()
+            }
             val calibration = timingCalibration(trackId)
             if (!edited || calibration != null && listOf("lyricStart", "lyricEnd").any { key ->
                     val anchor = calibration.getValue(key)

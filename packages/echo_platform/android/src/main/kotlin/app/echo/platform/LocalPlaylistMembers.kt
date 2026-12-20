@@ -6,6 +6,8 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.LibraryPlaylistEntity
+import app.echo.android.data.LibraryPlaylistTrackEntity
+import app.echo.android.data.createOrderedLocalPlaylist
 import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.data.addTracksToPlaylist
 import app.echo.android.data.escapeSqlLikeArgument
@@ -105,17 +107,51 @@ internal class LocalPlaylistMembers(
 
     private fun nextRevision(previous: Long) = maxOf(System.currentTimeMillis(), previous + 1)
 
+    /** A playback queue may also contain remote, plugin and transient file handles. */
+    suspend fun eligible(trackIds: List<String>): List<String> = withContext(Dispatchers.IO) {
+        eligibleEntries(trackIds)
+    }
+
+    private fun eligibleEntries(trackIds: List<String>): List<String> {
+        require(trackIds.size <= PlaylistImportLimits.MaxEntries)
+        val local = localIds(trackIds.distinct())
+        return trackIds.filter(local::contains)
+    }
+
+    /** Recheck eligibility in the same transaction as creation. Queue positions may repeat. */
+    suspend fun saveQueue(id: String?, name: String?, trackIds: List<String>) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val entries = eligibleEntries(trackIds)
+            if (entries.isNotEmpty()) {
+                if (id == null) {
+                    checkNotNull(repository.createOrderedLocalPlaylist(requireNotNull(name), entries, preserveOccurrences = true))
+                } else {
+                    val dao = database.playlistDao()
+                    val playlist = checkNotNull(dao.getPlaylist(id))
+                    require(editable(playlist) && playlist.trackCount + entries.size <= PlaylistImportLimits.MaxEntries)
+                    val start = dao.lastPosition(id) + 1
+                    entries.mapIndexed { index, trackId -> LibraryPlaylistTrackEntity(id, trackId, start + index) }
+                        .chunked(CHUNK).forEach { dao.insertPlaylistTracks(it) }
+                    dao.refreshMembershipSummary(id, nextRevision(playlist.updatedAtEpochMs))
+                }
+            }
+            mapOf("added" to entries.size, "skipped" to trackIds.size - entries.size)
+        }
+    }
+
+    private fun localIds(ids: List<String>): Set<String> = ids.chunked(CHUNK).flatMap { chunk ->
+        database.query(SimpleSQLiteQuery(
+            "SELECT id FROM library_tracks WHERE source IN ('mediastore','saf') AND id IN (${chunk.joinToString { "?" }})",
+            chunk.toTypedArray(),
+        )).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    }.toSet()
+
     /** Appends device tracks in the given order and skips ones already present. */
     suspend fun add(id: String, trackIds: List<String>): Map<String, Int> = withContext(Dispatchers.IO) {
         val ids = trackIds.map(String::trim).filter(String::isNotEmpty).distinct()
         require(ids.size <= PlaylistImportLimits.MaxEntries) { "Too many tracks" }
         if (!editable(database.playlistDao().getPlaylist(id))) throw IllegalStateException("Playlist is read-only")
-        val local = ids.chunked(CHUNK).flatMap { chunk ->
-            database.query(SimpleSQLiteQuery(
-                "SELECT id FROM library_tracks WHERE source IN ('mediastore','saf') AND id IN (${chunk.joinToString { "?" }})",
-                chunk.toTypedArray(),
-            )).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
-        }.toSet()
+        val local = localIds(ids)
         val added = repository.addTracksToPlaylist(id, ids.filter { it in local })
         mapOf("added" to added, "present" to (local.size - added), "skipped" to (ids.size - local.size))
     }

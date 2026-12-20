@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../design/remembered_scroll.dart';
+import '../../design/page_loader.dart';
 
 import '../../design/page_memory.dart';
 
@@ -19,6 +20,7 @@ import '../../l10n/localization.dart';
 import '../cloud/cloud_track.dart';
 import '../connect/connected_device.dart';
 import '../connect/pc_catalog_page.dart';
+import '../connect/pc_catalog_playback.dart';
 import '../connect/pc_stream_track.dart';
 import '../connect/remote_controller.dart';
 import '../navidrome/navidrome_page.dart';
@@ -197,6 +199,13 @@ class _SearchState extends State<UnifiedSearchPage> {
     );
     _playRequest++;
     return true;
+  }
+
+  void _updateCloudSources(List<CloudSource> sources) {
+    setState(() {
+      _cloudSources = sources;
+      _restoreSource();
+    });
   }
 
   void _restoreSource() {
@@ -384,14 +393,17 @@ class _SearchState extends State<UnifiedSearchPage> {
       final next = window.next;
       final before = section.rows.length;
       setState(() {
-        // 用户点「加载更多」追加的一页淡入；打开页面时恢复的行直接显示。
+        // 追加的一页淡入，打开页面时恢复的行直接显示。
         if (more && before >= section.restoreCount) section.reveal.mark(before);
         section.rows.addAll(
           window.rows.where((row) => section.ids.add(row.id)),
         );
         section.next = next != null && next > cursor ? next : null;
+        section.ends[section.rows.length] = section.next;
         section.loading =
-            section.rows.length < section.restoreCount && section.next != null;
+            section.rows.length > before &&
+            section.rows.length < section.restoreCount &&
+            section.next != null;
       });
       if (section.loading) {
         await _load(section, more: true);
@@ -409,7 +421,7 @@ class _SearchState extends State<UnifiedSearchPage> {
   }
 
   void _more(_SearchSection section) {
-    if (section.loading) return;
+    if (section.loading || !identical(_sections[section.key], section)) return;
     final reveal = !section.expanded && section.rows.length > _previewSize;
     setState(() {
       if (reveal) section.reveal.mark(_previewSize);
@@ -639,7 +651,12 @@ class _SearchState extends State<UnifiedSearchPage> {
                       ),
                     ),
                   for (final group in groups)
-                    if (group.section.hasContent) _groupSliver(context, group),
+                    if (group.section.hasContent)
+                      _groupSliver(
+                        context,
+                        group,
+                        standalone: groups.length == 1,
+                      ),
                 ],
               ),
             ),

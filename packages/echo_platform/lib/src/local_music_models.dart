@@ -34,6 +34,11 @@ final class LocalScanSnapshot {
     this.id,
     this.folderId,
     this.scannedCount = 0,
+    this.scannedFiles,
+    this.stage,
+    this.folderCount = 0,
+    this.folderIndex,
+    this.folderErrors = const {},
     this.totalCount,
     this.insertedCount = 0,
     this.updatedCount = 0,
@@ -55,6 +60,12 @@ final class LocalScanSnapshot {
         id: value['id'] as String?,
         folderId: value['folderId'] as String?,
         scannedCount: value['scannedCount'] as int,
+        scannedFiles: value['scannedFiles'] as int?,
+        stage: value['stage'] as String?,
+        folderCount: value['folderCount'] as int? ?? 0,
+        folderIndex: value['folderIndex'] as int?,
+        folderErrors: (value['folderErrors'] as Map? ?? {})
+            .cast<String, String>(),
         totalCount: value['totalCount'] as int?,
         insertedCount: value['insertedCount'] as int,
         updatedCount: value['updatedCount'] as int,
@@ -81,6 +92,14 @@ final class LocalScanSnapshot {
   final String? id;
   final String? folderId;
   final int scannedCount;
+  final int? scannedFiles;
+
+  /// Native progress counts rejected items as visited. They are not tracks.
+  int get scannedTracks => (scannedCount - skippedCount).clamp(0, scannedCount);
+  final String? stage;
+  final int folderCount;
+  final int? folderIndex;
+  final Map<String, String> folderErrors;
   final int? totalCount;
   final int insertedCount;
   final int updatedCount;

@@ -26,6 +26,7 @@ import '../features/connect/hub/link_hub_services.dart';
 import '../features/connect/remote_controller.dart';
 import '../features/connect/pc_lyrics.dart';
 import '../features/connect/playback_continuation.dart';
+import '../features/connect/pc_catalog_playback.dart';
 import '../features/connect/saved_link_devices.dart';
 import '../features/headphone/headphone_catalog_scope.dart';
 import '../features/home/home_feed.dart';
@@ -413,7 +414,18 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
         onError: (Object _) {},
       );
     }
-    if (_playback != null) const LocalLinkStreams().bind(_renewLinkStream);
+    if (_playback != null) {
+      const LocalLinkStreams().bind(_renewLinkStream, loadPage: (cursor) async {
+        final session = _remote.companion;
+        if (session == null) throw const LinkException('Playback source disconnected');
+        return PcCatalogPlayback.load(
+          session,
+          cursor,
+          () => mounted && identical(session, _remote.companion),
+          _player,
+        );
+      });
+    }
     WidgetsBinding.instance.addObserver(this);
     _plugins.addListener(_syncTheme);
     _settings.addListener(_syncTheme);

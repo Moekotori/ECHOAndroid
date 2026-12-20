@@ -18,6 +18,7 @@ typedef LocalQueueTrack = ({
 
 typedef LocalQueueSnapshot = ({
   int revision,
+  int? shuffleRevision,
   List<LocalQueueTrack> tracks,
   List<int>? shuffleOrder,
 });
@@ -26,6 +27,9 @@ final class LocalPlaybackQueue {
   const LocalPlaybackQueue();
 
   static const _channel = MethodChannel('app.echo.platform/playback');
+
+  Future<void> enqueueAlbum(String albumId, {required bool next}) => _channel
+      .invokeMethod<void>('enqueueAlbum', {'albumId': albumId, 'next': next});
 
   Future<void> setAbLoop(
     String trackId, {
@@ -74,13 +78,27 @@ final class LocalPlaybackQueue {
     'id': trackId,
   });
 
-  Future<LocalQueueSnapshot> snapshot() async {
+  Future<LocalQueueSnapshot> snapshot({LocalQueueSnapshot? reuse}) async {
     final result = (await _channel.invokeMapMethod<Object?, Object?>(
       'queueSnapshot',
+      reuse == null ? null : {'knownRevision': reuse.revision},
     ))!;
+    final revision = result['revision'] as int;
+    final order = (result['shuffleOrder'] as List?)?.cast<int>();
+    final orderRevision = result['shuffleRevision'] as int?;
+    if (result['items'] == null && reuse != null) {
+      if (revision != reuse.revision) return snapshot();
+      return (
+        revision: revision,
+        shuffleRevision: orderRevision,
+        shuffleOrder: order,
+        tracks: reuse.tracks,
+      );
+    }
     return (
-      revision: result['revision'] as int,
-      shuffleOrder: (result['shuffleOrder'] as List?)?.cast<int>(),
+      revision: revision,
+      shuffleRevision: orderRevision,
+      shuffleOrder: order,
       tracks: List<LocalQueueTrack>.unmodifiable([
         for (final row
             in (result['items'] as List).cast<Map<Object?, Object?>>())

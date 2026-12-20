@@ -274,7 +274,14 @@ class _SourceRuntime extends Fake implements PluginRuntime {
   });
 
   @override
-  Future<void> playSource(String id, PluginSourceTrack track) async {
+  Future<void> playSource(
+    String id,
+    PluginSourceTrack track, {
+    PluginSourcePage? page,
+    int? next,
+    String? query,
+    String? collectionId,
+  }) async {
     played.add((id, track.id));
   }
 

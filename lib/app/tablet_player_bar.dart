@@ -14,6 +14,7 @@ import '../features/library/device_playlist_actions.dart';
 import '../features/library/track.dart';
 import '../features/lyrics/lyric_line.dart';
 import '../features/player/mini_lyrics.dart';
+import '../features/player/output_badge.dart';
 import '../features/player/player_controller.dart';
 import '../features/player/player_glyphs.dart';
 import '../features/player/player_options.dart';
@@ -69,12 +70,15 @@ class TabletPlayerBar extends StatelessWidget {
     required this.options,
     required this.onOpen,
     required this.onQueue,
+    this.onChooseControls,
+    this.onBrowse,
     this.lyrics,
   });
 
   final PlayerOptions options;
   final VoidCallback onOpen;
   final VoidCallback? onQueue;
+  final VoidCallback? onChooseControls, onBrowse;
   final Future<List<LyricLine>> Function(Track)? lyrics;
 
   /// 不含底部系统栏的高度。
@@ -83,9 +87,11 @@ class TabletPlayerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      const pad = 12.0, gap = 24.0;
+      const pad = 12.0;
       final width = box.maxWidth - pad * 2;
-      final center = (width * .44).clamp(420.0, 600.0);
+      final gap = width < 900 ? 12.0 : 24.0;
+      // 窄横屏给标题和信号标签留出宽度，五个播放键至少需要 268。
+      final center = (width * .44).clamp(280.0, 600.0);
       final side = ((width - center) / 2 - gap).clamp(0.0, double.infinity);
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: pad),
@@ -93,14 +99,34 @@ class TabletPlayerBar extends StatelessWidget {
           children: [
             SizedBox(
               width: side,
-              child: _Identity(options: options, onOpen: onOpen),
+              child: _Identity(
+                options: options,
+                onOpen: onOpen,
+                onBrowse: onBrowse,
+              ),
             ),
-            const SizedBox(width: gap),
+            SizedBox(width: gap),
             SizedBox(width: center, child: const _Transport()),
-            const SizedBox(width: gap),
+            SizedBox(width: gap),
             SizedBox(
               width: side,
-              child: _Aside(onQueue: onQueue, onLyrics: onOpen, lyrics: lyrics),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (onChooseControls case final choose?)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8, bottom: 6),
+                      child: OutputBadge(
+                        label: context.l10n.local,
+                        usb: false,
+                        icon: Icons.tablet_android_rounded,
+                        onTap: choose,
+                      ),
+                    ),
+                  _Aside(onQueue: onQueue, onLyrics: onOpen, lyrics: lyrics),
+                ],
+              ),
             ),
           ],
         ),
@@ -133,9 +159,10 @@ Widget _rise(BuildContext context, Object key, Widget child) =>
     );
 
 class _Identity extends StatefulWidget {
-  const _Identity({required this.options, required this.onOpen});
+  const _Identity({required this.options, required this.onOpen, this.onBrowse});
   final PlayerOptions options;
   final VoidCallback onOpen;
+  final VoidCallback? onBrowse;
 
   @override
   State<_Identity> createState() => _IdentityState();
@@ -143,9 +170,11 @@ class _Identity extends StatefulWidget {
 
 class _IdentityState extends State<_Identity> {
   double _dx = 0;
+  bool _cancelled = false;
 
   /// 左右甩动换曲，和迷你播放条一样。
   void _swipe(PlayerController player, double velocity) {
+    if (_cancelled) return;
     final forward = _dx < -40 || velocity < -500;
     final back = _dx > 40 || velocity > 500;
     _dx = 0;
@@ -164,19 +193,24 @@ class _IdentityState extends State<_Identity> {
     final player = PlayerScope.of(context);
     final track = player.track;
     if (track == null) {
-      return Row(
-        children: [
-          const _EmptyCover(),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Text(
-              player.errorLabel(context.l10n) ?? context.l10n.selectTrackToPlay,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 14, color: c.fg3),
+      return Pressable(
+        onTap: widget.onBrowse,
+        semanticLabel: context.l10n.selectTrackToPlay,
+        child: Row(
+          children: [
+            const _EmptyCover(),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                player.errorLabel(context.l10n) ??
+                    context.l10n.selectTrackToPlay,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 14, color: c.fg3),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
     final title = track.title.isEmpty ? context.l10n.unknownTrack : track.title;
@@ -184,63 +218,71 @@ class _IdentityState extends State<_Identity> {
       track.artist,
       track.album,
     ].where((s) => s.trim().isNotEmpty).join(' · ');
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: (_) => _dx = 0,
-      onHorizontalDragUpdate: (d) => _dx += d.delta.dx,
-      onHorizontalDragEnd: (d) => _swipe(player, d.primaryVelocity ?? 0),
-      child: Row(
-        children: [
-          Pressable(
-            scale: .96,
-            onTap: widget.onOpen,
-            semanticLabel: context.l10n.openPlayer,
-            child: _Cover(track: track),
-          ),
-          const SizedBox(width: 18),
-          Expanded(
-            child: _rise(
-              context,
-              track.id,
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  GestureDetector(
-                    onTap: widget.onOpen,
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 19,
-                        height: 1.15,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -.25,
-                        color: c.fg,
+    return Listener(
+      onPointerDown: (_) => _cancelled = false,
+      onPointerCancel: (_) => _cancelled = true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (_) => _dx = 0,
+        onHorizontalDragUpdate: (d) => _dx += d.delta.dx,
+        onHorizontalDragEnd: (d) => _swipe(player, d.primaryVelocity ?? 0),
+        child: Row(
+          children: [
+            Pressable(
+              scale: .96,
+              onTap: widget.onOpen,
+              semanticLabel: context.l10n.openPlayer,
+              child: _Cover(track: track),
+            ),
+            const SizedBox(width: 18),
+            Expanded(
+              child: _rise(
+                context,
+                track.id,
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    GestureDetector(
+                      onTap: widget.onOpen,
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 19,
+                          height: 1.15,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -.25,
+                          color: c.fg,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, height: 1.2, color: c.fg2),
-                  ),
-                  if (!player.isRadio && !player.isPodcast) ...[
-                    const SizedBox(height: 10),
-                    SignalTag(
-                      options: widget.options,
-                      track: track,
-                      onTap: () => showSignalPath(context, widget.options),
+                    const SizedBox(height: 5),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 14, height: 1.2, color: c.fg2),
                     ),
+                    if (!player.isRadio && !player.isPodcast) ...[
+                      const SizedBox(height: 10),
+                      DefaultTextStyle.merge(
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        child: SignalTag(
+                          options: widget.options,
+                          track: track,
+                          onTap: () => showSignalPath(context, widget.options),
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

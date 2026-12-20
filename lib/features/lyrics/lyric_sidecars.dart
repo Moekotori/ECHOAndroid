@@ -43,7 +43,12 @@ List<String?> alignLyricCompanion(
     }
   }
   if (timed.isEmpty) {
-    for (final (index, lineIndex) in lead.indexed) {
+    // 纯文本伴随文件经常从第一句人声开始，缺少前奏的作词、作曲署名。
+    final vocals = lead
+        .skipWhile((i) => _credit.hasMatch(lines[i].text))
+        .toList();
+    final target = vocals.length == companion.length ? vocals : lead;
+    for (final (index, lineIndex) in target.indexed) {
       final text = companion.elementAtOrNull(index)?.text;
       if (text?.trim().isNotEmpty == true) matches[lineIndex] = text;
     }
@@ -70,6 +75,7 @@ List<String?> alignLyricCompanion(
   final pairs = <(int, int, int)>[];
   for (final index in timedLead) {
     if (matches[index] != null) continue;
+    if (_credit.hasMatch(lines[index].text)) continue;
     final at = lines[index].at.inMilliseconds;
     var low = 0, high = times.length;
     while (low < high) {

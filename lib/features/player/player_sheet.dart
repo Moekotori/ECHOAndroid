@@ -74,6 +74,7 @@ Future<T?> showPlayerSheet<T>(
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
+    enableDrag: !tall,
     useSafeArea: true,
     constraints: echoSheetConstraints,
     backgroundColor: const Color(0x00000000),
@@ -81,6 +82,7 @@ Future<T?> showPlayerSheet<T>(
     barrierColor: barrier,
     sheetAnimationStyle: sheetMotion(context),
     builder: (context) => SheetPullDown(
+      dragSurface: tall,
       child: CoverTint(
         hue: hue,
         child: _Frame(
@@ -125,6 +127,8 @@ class _Frame extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final mq = MediaQuery.of(context);
+    final keyboard = tall ? mq.viewInsets.bottom : 0.0;
+    final compact = keyboard > 0 && mq.size.height - keyboard < 280;
     final heightFactor = useLandscapeLayout(context)
         ? .86
         : (this.heightFactor ?? (tall ? .6 : .86));
@@ -132,7 +136,13 @@ class _Frame extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(height: side ? mq.padding.top + 12 : 10),
+        SizedBox(
+          height: side
+              ? mq.padding.top + 12
+              : compact
+              ? 6
+              : 10,
+        ),
         if (!side)
           Center(
             child: Container(
@@ -144,44 +154,45 @@ class _Frame extends StatelessWidget {
               ),
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 14, 18, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 19,
-                        height: 26 / 19,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -.2,
-                        color: c.fg,
-                      ),
-                    ),
-                    if ((subtitleBuilder?.call(context) ?? subtitle)
-                        case final s?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          s,
-                          style: TextStyle(
-                            fontSize: 13,
-                            height: 18 / 13,
-                            color: c.fg2,
-                          ),
+        if (!compact)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 14, 18, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 19,
+                          height: 26 / 19,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.2,
+                          color: c.fg,
                         ),
                       ),
-                  ],
+                      if ((subtitleBuilder?.call(context) ?? subtitle)
+                          case final s?)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            s,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 18 / 13,
+                              color: c.fg2,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              ?trailing,
-            ],
+                ?trailing,
+              ],
+            ),
           ),
-        ),
         // 空间不够时可滚动，不会溢出。
         Flexible(child: tall ? child : SingleChildScrollView(child: child)),
       ],
@@ -196,7 +207,7 @@ class _Frame extends StatelessWidget {
         child: ClipRRect(
           borderRadius: left,
           child: Padding(
-            padding: EdgeInsets.only(bottom: mq.padding.bottom + 10),
+            padding: EdgeInsets.only(bottom: keyboard + mq.padding.bottom + 10),
             child: body,
           ),
         ),
@@ -204,15 +215,18 @@ class _Frame extends StatelessWidget {
     }
     // 贴底、通栏，只圆上方两角；底部让出系统手势区。
     const top = BorderRadius.vertical(top: Radius.circular(26));
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: mq.size.height * heightFactor),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: surface, borderRadius: top),
-        child: ClipRRect(
-          borderRadius: top,
-          child: Padding(
-            padding: EdgeInsets.only(bottom: mq.padding.bottom + 10),
-            child: body,
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: mq.size.height * heightFactor),
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: surface, borderRadius: top),
+          child: ClipRRect(
+            borderRadius: top,
+            child: Padding(
+              padding: EdgeInsets.only(bottom: mq.padding.bottom + 10),
+              child: body,
+            ),
           ),
         ),
       ),

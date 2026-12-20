@@ -59,7 +59,8 @@ class DeviceSongWindow {
   /// 队列只能使用连续的已加载区间，续播游标始终指向全局下一首。
   ({List<Track> tracks, int selected, int cursor}) queueAt(int index) {
     var start = index;
-    while (index - start < pageSize && this[start - 1] != null) {
+    final history = end <= maxRequest ? end : pageSize;
+    while (index - start < history && this[start - 1] != null) {
       start--;
     }
     final tracks = <Track>[];

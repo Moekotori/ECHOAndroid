@@ -13,6 +13,7 @@ import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../library/device_scan_rules.dart';
 import '../library/library_overview_source.dart';
+import '../library/scan_status.dart';
 import 'settings_rows.dart';
 import 'settings_section.dart';
 
@@ -31,6 +32,7 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
   List<LocalMusicFolder>? _folders;
   LocalScanSnapshot? _scan;
   bool _busy = false;
+  int _request = 0;
 
   @override
   void didChangeDependencies() {
@@ -40,26 +42,46 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
     _source?.removeListener(_reload);
     _progress?.cancel();
     _source = source;
+    _scan = null;
+    _folders = null;
     if (source == null) return;
     source.addListener(_reload);
     _progress = source.scanProgress.listen((scan) {
-      if (!mounted) return;
+      if (!mounted || !identical(source, _source)) return;
       setState(() => _scan = scan);
       if (scan.isFinished) _reload();
     }, onError: (Object _) {});
+    unawaited(_restoreScan(source));
     _reload();
+  }
+
+  Future<void> _restoreScan(LibraryOverviewSource source) async {
+    try {
+      final scan = await source.latestScan();
+      if (mounted && identical(_source, source) && _scan == null) {
+        setState(() => _scan = scan);
+      }
+    } on Exception {
+      // Subsequent events can still update the folder.
+    }
   }
 
   Future<void> _reload() async {
     final source = _source;
     if (source == null) return;
+    final request = ++_request;
     try {
       final folders = await source.folders();
-      if (mounted && identical(source, _source)) {
+      if (mounted && request == _request && identical(source, _source)) {
         setState(() => _folders = folders);
       }
     } on Exception {
-      if (mounted && _folders == null) setState(() => _folders = const []);
+      if (mounted &&
+          request == _request &&
+          identical(source, _source) &&
+          _folders == null) {
+        setState(() => _folders = const []);
+      }
     }
   }
 
@@ -77,7 +99,7 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
       showEchoToast(context, l10n.libraryRepairNeedsDevice);
       return;
     }
-    if (_busy) return;
+    if (_busy || _manualScan) return;
     setState(() => _busy = true);
     try {
       await action(source);
@@ -95,7 +117,7 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
       if (mounted) showEchoToast(context, l10n.libraryActionFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
-      source.changed();
+      if (mounted && identical(_source, source)) source.changed();
     }
   }
 
@@ -160,14 +182,25 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
     }
   }
 
+  bool get _manualScan => _scan?.isScanning == true && _scan?.automatic != true;
+
   String _status(LocalMusicFolder folder) {
     final l10n = context.l10n;
     final scan = _scan;
     if (scan != null && scan.isScanning && scan.folderId == folder.id) {
-      return l10n.scanningTrackCount(scan.scannedCount);
+      return scanProgressLabel(l10n, scan);
     }
     if (!folder.storageAvailable) return l10n.folderOffline;
     if (!folder.hasAccess) return l10n.libraryFolderNoAccess;
+    if (scan?.folderErrors[folder.id] case final code?) {
+      return scanFailureLabel(l10n, code);
+    }
+    if (scan?.folderId == folder.id && scan?.errorCode != null) {
+      return scanFailureLabel(l10n, scan!.errorCode);
+    }
+    if (scan?.folderId == folder.id && scan?.partialPlaylists == true) {
+      return l10n.scanDiscoveryPartial;
+    }
     if (folder.lastAttemptFailed) return l10n.libraryFolderLastScanFailed;
     return switch (folder.lastScanAt) {
       final at? => l10n.libraryLastScanAt(
@@ -195,7 +228,7 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
                 first: i == 0,
                 inset: 62,
                 child: PressHighlight(
-                  onTap: _busy ? null : () => _open(folder),
+                  onTap: _busy || _manualScan ? null : () => _open(folder),
                   semanticLabel: folder.name,
                   child: SettingRowBody(
                     label: folder.name,
@@ -219,7 +252,7 @@ class _LibraryFolderListState extends State<LibraryFolderList> {
           first: folders.isEmpty,
           inset: 62,
           child: PressHighlight(
-            onTap: _busy ? null : () => _choose(),
+            onTap: _busy || _manualScan ? null : () => _choose(),
             semanticLabel: l10n.libraryAddFolder,
             child: SettingRowBody(
               label: l10n.libraryAddFolder,

@@ -90,11 +90,12 @@ final class DiscoveredPlaylist {
 final class PlaylistDiscovery {
   PlaylistDiscovery(ScanMap v)
     : partial = v['partial'] as bool,
+      hasMore = v['hasMore'] == true,
       items = [
         for (final item in v['items'] as List)
           DiscoveredPlaylist(item as ScanMap),
       ];
-  final bool partial;
+  final bool partial, hasMore;
   final List<DiscoveredPlaylist> items;
 }
 

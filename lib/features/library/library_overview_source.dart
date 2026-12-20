@@ -40,6 +40,7 @@ abstract class LibraryOverviewSource extends ChangeNotifier {
 
   /// 重扫已登记目录。未登记时申请系统音乐权限并扫描系统媒体库。
   Future<bool> rescan();
+  Future<bool> cancelScan(String id);
 
   /// 扫描规则、选目录、目录规则和目录歌单的读写。
   LocalImportSettings get importSettings;
@@ -66,7 +67,7 @@ class DeviceLibraryOverview extends LibraryOverviewSource {
       const LocalLibraryStats().read(),
       library.folders(),
     ).wait;
-    DateTime? last;
+    DateTime? last = summary.lastMediaScan;
     for (final folder in folders) {
       final at = folder.lastScanAt;
       if (at != null && (last == null || at.isAfter(last))) last = at;
@@ -94,6 +95,9 @@ class DeviceLibraryOverview extends LibraryOverviewSource {
 
   @override
   Future<bool> rescan() async => await library.scanLibrary() != null;
+
+  @override
+  Future<bool> cancelScan(String id) => library.cancelScan(id);
 
   @override
   LocalImportSettings get importSettings => const LocalImportSettings();

@@ -1,18 +1,24 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/empty_state.dart';
+import '../../design/icon_button.dart';
+import '../../design/page_activity.dart';
 import '../../design/page_surface.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
+import '../player/player_controller.dart';
 import 'artist_page.dart';
 import 'artist_wall.dart';
 import 'device_album_catalog.dart';
 import 'device_track.dart';
 import 'library_browse.dart';
 import 'track.dart';
+import 'track_search_page.dart';
 
 /// 本机艺人页读取的曲目上限，超出部分不进艺人页。
 const _trackLimit = 2000;
@@ -39,55 +45,27 @@ Future<void> openDeviceArtistNamed(
     }
     await openDeviceArtist(context, library: library, entry: match);
   } on Exception {
-    if (context.mounted)
+    if (context.mounted) {
       showEchoToast(context, context.l10n.libraryActionFailed);
+    }
   }
 }
 
-/// 本机艺人与样例、PC 曲库共用 [ArtistPage]。先从 Room 读完曲目和专辑键再推入，
-/// 页面滑入时内容已经齐全，不会在转场中途跳动。
+/// 列表、搜索和页面恢复共用同一个入口，第一批曲目就绪即可浏览和点播。
 Future<void> openDeviceArtist(
   BuildContext context, {
   required LocalMusicLibrary library,
   required LocalCollectionEntry entry,
   RouteSettings? settings,
 }) async {
-  if (_opening) return;
-  _opening = true;
-  final navigator = Navigator.of(context);
-  final failed = context.l10n.libraryActionFailed;
-  try {
-    final artist = await loadDeviceArtist(library, entry);
-    if (!navigator.mounted) return;
-    if (artist == null) {
-      if (context.mounted) showEchoToast(context, failed);
-      return;
-    }
-    unawaited(
-      navigator.push(
-        CupertinoPageRoute<void>(
-          settings: settings,
-          builder: (_) => _page(library, artist),
-        ),
-      ),
-    );
-  } on Exception catch (error) {
-    debugPrint('device artist load failed: $error');
-    if (context.mounted) showEchoToast(context, failed);
-  } finally {
-    _opening = false;
-  }
+  if (ModalRoute.isCurrentOf(context) == false) return;
+  final route = CupertinoPageRoute<void>(
+    settings: settings,
+    builder: (_) => DeviceArtistLoader(library: library, entry: entry),
+  );
+  unawaited(Navigator.of(context).push(route));
 }
 
-var _opening = false;
-
-Widget _page(LocalMusicLibrary library, ArtistSummary artist) => ArtistPage(
-  catalog: DeviceAlbumCatalog(library),
-  source: DeviceAlbumCatalog.source,
-  artist: artist,
-);
-
-/// 页面记忆恢复时用：没有转场，读完直接换成艺人页。
 class DeviceArtistLoader extends StatefulWidget {
   const DeviceArtistLoader({
     super.key,
@@ -102,54 +80,263 @@ class DeviceArtistLoader extends StatefulWidget {
   State<DeviceArtistLoader> createState() => _DeviceArtistLoaderState();
 }
 
-class _DeviceArtistLoaderState extends State<DeviceArtistLoader> {
-  late final _artist = loadDeviceArtist(widget.library, widget.entry);
+class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
+    with PageActivity {
+  late var _catalog = DeviceAlbumCatalog(widget.library);
+  late var _pages = _ArtistPages(widget.entry);
+  ArtistSummary? _artist;
+  bool _reading = false, _failed = false, _finished = false;
+  bool _searchPending = false;
+  bool _albumsPending = false;
+  ModalRoute<dynamic>? _route;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: _artist,
-    builder: (context, snapshot) => switch (snapshot.data) {
-      final artist? => _page(widget.library, artist),
-      _ => const PageSurface(child: SizedBox.expand()),
-    },
-  );
+  void didChangeDependencies() {
+    _route = ModalRoute.of(context);
+    super.didChangeDependencies();
+  }
+
+  @override
+  void didUpdateWidget(DeviceArtistLoader old) {
+    super.didUpdateWidget(old);
+    if (widget.entry.id == old.entry.id && widget.library == old.library) {
+      return;
+    }
+    _catalog = DeviceAlbumCatalog(widget.library);
+    _pages = _ArtistPages(widget.entry);
+    _artist = null;
+    _reading = _failed = _finished = _searchPending = _albumsPending = false;
+    if (pageActive) unawaited(_load());
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    if (!active) {
+      _searchPending = false;
+    } else if (!_failed && (!_finished || _albumsPending)) {
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    if (_reading || !pageActive) return;
+    _reading = true;
+    final pages = _pages;
+    bool active() =>
+        mounted && pageActive && pages == _pages && _route?.isActive != false;
+    try {
+      while (active() && pages.more) {
+        if (_artist == null && pages.tracks.isNotEmpty) {
+          setState(() => _artist = pages.summary());
+          await WidgetsBinding.instance.endOfFrame;
+          if (!active()) return;
+        }
+        await pages.readBatch();
+        if (!active()) return;
+        // 不为每一页重排专辑和重建已显示的行。先显示首页，随后成批追加。
+        final shown = _artist?.tracks.length ?? 0;
+        if (pages.more &&
+            shown > 0 &&
+            pages.tracks.length >= math.max(200, shown * 2)) {
+          setState(() => _artist = pages.summary());
+        }
+      }
+      if (!active()) return;
+      if (!_finished) {
+        setState(() {
+          _artist = pages.summary();
+          _finished = true;
+          _albumsPending =
+              _artist?.albums.any((album) => album.id == null) ?? false;
+        });
+      }
+      if (_searchPending) {
+        _searchPending = false;
+        if (_route?.isCurrent != false && _artist != null) _search();
+      }
+      // 旧索引没有专辑键。先展示完整曲目并允许搜索，再按批补齐专辑键。
+      if (_albumsPending && active()) {
+        final albums = await _keyedAlbums(
+          widget.library,
+          widget.entry.title,
+          pages.tracks,
+          active: active,
+        );
+        if (!active()) return;
+        _albumsPending = false;
+        setState(() => _artist = pages.summary(albums: albums));
+      }
+    } on Exception {
+      if (active()) {
+        setState(() {
+          _artist = pages.summary();
+          _failed = true;
+          _searchPending = false;
+        });
+      }
+    } finally {
+      if (pages == _pages) _reading = false;
+    }
+  }
+
+  void _retry() {
+    if (_reading) return;
+    setState(() {
+      if (_artist == null) _pages = _ArtistPages(widget.entry);
+      _failed = _finished = false;
+    });
+    unawaited(_load());
+  }
+
+  void _search() {
+    if (!_finished) {
+      setState(() => _searchPending = true);
+      if (_failed) _retry();
+      return;
+    }
+    final artist = _artist!;
+    openTrackSearch(
+      context,
+      artist.displayName(context.l10n),
+      artist.tracks,
+      DeviceAlbumCatalog.source,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final artist = _artist;
+    if (artist != null) {
+      return ArtistPage(
+        key: ValueKey(widget.entry.id),
+        catalog: _catalog,
+        source: DeviceAlbumCatalog.source,
+        artist: artist,
+        totalTracks: _pages.total,
+        onPlayTrack: (index) =>
+            _pages.play(PlayerScope.read(context), artist.tracks, index),
+        onSearch: _search,
+        searchPending: _searchPending,
+        onRetry: _failed ? _retry : null,
+        loading: !_finished && !_failed,
+      );
+    }
+    final l = context.l10n;
+    return PageSurface(
+      child: SafeArea(
+        child: Column(
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: EchoIconButton(
+                icon: Icons.chevron_left_rounded,
+                label: l.back,
+                onTap: () => Navigator.of(context).maybePop(),
+              ),
+            ),
+            Expanded(
+              child: _failed || _finished
+                  ? EchoEmptyState(
+                      title: _failed
+                          ? l.localLibraryLoadFailed
+                          : l.noTracksByArtist(widget.entry.title),
+                      action: l.retry,
+                      onAction: _retry,
+                    )
+                  : const Center(child: CircularProgressIndicator()),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-/// 读取艺人的全部曲目（上限 [_trackLimit]），并把专辑对上 Room 专辑键，
-/// 艺人页里点专辑能打开本机专辑页。没有曲目时返回 null。
+/// 只提交连续的完整批次。失败后沿用已读页和游标，避免重复或乱序。
+class _ArtistPages {
+  _ArtistPages(this.entry);
+  final LocalCollectionEntry entry;
+  final tracks = <Track>[];
+  final _ends = <(int, int)>[];
+  int total = 0;
+  int _next = 1, _last = 1;
+  bool get more => _next <= _last && tracks.length < _trackLimit;
+
+  Future<void> readBatch() async {
+    final end = math.min(_last, _next + 1);
+    final pages = await Future.wait([
+      for (var n = _next; n <= end; n++)
+        const LocalCollections().page(
+          LocalCollectionKind.songs,
+          page: n,
+          parent: LocalCollectionParent.artist,
+          parentId: entry.id,
+        ),
+    ]);
+    for (final page in pages) {
+      final size = page.entries.length;
+      if (_next == 1) {
+        total = page.total;
+        _last = size == 0
+            ? 0
+            : (math.min(total, _trackLimit) + size - 1) ~/ size;
+      }
+      if (size == 0) {
+        _last = _next - 1;
+        break;
+      }
+      for (final row in page.entries) {
+        if (row.track case final track?) tracks.add(displayDeviceTrack(track));
+        if (tracks.length >= _trackLimit) break;
+      }
+      _ends.add((tracks.length, ++_next));
+    }
+  }
+
+  ArtistSummary? summary({List<Album>? albums}) => tracks.isEmpty
+      ? null
+      : ArtistSummary(
+          BrowseGroup(entry.title)..tracks.addAll(tracks),
+          albums: albums,
+        );
+
+  /// 队列只截在完整页的边界，下一页由原生按同一艺人、同一顺序接续。
+  void play(PlayerController player, List<Track> shown, int index) {
+    final start = math.max(0, index - 50);
+    final limit = math.min(shown.length, start + 200);
+    final (end, cursor) = _ends.lastWhere(
+      (r) => r.$1 <= limit && r.$1 > index,
+      orElse: () => (shown.length, 0),
+    );
+    player.play(
+      shown[index],
+      queue: shown.sublist(start, end),
+      startIndex: index - start,
+      continuation: cursor > 0 && end < total
+          ? {
+              'kind': 'songs',
+              'query': '',
+              'parentKind': 'artist',
+              'parentId': entry.id,
+              'cursor': cursor,
+            }
+          : null,
+    );
+  }
+}
+
+/// 需要一次取得完整结果的调用方沿用相同的分页上限和顺序。
 Future<ArtistSummary?> loadDeviceArtist(
   LocalMusicLibrary library,
   LocalCollectionEntry entry,
 ) async {
-  const collections = LocalCollections();
-  Future<({int total, List<LocalCollectionEntry> entries})> page(int n) =>
-      collections.page(
-        LocalCollectionKind.songs,
-        page: n,
-        parent: LocalCollectionParent.artist,
-        parentId: entry.id,
-      );
-  final first = await page(1);
-  final size = first.entries.length;
-  final rows = [...first.entries];
-  if (size > 0 && first.total > size) {
-    final last = (first.total.clamp(0, _trackLimit) + size - 1) ~/ size;
-    final rest = await Future.wait([for (var n = 2; n <= last; n++) page(n)]);
-    for (final r in rest) {
-      rows.addAll(r.entries);
-    }
+  final pages = _ArtistPages(entry);
+  while (pages.more) {
+    await pages.readBatch();
   }
-  final group = BrowseGroup(entry.title);
-  for (final row in rows) {
-    if (row.track case final track?) {
-      group.tracks.add(displayDeviceTrack(track));
-    }
-    if (group.tracks.length >= _trackLimit) break;
-  }
-  if (group.tracks.isEmpty) return null;
-  return ArtistSummary(
-    group,
-    albums: await _keyedAlbums(library, entry.title, group.tracks),
+  if (pages.tracks.isEmpty) return null;
+  return pages.summary(
+    albums: await _keyedAlbums(library, entry.title, pages.tracks),
   );
 }
 
@@ -158,22 +345,21 @@ Future<ArtistSummary?> loadDeviceArtist(
 Future<List<Album>> _keyedAlbums(
   LocalMusicLibrary library,
   String artist,
-  List<Track> tracks,
-) async {
+  List<Track> tracks, {
+  bool Function()? active,
+}) async {
   final grouped = albumsOf(tracks);
   if (grouped.every((album) => album.id != null)) return grouped;
   final keyed = <String, Album>{};
   void take(Iterable<LocalMusicAlbum> rows, Album want) {
     if (want.id != null) return;
-    for (final row in rows) {
-      if (row.title != want.title) continue;
-      final album = displayDeviceAlbum(row);
-      if (album == null) continue;
-      final owner = want.lead.albumArtist ?? want.lead.artist;
-      if (row.albumArtist == owner) {
-        keyed[_key(want)] = album;
-      }
-    }
+    final owner = want.lead.albumArtist ?? want.lead.artist;
+    final matches = rows.where(
+      (row) => row.title == want.title && row.albumArtist == owner,
+    );
+    if (matches.length != 1) return;
+    final album = displayDeviceAlbum(matches.single);
+    if (album != null) keyed[_key(want)] = album;
   }
 
   try {
@@ -183,13 +369,17 @@ Future<List<Album>> _keyedAlbums(
     }
     final missing = grouped
         .where((a) => a.id == null && !keyed.containsKey(_key(a)))
-        .take(24);
-    await Future.wait([
-      for (final want in missing)
-        library
-            .albums(query: want.title, limit: 20)
-            .then((page) => take(page.albums, want)),
-    ]);
+        .take(24)
+        .toList();
+    for (var start = 0; start < missing.length; start += 2) {
+      if (active?.call() == false) break;
+      await Future.wait([
+        for (final want in missing.skip(start).take(2))
+          library
+              .albums(query: want.title, limit: 20)
+              .then((page) => take(page.albums, want)),
+      ]);
+    }
   } on Exception catch (error) {
     debugPrint('device artist albums failed: $error');
   }
@@ -199,4 +389,5 @@ Future<List<Album>> _keyedAlbums(
   }.toList();
 }
 
-String _key(Album album) => '${album.title}\u0000${album.artist}';
+String _key(Album album) =>
+    '${album.title}\u0000${album.lead.albumArtist ?? album.artist}';

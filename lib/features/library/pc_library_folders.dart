@@ -5,6 +5,7 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/page_loader.dart';
 import '../../design/stagger.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
@@ -167,11 +168,7 @@ class _FolderListState extends State<_FolderList> {
         child: Text(l10n.retry),
       ),
       (_, true) => Text(l10n.loading, key: const ValueKey('loading')),
-      _ when _next != null => TextButton(
-        key: const ValueKey('more'),
-        onPressed: _load,
-        child: Text(l10n.loadMore),
-      ),
+      _ when _next != null => const SizedBox.shrink(),
       _ when _folders.isEmpty => Text(
         l10n.libraryNoEntries,
         key: const ValueKey('empty'),
@@ -200,12 +197,15 @@ class _FolderListState extends State<_FolderList> {
             );
           },
         ),
-        SliverToBoxAdapter(
-          child: Swap(
-            resize: true,
-            child: Center(key: footer.key, child: footer),
+        if (!_failed && _request == null && _debounce == null && _next != null)
+          SliverPageLoader(key: ValueKey((_next, widget.query)), load: _load)
+        else
+          SliverToBoxAdapter(
+            child: Swap(
+              resize: true,
+              child: Center(key: footer.key, child: footer),
+            ),
           ),
-        ),
         heading(l10n.local),
       ],
     );

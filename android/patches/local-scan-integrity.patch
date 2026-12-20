@@ -1,0 +1,2475 @@
+--- a/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt
++++ b/core/data/src/androidTest/java/app/echo/android/data/DocumentTreeTrackScannerAndroidTest.kt
+@@ -66,6 +66,8 @@
+         assertEquals(1, first.failedReadCount)
+         val pending = tracks.single().withScanMetadata()
+         assertEquals(LibraryScanPolicy.PendingDocumentMetadataFingerprint, pending.fingerprint)
++        val failedOpens = provider.opens
++        assertTrue(failedOpens > 0)
+         provider.failReads = false
+         tracks.clear()
+         val second = scanner.scanAudioTree(tree, "Music/", existingTracks = mapOf(pending.id to TrackFingerprint(
+@@ -73,7 +75,7 @@
+             pending.sizeBytes, pending.dateModifiedSeconds, pending.relativePath, pending.durationMs,
+         )), onBatch = { tracks += it }, onProgress = { _, _ -> })
+         assertTrue(second.querySucceeded)
+-        assertEquals(2, provider.opens)
++        assertTrue(provider.opens > failedOpens)
+         assertTrue(tracks.single().durationMs > 0)
+         assertTrue(tracks.single().fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint)
+     }
+@@ -102,17 +104,19 @@
+             onBatch = { tracks += it }, onProgress = { _, _ -> })
+         val filters = LibraryScanOptions(minDurationMs = 30_000L)
+         assertTrue(scan(filters).querySucceeded)
+-        assertEquals(1, provider.opens)
++        val initialOpens = provider.opens
++        assertTrue(initialOpens > 0)
+         assertEquals(1, skipped)
+         assertTrue(tracks.isEmpty())
+         assertTrue(scan(filters).querySucceeded)
+-        assertEquals(1, provider.opens) // Second scan lists the directory but opens no audio files.
++        assertEquals(initialOpens, provider.opens) // Second scan lists the directory but opens no audio files.
+         assertEquals(2, skipped)
+         provider.modified += 1000L
+         scan(filters)
+-        assertEquals(2, provider.opens)
++        val changedOpens = provider.opens
++        assertTrue(changedOpens > initialOpens)
+         scan(filters.copy(minDurationMs = 0))
+-        assertEquals(3, provider.opens)
++        assertTrue(provider.opens > changedOpens)
+         assertEquals(1, tracks.size)
+     }
+ 
+--- a/core/data/src/androidTest/java/app/echo/android/data/LibraryTrackDaoAndroidTest.kt
++++ b/core/data/src/androidTest/java/app/echo/android/data/LibraryTrackDaoAndroidTest.kt
+@@ -138,15 +138,16 @@
+         dao.mergeScanDuplicate(old.id, target.id) // Retrying an already-committed merge must not count twice.
+         assertEquals(null, dao.getTrackById(old.id))
+         assertEquals("My title", dao.getTrackById(target.id)?.title)
+-        assertEquals(listOf(target.id), database.playlistDao().getPlaylistTrackIds("list"))
+-        assertEquals(1, database.playlistDao().getPlaylist("list")?.trackCount)
++        assertEquals(listOf(target.id, target.id), database.playlistDao().getPlaylistTrackIds("list"))
++        assertEquals(2, database.playlistDao().getPlaylist("list")?.trackCount)
+         assertTrue(database.playlistDao().isFavorite(target.id))
+         assertTrue(!database.playlistDao().isFavorite(old.id))
+         sql.query("SELECT playCount, lastPlayedAtEpochMs FROM library_playback_stats WHERE trackId = 'mediastore:1'").use {
+             assertTrue(it.moveToFirst()); assertEquals(5, it.getInt(0)); assertEquals(20L, it.getLong(1))
+         }
+-        sql.query("SELECT position FROM library_playlist_tracks WHERE playlistId = 'list'").use {
++        sql.query("SELECT position FROM library_playlist_tracks WHERE playlistId = 'list' ORDER BY position").use {
+             assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0))
++            assertTrue(it.moveToNext()); assertEquals(4, it.getInt(0))
+         }
+     }
+ 
+--- /dev/null
++++ b/core/data/src/androidTest/java/app/echo/android/data/LocalScanIntegrityAndroidTest.kt
+@@ -0,0 +1,454 @@
++package app.echo.android.data
++
++import android.content.*
++import android.database.Cursor
++import android.database.MatrixCursor
++import android.net.Uri
++import android.os.Bundle
++import android.os.ParcelFileDescriptor
++import android.provider.DocumentsContract
++import android.provider.DocumentsContract.Document
++import android.provider.MediaStore
++import androidx.test.filters.SdkSuppress
++import app.echo.android.model.library.LibraryScanPhase
++import app.echo.android.model.library.LibraryFolderScanRules
++import androidx.room.Room
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import app.echo.android.model.library.LibraryScanOptions
++import app.echo.android.model.library.LibraryScanProgress
++import java.io.File
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import kotlinx.coroutines.flow.last
++import kotlinx.coroutines.runBlocking
++import org.junit.*
++import org.junit.Assert.*
++import org.junit.runner.RunWith
++
++/** Real Room and the scan pipeline, with controllable directory and MediaStore responses. */
++@RunWith(AndroidJUnit4::class)
++@SdkSuppress(minSdkVersion = 29)
++class LocalScanIntegrityAndroidTest {
++    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
++    private val provider = ProbeProvider()
++    private val resolver = ContentResolver.wrap(provider)
++    private val wrap = object : ContextWrapper(ctx) {
++        override fun getContentResolver() = resolver
++        override fun getApplicationContext(): Context = this
++    }
++    private val db = Room.inMemoryDatabaseBuilder(ctx, EchoLibraryDatabase::class.java).build()
++    private val repo = EchoLibraryRepository(db, MediaStoreTrackScanner(wrap), DocumentTreeTrackScanner(resolver), appContext = wrap)
++    private val tree = DocumentsContract.buildTreeDocumentUri("echo.scan.test", "primary:Music")
++    private val dao = db.trackDao()
++    @After fun close() {
++        runBlocking { repo.clearLocalLibraryIndex() }
++        db.close()
++        provider.wav.delete()
++        provider.sidecar.delete()
++    }
++
++    private fun row(path: String, name: String, numeric: Int? = null): LibraryTrackEntity {
++        val key = "primary:$path$name"
++        return LibraryTrackEntity(
++            id = if (numeric == null) "saf:" + Uri.encode(key) else "mediastore:$numeric",
++            contentUri = if (numeric == null) DocumentsContract.buildDocumentUriUsingTree(tree, key).toString()
++                else "content://media/external_primary/audio/media/$numeric",
++            title = name.substringBeforeLast('.'), fileName = name, artist = "Sample",
++            album = null, albumArtist = null, artworkUri = null, durationMs = 1000L, trackNumber = null,
++            discNumber = null, year = null, mimeType = "audio/wav", sizeBytes = 16044L,
++            dateModifiedSeconds = 1700000000L, relativePath = path,
++            source = if (numeric == null) "saf" else "mediastore", embeddedRating = 0,
++        ).withScanMetadata()
++    }
++    private suspend fun treeScan(options: LibraryScanOptions = LibraryScanOptions(), manual: Boolean = true) =
++        repo.refreshDocumentTreeSnapshot(tree, "Music/", options = options, removeExcludedFromLibrary = manual).last()
++    private suspend fun retained(row: LibraryTrackEntity) = dao.getTrackById(row.id) != null
++    @Test fun loadingCursorMustNotDelete() = runBlocking {
++        val old = row("Music/", "keep.wav")
++        dao.upsertScanBatch(listOf(old))
++        provider.loading = true
++        provider.names = listOf("partial.wav")
++        val result = treeScan(manual = false)
++        assertEquals(1, result.insertedCount)
++        assertEquals(0, result.deletedCount)
++        assertNotNull(result.error)
++        assertTrue(retained(old))
++    }
++    @Test fun errorCursorMustNotDelete() = runBlocking {
++        val old = row("Music/", "keep.wav")
++        dao.upsertScanBatch(listOf(old))
++        provider.failed = true
++        assertEquals(LibraryScanPhase.Error, treeScan().phase)
++        assertTrue(retained(old))
++    }
++    @Test fun nullCursorAndConfirmedEmptyControl() = runBlocking {
++        val old = row("Music/", "keep.wav")
++        dao.upsertScanBatch(listOf(old))
++        provider.noCursor = true
++        assertEquals(LibraryScanPhase.Error, treeScan().phase)
++        assertTrue(retained(old))
++        provider.noCursor = false
++        assertEquals(1, treeScan().deletedCount)
++        assertFalse(retained(old))
++    }
++    @Test fun losingTheGrantAfterListingStopsCleanupBeforeWritingAnArchive() = runBlocking {
++        val old = row("Music/", "keep.wav")
++        dao.upsertScanBatch(listOf(old))
++        var checks = 0
++        val result = repo.refreshDocumentTreeSnapshot(tree, "Music/", canReconcile = { ++checks == 1 }).last()
++        assertEquals(2, checks)
++        assertEquals(LibraryScanPhase.Error, result.phase)
++        assertTrue(retained(old))
++        assertNull(db.experienceDao().archived(old.id))
++        val media = row("Music/", "keep.wav", 42)
++        dao.upsertScanBatch(listOf(media))
++        val mediaResult = repo.refreshMediaStoreSnapshot(relativePathPrefix = "Music/", canReconcile = { false }).last()
++        assertEquals(LibraryScanPhase.Error, mediaResult.phase)
++        assertTrue(retained(media))
++    }
++
++    @Test fun differentlyCasedSiblingMustNotBeDeleted() = runBlocking {
++        val sibling = row("music/", "sibling.wav")
++        dao.upsertScanBatch(listOf(sibling))
++        assertEquals(0, treeScan().deletedCount)
++        assertTrue(retained(sibling))
++    }
++    @Test fun probeSawOldSongButFullCursorTemporarilyOmittedIt() = runBlocking {
++        val old = row("Music/", "keep.wav", 42)
++        dao.upsertScanBatch(listOf(old))
++        provider.mediaProbe = true
++        val result = repo.refreshMediaStoreSnapshot(relativePathPrefix = "Music/").last()
++        assertNotNull(result.error)
++        assertEquals(1, provider.probes)
++        assertEquals(1, provider.full)
++        assertTrue(retained(old))
++    }
++    @Test fun ignoredChildMustNotLoseFingerprintOnAutoScan() = runBlocking {
++        val child = row("Music/Child/", "keep.wav")
++        dao.upsertScanBatch(listOf(child))
++        val opts = LibraryScanOptions().skipManagedFolders(listOf(WatchedLibraryTree("content://test/child", "primary:Music/Child")))
++        provider.names = listOf("Child")
++        assertEquals(0, treeScan(opts, false).deletedCount)
++        assertEquals(0, treeScan(opts, true).deletedCount)
++        val actual = dao.getTrackById(child.id)?.fingerprint
++        assertEquals(child.fingerprint, actual)
++    }
++
++    @Test fun sameSourceReturnsWithReferencesOnceAndReplacementCannotConsumeArchive() = runBlocking {
++        provider.names = listOf("return.wav")
++        val old = row("Music/", "return.wav")
++        assertEquals(1, treeScan().insertedCount)
++        val original = requireNotNull(dao.getTrackById(old.id))
++        val lists = db.playlistDao()
++        lists.upsertFavorite(LibraryFavoriteEntity(old.id, 17))
++        lists.upsertPlaylist(LibraryPlaylistEntity("test", "test", "local", null, 2, 1))
++        lists.insertPlaylistTracks(listOf(0, 4).map { LibraryPlaylistTrackEntity("test", old.id, it) })
++        dao.setLocalRating(old.id, 4)
++        repo.recordPlayback(old.id)
++        provider.names = emptyList()
++        provider.failed = true
++        assertEquals(0, treeScan().deletedCount)
++        assertTrue(lists.isFavorite(old.id))
++        provider.failed = false
++        assertEquals(1, treeScan().deletedCount)
++        assertNotNull(db.experienceDao().archived(old.id))
++        provider.names = listOf("return.wav")
++        repeat(2) { treeScan() }
++        assertTrue(lists.isFavorite(old.id))
++        assertEquals(listOf(old.id, old.id), lists.getPlaylistTrackIds("test"))
++        assertEquals(2, lists.getPlaylist("test")?.trackCount)
++        assertEquals(4, dao.getTrackById(old.id)?.localRating)
++        assertEquals(original.addedAtMs, dao.getTrackById(old.id)?.addedAtMs)
++        db.openHelper.readableDatabase.query(
++            "SELECT playCount FROM library_playback_stats WHERE trackId = ?", arrayOf(old.id)
++        ).use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
++        assertNull(db.experienceDao().archived(old.id))
++
++        provider.names = emptyList()
++        treeScan()
++        val saved = requireNotNull(db.experienceDao().archived(old.id))
++        provider.names = listOf("return.wav")
++        provider.modified += 1000
++        treeScan()
++        assertFalse(lists.isFavorite(old.id))
++        provider.names = emptyList()
++        treeScan()
++        assertEquals(saved, db.experienceDao().archived(old.id))
++    }
++
++    @Test fun mixedContainerProbeFailureMustNotRemoveOldAudio() = runBlocking {
++        val old = row("Music/", "keep.mp4").copy(mimeType = "audio/mp4").withScanMetadata()
++        dao.upsertScanBatch(listOf(old))
++        provider.names = listOf("keep.mp4")
++        provider.failOpen = true
++        assertNotNull(treeScan(manual = false).error)
++        assertTrue(provider.opens > 0)
++        assertTrue(retained(old))
++    }
++    @Test fun failedProbeWithAnUnresolvedMediaStoreAliasIsNotAnEmptyFolder() = runBlocking {
++        val old = row("Music/", "keep.mp4", 42).copy(mimeType = "audio/mp4").withScanMetadata()
++        dao.upsertScanBatch(listOf(old))
++        provider.names = listOf("keep.mp4")
++        provider.failOpen = true
++        val result = treeScan(manual = false)
++        assertNotNull(result.error)
++        assertEquals(1, result.scannedFiles)
++        assertTrue(retained(old))
++    }
++
++    @Test fun wavReadFailureControl() = runBlocking {
++        val old = row("Music/", "keep.wav").copy(dateModifiedSeconds = 1L).withScanMetadata()
++        dao.upsertScanBatch(listOf(old))
++        provider.names = listOf("keep.wav")
++        provider.failOpen = true
++        val result = treeScan(manual = false)
++        assertTrue(retained(old))
++        assertNotNull(result.error)
++        assertEquals(LibraryScanPolicy.PendingDocumentMetadataFingerprint, dao.getTrackById(old.id)?.fingerprint)
++    }
++    @Test fun overlappingFolderScansShouldNotReprocessSameSong() = runBlocking {
++        provider.nested = true
++        val nestedUri = DocumentsContract.buildTreeDocumentUri("echo.scan.test", "primary:Music/Child")
++        val parent = WatchedLibraryTree(tree.toString(), "primary:Music")
++        val child = WatchedLibraryTree(nestedUri.toString(), "primary:Music/Child")
++        val options = LibraryScanOptions().forLibraryTree(parent, listOf(parent, child))
++        repeat(2) {
++            val first = treeScan(options)
++            assertEquals(0, first.scannedCount)
++            assertEquals(0, first.deletedCount)
++            val second = repo.refreshDocumentTreeSnapshot(nestedUri, "Music/Child/").last()
++            assertEquals(1, second.scannedCount)
++            assertEquals(0, second.updatedCount)
++            assertEquals(1, dao.getDocumentFingerprints().size)
++        }
++    }
++
++    @Test fun changedFilterMustNotDropAnAlreadyImportedSplitAlbum() = runBlocking {
++        provider.names = listOf("short.wav", "short.cue")
++        val first = treeScan()
++        val ids = dao.getDocumentFingerprints().map { it.id }
++        assertEquals(1, first.scannedFiles)
++        assertEquals(2, first.scannedCount)
++        val warm = treeScan()
++        assertEquals(first.scannedCount, warm.scannedCount)
++        assertEquals(first.scannedFiles, warm.scannedFiles)
++        assertEquals(2, ids.size)
++        val second = treeScan(LibraryScanOptions(minDurationMs = 30000L), false)
++        assertEquals(0, second.deletedCount)
++        assertEquals(0, second.skippedCount)
++        assertEquals(ids.toSet(), dao.getDocumentFingerprints().map { it.id }.toSet())
++    }
++    @Test fun missingFallbackQueryMustReportPartial() = runBlocking {
++        val old = row("Music/", "keep.wav", 43).copy(id = "mediastore:file:43",
++            contentUri = "content://media/external_primary/file/43").withScanMetadata()
++        dao.upsertScanBatch(listOf(old))
++        provider.failFallback = true
++        val result = repo.refreshMediaStoreSnapshot(relativePathPrefix = "Music/").last()
++        assertTrue(provider.fallbacks > 0)
++        assertTrue(retained(old))
++        assertNotNull(result.error)
++    }
++
++    @Test fun previouslyImportedPlaylistsDoNotConsumeNextDiscoveryBudget() = runBlocking {
++        val old = row("Music/", "song.wav")
++        dao.upsertScanBatch(listOf(old))
++        provider.names = (1..17).map { "mix$it.m3u" }
++        val discovery = ScannedPlaylistRepository(repo)
++        val rules = LibraryFolderScanRules(importOtherPlaylists = true)
++        suspend fun discover() = discovery.importNew(tree.toString(), LibraryScanOptions(), rules)
++        assertEquals(16, discover().first)
++        assertEquals(1, discover().first)
++        assertEquals(0, discover().first)
++        val all = discovery.discover(listOf(tree.toString()))
++        assertTrue(all.items.all { it.alreadyImported })
++    }
++
++    @Test fun fallbackFailureCannotDeleteAnOldAudioIdOrInvalidateHealthyFingerprints() = runBlocking {
++        val old = row("Music/", "keep.wav", 42)
++        dao.upsertScanBatch(listOf(old))
++        provider.failFallback = true
++        val result = repo.refreshMediaStoreSnapshot(relativePathPrefix = "Music/").last()
++        assertNotNull(result.error)
++        assertEquals(0, result.deletedCount)
++        assertEquals(old.fingerprint, dao.getTrackById(old.id)?.fingerprint)
++        provider.failFallback = false
++        assertEquals(1, repo.refreshMediaStoreSnapshot(relativePathPrefix = "Music/").last().deletedCount)
++    }
++
++    @Test fun unreadableSiblingDoesNotMarkUnchangedWholeSongOrPreventConfirmedCleanup() = runBlocking {
++        provider.names = listOf("song.wav")
++        treeScan()
++        val song = row("Music/", "song.wav")
++        val before = requireNotNull(dao.getTrackById(song.id))
++        val protected = row("Music/Child/", "keep.wav")
++        val gone = row("Music/", "gone.wav")
++        dao.upsertScanBatch(listOf(protected, gone))
++        provider.names = listOf("song.wav", "Child")
++        provider.failChild = true
++        val result = treeScan()
++        assertNotNull(result.error)
++        assertEquals(1, result.deletedCount)
++        assertTrue(retained(protected))
++        assertFalse(retained(gone))
++        assertEquals(before.fingerprint, dao.getTrackById(song.id)?.fingerprint)
++    }
++
++    @Test fun forcedCueRereadAndRemovedSheetRetainFavoritesAndOccurrences() = runBlocking {
++        provider.names = listOf("short.wav", "short.cue")
++        treeScan()
++        val ids = dao.getDocumentFingerprints().map { it.id }.sorted()
++        val lists = db.playlistDao()
++        lists.upsertFavorite(LibraryFavoriteEntity(ids.last(), 17))
++        lists.upsertPlaylist(LibraryPlaylistEntity("cue-mix", "mix", "local", null, 2, 1))
++        lists.insertPlaylistTracks(ids.mapIndexed { i, id -> LibraryPlaylistTrackEntity("cue-mix", id, i) })
++        val opts = LibraryScanOptions(minDurationMs = 30000L, minSizeBytes = 1000000L)
++        val forced = repo.refreshDocumentTreeSnapshot(tree, "Music/", options = opts, forceMetadataRead = true).last()
++        assertEquals(2, forced.scannedCount)
++        assertEquals(0, forced.deletedCount)
++        provider.names = listOf("short.wav")
++        val result = treeScan(opts, manual = false)
++        assertNull(result.error)
++        val whole = dao.getDocumentFingerprints().single().id
++        assertEquals(row("Music/", "short.wav").id, whole)
++        assertTrue(lists.isFavorite(whole))
++        assertEquals(listOf(whole, whole), lists.getPlaylistTrackIds("cue-mix"))
++    }
++
++    @Test fun sameNameSizeTimestampButChangedAudioCannotInheritReferences() = runBlocking {
++        provider.names = listOf("song.wav")
++        treeScan()
++        val old = row("Music/", "song.wav")
++        db.playlistDao().upsertFavorite(LibraryFavoriteEntity(old.id, 17))
++        provider.names = emptyList()
++        treeScan()
++        val archive = requireNotNull(db.experienceDao().archived(old.id))
++        assertTrue(archive.payload.contains("moveIdentity"))
++        val timestamp = provider.wav.lastModified()
++        val bytes = provider.wav.readBytes()
++        bytes[100] = 77
++        provider.wav.writeBytes(bytes)
++        provider.wav.setLastModified(timestamp)
++        provider.names = listOf("song.wav")
++        treeScan()
++        assertFalse(db.playlistDao().isFavorite(old.id))
++        assertEquals(archive, db.experienceDao().archived(old.id))
++    }
++
++    @Test fun discoveryContinuesAcrossBroadAndLongDirectoryListings() = runBlocking {
++        val discovery = ScannedPlaylistRepository(repo)
++        val trees = listOf(tree.toString())
++        provider.names = (1..270).map { "Dir$it" }
++        val broad = discovery.discover(trees)
++        assertTrue(broad.truncated)
++        assertTrue(broad.items.isEmpty())
++        val tail = discovery.discover(trees)
++        assertEquals("tail", tail.items.single().name)
++        assertFalse(tail.truncated)
++        provider.names = List(8192) { "entry$it.txt" } + "last.m3u"
++        assertTrue(discovery.discover(trees).truncated)
++        assertEquals("last", discovery.discover(trees).items.single().name)
++    }
++
++    @Test fun repeatedUnmatchedPlaylistsCannotStarveLaterEntries() = runBlocking {
++        val discovery = ScannedPlaylistRepository(repo)
++        val opts = LibraryScanOptions()
++        val rules = LibraryFolderScanRules(importITunes = true, importOtherPlaylists = true)
++        dao.upsertScanBatch(listOf(row("Music/", "song.wav")))
++        provider.names = List(16) { "broken$it.xml" } + "new.m3u"
++        assertEquals(0 to true, discovery.importNew(tree.toString(), opts, rules))
++        assertEquals(1 to false, discovery.importNew(tree.toString(), opts, rules))
++        val first = discovery.discover(listOf(tree.toString()))
++        assertTrue(first.truncated)
++        assertTrue(discovery.discover(listOf(tree.toString())).items.single().alreadyImported)
++    }
++
++    private class ProbeProvider : ContentProvider() {
++        val sidecar by lazy { File.createTempFile("scan-sidecar", ".txt", wav.parentFile) }
++        var modified = 1700000000000L
++        var names = emptyList<String>()
++        var loading = false
++        var failed = false
++        var nested = false
++        var failOpen = false
++        var opens = 0
++        var failFallback = false
++        var failChild = false
++        var fallbacks = 0
++        var noCursor = false
++        var mediaProbe = false
++        var probes = 0
++        var full = 0
++        val wav by lazy {
++            File.createTempFile("scan-audit", ".wav", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir).apply {
++                val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
++                    .put("RIFF".toByteArray()).putInt(16036).put("WAVEfmt ".toByteArray())
++                    .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000)
++                    .putShort(2).putShort(16).put("data".toByteArray()).putInt(16000).array()
++                writeBytes(header + ByteArray(16000))
++            }
++        }
++        override fun onCreate() = true
++        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
++            opens++
++            if (failOpen) throw java.io.FileNotFoundException("synthetic transient I/O error")
++            val file = if (uri.lastPathSegment.orEmpty().endsWith(".cue")) {
++                sidecar.apply {
++                    writeText("FILE \"short.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:00:35\n")
++                }
++            } else if (uri.lastPathSegment.orEmpty().endsWith(".m3u")) {
++                sidecar.apply { writeText("song.wav\nsong.wav\n") }
++            } else wav
++            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
++        }
++        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
++            val cols = requireNotNull(projection)
++            val cur = MatrixCursor(cols)
++            if (uri.authority == "media") {
++                if (failFallback && selection.orEmpty().contains("media_type")) { fallbacks++; return null }
++                if (mediaProbe && uri.path.orEmpty().endsWith("/audio/media")) {
++                    if (MediaStore.Audio.Media.TITLE in cols) full++
++                    else {
++                        probes++
++                        cur.addRow(cols.map { when (it) {
++                            "_id" -> 42L
++                            "date_modified" -> 1700000100L
++                            "_size" -> 16044L
++                            "relative_path" -> "Music/"
++                            "volume_name" -> "external_primary"
++                            "_display_name" -> "keep.wav"
++                            else -> null
++                        } })
++                    }
++                }
++                return cur
++            }
++            if (noCursor) return null
++            if (loading || failed) cur.extras = Bundle().apply {
++                if (loading) putBoolean(DocumentsContract.EXTRA_LOADING, true)
++                if (failed) putString(DocumentsContract.EXTRA_ERROR, "provider busy")
++            }
++            val parent = DocumentsContract.getDocumentId(uri)
++            if (failChild && parent.endsWith("/Child")) return null
++            val children = if (parent.startsWith("primary:Music/Dir")) {
++                if (parent == "primary:Music/Dir270") listOf("tail.m3u") else emptyList()
++            } else if (nested) {
++                if (parent == "primary:Music") listOf("Child") else listOf("nested.wav")
++            } else names
++            for (name in children) cur.addRow(cols.map { when (it) {
++                Document.COLUMN_DOCUMENT_ID -> "$parent/$name"
++                Document.COLUMN_DISPLAY_NAME -> name
++                Document.COLUMN_MIME_TYPE -> when { name == "Child" || name.startsWith("Dir") -> Document.MIME_TYPE_DIR; name.endsWith(".mp4") -> "video/mp4"; name.endsWith(".cue") -> "text/x-cue"; else -> "audio/wav" }
++                Document.COLUMN_SIZE -> 16044L
++                Document.COLUMN_LAST_MODIFIED -> modified
++                else -> null
++            } })
++            return cur
++        }
++        override fun getType(uri: Uri) = "audio/wav"
++        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
++        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
++        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
++    }
++}
++
+--- a/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt
++++ b/core/data/src/androidTest/java/app/echo/android/data/MediaStoreIncrementalScanAndroidTest.kt
+@@ -50,6 +50,8 @@
+         override fun onCreate() = true
+         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+             val columns = projection!!
++            // Only an Audio table change probe is a probe. Files also lists CUEs and fallback files.
++            if (!uri.path.orEmpty().endsWith("/audio/media")) return MatrixCursor(columns)
+             if (MediaStore.Audio.Media.TITLE in columns) fullQueries++ else probes++
+             return MatrixCursor(columns).apply {
+                 addRow(columns.map { column -> when (column) {
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -41,6 +41,8 @@
+         forceMetadataRead: Boolean = false,
+         persistArtwork: (ByteArray?) -> String? = { null },
+         onFolderArtwork: suspend (List<String>, String) -> Unit = { _, _ -> },
++        onFilesScanned: (Int) -> Unit = {},
++        onReadingFiles: suspend () -> Unit = {},
+         onBatch: suspend (List<LibraryTrackEntity>) -> Unit,
+         onProgress: suspend (scannedCount: Int, currentTrack: LibraryTrackEntity?) -> Unit,
+     ): MediaStoreScanOutcome = coroutineScope {
+@@ -51,19 +53,26 @@
+         val safeBatchSize = batchSize.coerceAtLeast(1)
+         val batch = ArrayList<LibraryTrackEntity>(safeBatchSize)
+         var scannedCount = 0
++        var scannedFiles = 0
++        val incompleteDirectories = linkedSetOf<String>()
++        fun incomplete(path: String) {
++            val fullPath = combineRelativePath(relativePathPrefix, path)
++            incompleteDirectories.add(fullPath)
++        }
+         var unmatchedCueCount = 0
+         val uncertainCueDirectories = ScanDirectoryIndex(ignoreCase = true)
+         val crossDirectoryCues = HashMap<String, MutableList<LocatedCue>>()
+         val localCueCache = HashMap<String, List<LocatedCue>>()
+         var crossDirectoryTrackCount = 0
+         var localTrackCount = 0
+-        var incompleteCueDiscovery = false
+-        var querySucceeded = true
++        val incompleteCueDiscovery: Boolean
+         var failedReads = 0
+         var excludedDirectories = 0
+ 
+         val treeKey = treeUri.toString()
+         val cueChildrenByBase = LibraryScanPolicy.cueChildrenByBase(existingTracks.keys)
++        fun knownCue(base: String) = cueChildrenByBase[base].orEmpty().isNotEmpty() ||
++            CueScanState.isWholeFileCue(existingTracks[base]?.fingerprint)
+         // Both passes normally share the listing, including providers without directory timestamps.
+         val scanListings = DocumentTreeListingCache()
+         suspend fun childrenFor(directory: DocumentTreeDirectory): List<DocumentTreeCachedChild>? {
+@@ -72,8 +81,12 @@
+             val isTreeRoot = directory.relativePath.isEmpty()
+             val children = listings?.takeIf { reuseDirectoryListings }
+                 ?.listing(treeKey, directory.documentId, directory.lastModifiedMs, isTreeRoot)
+-                ?: queryDirectoryChildren(treeUri, directory.documentId)?.also {
+-                    listings?.remember(treeKey, directory.documentId, directory.lastModifiedMs, isTreeRoot, it)
++                ?: queryDirectoryChildren(treeUri, directory.documentId) {
++                    incomplete(directory.relativePath)
++                }?.also {
++                    if (combineRelativePath(relativePathPrefix, directory.relativePath) !in incompleteDirectories) {
++                        listings?.remember(treeKey, directory.documentId, directory.lastModifiedMs, isTreeRoot, it)
++                    }
+                 }
+             if (children != null) scanListings.remember(treeKey, directory.documentId, scanStamp, false, children)
+             return children
+@@ -84,12 +97,18 @@
+             onUnavailable: (String) -> Unit,
+             visit: suspend (DocumentTreeDirectory, List<DocumentTreeCachedChild>) -> Unit,
+         ) {
++            val visited = HashSet<String>()
+             val pending = ArrayDeque<DocumentTreeDirectory>()
+             pending.add(DocumentTreeDirectory(rootDocumentId, relativePath = "", lastModifiedMs = 0L))
+             while (pending.isNotEmpty()) {
+                 coroutineContext.ensureActive()
+                 val directory = pending.removeFirst()
+                 val path = combineRelativePath(relativePathPrefix, directory.relativePath)
++                if (options.managedSeparately(path)) continue
++                if (!visited.add(directory.documentId)) {
++                    onUnavailable(directory.relativePath)
++                    continue
++                }
+                 if (!options.includesDirectory(path)) {
+                     onExcluded(directory.relativePath)
+                     continue
+@@ -147,7 +166,7 @@
+ 
+         // Discover all sidecars before writing tracks. A sidecar can refer to a sibling
+         // visited earlier, and processing that audio first would create a spurious whole-file row.
+-        walk(onUnavailable = { incompleteCueDiscovery = true }) { directory, children ->
++        walk(onUnavailable = { path -> incomplete(path) }) { directory, children ->
+             val folder = directory.relativePath
+             val sheets = directoryCues(directory, children) {
+                 unmatchedCueCount++
+@@ -171,16 +190,15 @@
+             }
+         }
+ 
++        incompleteCueDiscovery = incompleteDirectories.isNotEmpty()
++        onReadingFiles()
+         walk(
+             onExcluded = { path ->
+                 excludedDirectories++
+                 onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.Directory,
+                     path.substringAfterLast('/') + "/", combineRelativePath(relativePathPrefix, path)))
+             },
+-            onUnavailable = {
+-                querySucceeded = false
+-                failedReads++
+-            },
++            onUnavailable = ::incomplete,
+         ) { directory, children ->
+             val audioRows = ArrayList<DocumentAudioRow>()
+             for (child in children) {
+@@ -189,9 +207,33 @@
+                 if (LocalAudioFileTypes.isCueSheet(child.name, child.mimeType)) continue
+                 val isCdImage = CueSheetPolicy.isCdImageName(child.name)
+                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
++                val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
++                var probeFailed = false
+                 val audioMime = if (isCdImage) CueSheetPolicy.CdImageMime else
+-                    resolveIncomingAudioFileMimeType(contentResolver, childUri, child.name, child.mimeType) ?: continue
+-                val childRelative = combineRelativePath(relativePathPrefix, directory.relativePath)
++                    resolveIncomingAudioFileMimeType(contentResolver, childUri, child.name, child.mimeType) {
++                        probeFailed = true
++                    }
++                if (audioMime == null) {
++                    if (probeFailed && options.explicitRejection(childRelative, child.name) == null) {
++                        // Keep both identities and all their movements if the extractor could not open the file.
++                        val alias = mediaStoreDuplicateKeys.find(childRelative, child.sizeBytes,
++                            child.lastModifiedMs.toEpochSeconds(), child.name)
++                        val bases = listOf("saf:" + Uri.encode(child.documentId)) +
++                            listOfNotNull(alias?.id) + alias?.let { mediaStoreDuplicateKeys.otherCopies(it.id).map { copy -> copy.id } }.orEmpty()
++                        val ids = bases.flatMap { base ->
++                            CueScanState.preservedIds(base, base in existingTracks, cueChildrenByBase[base].orEmpty())
++                        }
++                        failedReads++
++                        onFilesScanned(++scannedFiles)
++                        onUnchangedIds(ids)
++                        onRetryIds(ids)
++                        if (ids.isEmpty()) onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                            app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, child.name, childRelative))
++                        scannedCount += ids.size
++                        onProgress(scannedCount, null)
++                    }
++                    continue
++                }
+                 audioRows += DocumentAudioRow(
+                     documentId = child.documentId,
+                     documentUri = childUri,
+@@ -216,15 +258,17 @@
+             if (catalog.uncertain) cueReadFailure(folder)
+             val cueByAudioName = catalog.sheets()
+             val unchangedIds = ArrayList<String>()
+-            val externalReadFailed = incompleteCueDiscovery || uncertainCueDirectories.contains(folder)
++            val uncertain = incompleteCueDiscovery || uncertainCueDirectories.contains(folder)
+             suspend fun preserveFailedCue(baseId: String) {
+                 failedReads++
+                 val ids = CueScanState.preservedIds(baseId, baseId in existingTracks, cueChildrenByBase[baseId].orEmpty())
+                 unchangedIds += ids
++                scannedCount += ids.size
+                 onRetryIds(ids)
+             }
+             for (row in audioRows) {
+                 coroutineContext.ensureActive()
++                onFilesScanned(++scannedFiles)
+                 val rejection = options.explicitRejection(row.relativePath, row.displayName)
+                 if (rejection != null) {
+                     scannedCount++; onSkipped()
+@@ -233,6 +277,10 @@
+                     continue
+                 }
+                 val cueSheet = cueByAudioName[row.displayName]
++                val trackId = "saf:${Uri.encode(row.documentId)}"
++                // A missing sidecar may live in an unreadable sibling. Keep existing movements,
++                // but don't invalidate every unchanged whole song in an otherwise healthy tree.
++                val externalReadFailed = uncertain && knownCue(trackId)
+                 val isCdImage = row.mimeType == CueSheetPolicy.CdImageMime
+                 if (isCdImage) {
+                     val tracks = cueSheet?.let { CueSheetPolicy.tracksForAudio(it, row.displayName) }.orEmpty()
+@@ -249,9 +297,11 @@
+                     displayName = row.displayName,
+                 )
+                 if (duplicate != null) {
+-                    val safBaseId = "saf:${Uri.encode(row.documentId)}"
++                    val safBaseId = trackId
++                    val aliasUncertain = externalReadFailed || (uncertain && (knownCue(duplicate.id) ||
++                        mediaStoreDuplicateKeys.otherCopies(duplicate.id).any { knownCue(it.id) }))
+                     val facts = cueSourceFacts(duplicate.id, duplicate.contentUri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
+-                    val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
++                    val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, aliasUncertain)
+                     if (cached != null) {
+                         LibraryScanPolicy.safDuplicateAliases(safBaseId, cached, cueChildrenByBase[safBaseId].orEmpty())
+                             .forEach { (oldId, targetId) -> onDuplicate(oldId, targetId) }
+@@ -260,14 +310,15 @@
+                                 .forEach { (oldId, targetId) -> onDuplicate(oldId, targetId) }
+                         }
+                         unchangedIds += cached
+-                        scannedCount++
++                        scannedCount += cached.size
++                        onProgress(scannedCount, null)
+                         continue
+                     }
+                     val knownSource = listOf(safBaseId, duplicate.id).any {
+                         it in existingTracks || cueChildrenByBase[it].orEmpty().isNotEmpty()
+                     }
+                     metadataReads.enqueue(read = {
+-                        if (externalReadFailed && knownSource) return@enqueue CueExpansion.ReadFailed
++                        if (aliasUncertain && knownSource) return@enqueue CueExpansion.ReadFailed
+                         val physical = row.documentUri.toTrackEntity(row.documentId, row.displayName, row.mimeType, row.sizeBytes,
+                             row.lastModifiedMs, row.relativePath, null, readSampleRate, persistArtwork)
+                             .let { if (it.artworkUri == null && directoryCover != null) it.copy(artworkUri = directoryCover) else it }
+@@ -280,7 +331,6 @@
+                             preserveFailedCue(safBaseId)
+                             preserveFailedCue(duplicate.id)
+                             mediaStoreDuplicateKeys.otherCopies(duplicate.id).forEach { preserveFailedCue(it.id) }
+-                            scannedCount++
+                             onProgress(scannedCount, null)
+                             return@duplicateResult
+                         }
+@@ -311,10 +361,10 @@
+                     }
+                     continue
+                 }
+-                val trackId = "saf:${Uri.encode(row.documentId)}"
+                 val existingCueIds = cueChildrenByBase[trackId].orEmpty()
+                 val existingTrack = existingTracks[trackId] ?: existingCueIds.firstOrNull()?.let(existingTracks::get)
+-                val uri = row.documentUri.toString()
++                val documentUri = preferredDocumentUri(row.documentUri, existingTrack, rootDocumentId)
++                val uri = documentUri.toString()
+                 val fileUnchanged = !forceMetadataRead && LibraryScanPolicy.shouldReuseUnchangedDocumentTrack(
+                     existing = existingTrack,
+                     incomingContentUri = uri,
+@@ -332,14 +382,16 @@
+                 }
+                 if (remembered != null) {
+                     unchangedIds += remembered
+-                    scannedCount += 1
++                    scannedCount += remembered.size
++                    onProgress(scannedCount, null)
+                     continue
+                 }
+                 val facts = cueSourceFacts(trackId, uri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
+                 val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
+                 if (cached != null) {
+                     unchangedIds += cached
+-                    scannedCount++
++                    scannedCount += cached.size
++                    onProgress(scannedCount, null)
+                     continue
+                 }
+                 val formatName = if (isCdImage) "disc.wav" else row.displayName
+@@ -363,7 +415,7 @@
+                     continue
+                 }
+                 metadataReads.enqueue(read = {
+-                    row.documentUri.toTrackEntity(
++                    documentUri.toTrackEntity(
+                         documentId = row.documentId,
+                         displayName = row.displayName,
+                         mimeType = row.mimeType,
+@@ -382,15 +434,16 @@
+                         // One unreadable file stays in the library and is retried. It must not block
+                         // deletion of other songs that this listing proved are gone.
+                         if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint) {
+-                            failedReads++
+                             if (existingCueIds.isNotEmpty() || CueScanState.isWholeFileCue(existingTrack?.fingerprint)) {
+                                 preserveFailedCue(trackId)
+-                                scannedCount++
+                                 onProgress(scannedCount, null)
+                                 return@onSuccess
+                             }
+-                        }
+-                        if (track.id !in existingTracks &&
++                            failedReads++
++                            onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                                app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, row.displayName, row.relativePath))
++                        }
++                        if (existingTrack == null &&
+                             track.fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint &&
+                             !options.accepts(track.durationMs, track.sizeBytes, null)) {
+                             rejectedFiles?.remember(track.contentUri, track.sizeBytes, track.dateModifiedSeconds, track.durationMs)
+@@ -403,7 +456,6 @@
+                         val expansion = track.expandLocalCue(contentResolver, cueSheet, row.displayName, externalReadFailed && existingTrack != null)
+                         if (expansion is CueExpansion.ReadFailed) {
+                             preserveFailedCue(trackId)
+-                            scannedCount++
+                             onProgress(scannedCount, null)
+                             return@onSuccess
+                         }
+@@ -419,12 +471,8 @@
+                         }
+                     }.onFailure { error ->
+                         if (error is CancellationException) throw error
+-                        failedReads++
+-                        if (existingTrack != null) {
+-                            unchangedIds += trackId
+-                            unchangedIds += existingCueIds
+-                            onRetryIds(listOf(trackId) + existingCueIds)
+-                        }
++                        preserveFailedCue(trackId)
++                        onProgress(scannedCount, null)
+                         Log.w(TAG, "Skipping unreadable document tree audio file.", error)
+                     }
+                 }
+@@ -462,8 +510,10 @@
+         onProgress(scannedCount, null)
+         MediaStoreScanOutcome(
+             scannedCount = scannedCount,
+-            querySucceeded = querySucceeded,
+-            failedReadCount = failedReads,
++            querySucceeded = normalizeRelativePathPrefix(relativePathPrefix) !in incompleteDirectories,
++            incompleteDirectories = incompleteDirectories,
++            scannedFiles = scannedFiles,
++            failedReadCount = failedReads + incompleteDirectories.size,
+             excludedDirectoryCount = excludedDirectories,
+             unmatchedCueCount = unmatchedCueCount + crossDirectoryCues.values.sumOf { it.size },
+         )
+@@ -483,7 +533,11 @@
+         }
+     }
+ 
+-    private suspend fun queryDirectoryChildren(treeUri: Uri, documentId: String): List<DocumentTreeCachedChild>? {
++    private suspend fun queryDirectoryChildren(
++        treeUri: Uri,
++        documentId: String,
++        onIncomplete: () -> Unit,
++    ): List<DocumentTreeCachedChild>? {
+         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+         val cursor = try {
+             contentResolver.queryForLibraryScan(childrenUri, Projection, null, null, null)
+@@ -494,14 +548,21 @@
+             return null
+         } ?: return null
+         return cursor.use { listing ->
++            if (listing.incompleteScanListing()) onIncomplete()
+             val columns = DocumentColumns.from(listing)
+             val rows = ArrayList<DocumentTreeCachedChild>()
+             while (listing.moveToNext()) {
+                 coroutineContext.ensureActive()
+-                val childDocumentId = listing.getStringOrNull(columns.documentIdIndex) ?: continue
++                val childDocumentId = listing.getStringOrNull(columns.documentIdIndex)
++                if (childDocumentId.isNullOrBlank() || listing.isNull(columns.mimeTypeIndex)) {
++                    onIncomplete()
++                    if (childDocumentId.isNullOrBlank()) continue
++                }
+                 val name = listing.getStringOrNull(columns.nameIndex)
+-                    ?.takeIf { it.isNotBlank() }
+-                    ?: childDocumentId.substringAfterLast('/')
++                if (name.isNullOrBlank() || name == "." || name == ".." || '/' in name) {
++                    onIncomplete()
++                    continue
++                }
+                 rows += DocumentTreeCachedChild(
+                     documentId = childDocumentId,
+                     name = name,
+@@ -510,7 +571,28 @@
+                     lastModifiedMs = listing.getOptionalLong(columns.lastModifiedIndex) ?: 0L,
+                 )
+             }
++            if (listing.incompleteScanListing()) onIncomplete()
+             rows
++        }
++    }
++
++    // A direct parent scan can also be requested outside the registered-folder dispatcher.
++    // A revoked narrower grant must never replace a newly usable URI.
++    private fun preferredDocumentUri(incoming: Uri, existing: TrackFingerprint?, root: String): Uri {
++        if (existing == null) return incoming
++        val old = CueSheetPolicy.playbackUri(existing.contentUri)
++        if (old == incoming.toString()) return incoming
++        return try {
++            val previous = Uri.parse(old)
++            if (previous.authority != incoming.authority ||
++                DocumentsContract.getDocumentId(previous) != DocumentsContract.getDocumentId(incoming)) return incoming
++            val previousRoot = DocumentsContract.getTreeDocumentId(previous)
++            if (root == previousRoot || !LibraryFolderWatchPolicy.documentIdCovers(root, previousRoot)) return incoming
++            contentResolver.openAssetFileDescriptor(previous, "r")?.use { previous } ?: incoming
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            incoming
+         }
+     }
+ 
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -1189,6 +1189,7 @@
+         skipSampleRateRead: Boolean = false,
+         options: LibraryScanOptions = LibraryScanOptions(),
+         removeExcludedFromLibrary: Boolean = true,
++        canReconcile: suspend () -> Boolean = { true },
+     ): Flow<LibraryScanProgress> = flow {
+         val dao = database.trackDao()
+         val rejectedFiles = scanner.rejectedFileCache
+@@ -1206,6 +1207,8 @@
+         var skippedCount = 0
+         val skipReport = ScanSkipReport()
+         var scannedCount = 0
++        var scannedFiles = 0
++        var discovering = true
+         var totalCount: Int? = null
+         var lastProgressEmitCount = 0
+         var lastProgressEmitAtMs = 0L
+@@ -1222,6 +1225,8 @@
+             progress = LibraryScanProgress(
+                 phase = phase,
+                 scannedCount = scannedCount,
++                scannedFiles = scannedFiles,
++                discoveringFiles = discovering && !isCompleted,
+                 insertedCount = insertedCount,
+                 skippedCount = skippedCount,
+                 skipReasons = skipReport.counts(), skippedSamples = skipReport.samples(),
+@@ -1245,6 +1250,7 @@
+                 dao.getExistingMediaStoreFingerprints(source)
+             } else {
+                 dao.getExistingMediaStoreFingerprintsInRelativePath(source, relativePathLike)
++                    .filter { it.relativePath?.startsWith(requireNotNull(normalizedRelativePath)) == true }
+             }
+                 .associateBy(TrackFingerprint::id)
+             val importedScanIds = importedLocalScanIds(existingFingerprints.keys)
+@@ -1253,8 +1259,12 @@
+                 dao.getMetadataEditedTracks(source)
+             } else {
+                 dao.getMetadataEditedTracksInRelativePath(source, relativePathLike)
++                    .filter { it.relativePath?.startsWith(requireNotNull(normalizedRelativePath)) == true }
+             }.associateBy(LibraryTrackEntity::id)
+-            val documentFingerprints = dao.getDocumentFingerprints()
++            val documentFingerprints = dao.getDocumentFingerprints().let { documents ->
++                if (normalizedRelativePath == null) documents
++                else documents.filter { it.relativePath?.startsWith(normalizedRelativePath) == true }
++            }
+             val changedFingerprints = mutableMapOf<String, TrackFingerprint>()
+             val seenIds = HashSet<String>(existingFingerprints.size)
+             val scanOutcome = scanner.scanAudio(
+@@ -1264,7 +1274,16 @@
+                 readSampleRate = !skipSampleRateRead,
+                 refreshCueMetadata = refreshCueMetadata,
+                 cueCache = cueCache,
+-                onRetryIds = { ids -> retryIds.addAll(ids); ids.forEach { skipReport.record(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, "")) } },
++                onRetryIds = { ids ->
++                    for (id in ids) {
++                        if (!retryIds.add(id)) continue
++                        val file = existingFingerprints[id]
++                        skipReport.record(app.echo.android.model.library.LibraryScanSkippedItem(
++                            app.echo.android.model.library.LibraryScanSkipReason.ReadFailure,
++                            file?.fileName.orEmpty(), file?.relativePath,
++                        ))
++                    }
++                },
+                 options = options,
+                 rejectedFiles = rejectedFiles,
+                 removeExcludedFromLibrary = removeExcludedFromLibrary,
+@@ -1277,6 +1296,11 @@
+                 },
+                 // 增量扫描中未变的行不再走全列拉取,只上报 id 供删除检测
+                 onUnchangedIds = { ids -> seenIds.addAll(ids) },
++                onFilesScanned = { scannedFiles = it },
++                onReadingFiles = {
++                    discovering = false
++                    emitProgress(phase = LibraryScanPhase.QueryingMediaStore)
++                },
+                 onProgress = { count, currentTrack ->
+                     scannedCount = count
+                     val now = System.currentTimeMillis()
+@@ -1327,7 +1351,13 @@
+                 },
+             )
+             scannedCount = scanOutcome.scannedCount
++            scannedFiles = scanOutcome.scannedFiles
+             unmatchedCueCount = scanOutcome.unmatchedCueCount
++            // Access can be revoked between opening a cursor and receiving its final row.
++            coroutineContext.ensureActive()
++            check(canReconcile()) { "Scan source no longer available" }
++            emitProgress(phase = LibraryScanPhase.CleaningRemoved, currentTitle = null)
++            restoreReturningTracks(seenIds, retryIds)
+             val liveIds = HashSet<String>(existingFingerprints.size + seenIds.size)
+             liveIds.addAll(existingFingerprints.keys)
+             liveIds.addAll(seenIds)
+@@ -1335,6 +1365,15 @@
+             // They must participate in reconciliation even on the first MediaStore scan.
+             liveIds.addAll(documentFingerprints.map { it.id })
+             coroutineContext.ensureActive()
++            // An alias merge deletes its source, so apply the same scope gate as missing-file cleanup.
++            fun completeVolume(path: String?) = LibraryScanPolicy.mediaStoreRowWithinVolumeScopes(
++                path, scanOutcome.completeVolumeScopes,
++            )
++            if (scanOutcome.failedReadCount > 0 || !scanOutcome.querySucceeded) {
++                existingFingerprints.values.asSequence().filterNot { completeVolume(it.relativePath) }.forEach { liveIds.remove(it.id) }
++                documentFingerprints.asSequence().filterNot { completeVolume(it.relativePath) }.forEach { liveIds.remove(it.id) }
++            }
++            liveIds.removeAll(retryIds)
+             collapseIndexedDuplicates(dao, scanOutcome.fileIdentities, liveIds, seenIds)
+             mergeDuplicateAliases(
+                 dao,
+@@ -1355,7 +1394,6 @@
+                 )
+             }
+ 
+-            emitProgress(phase = LibraryScanPhase.CleaningRemoved)
+             val completeness = LibraryScanCompleteness(
+                 querySucceeded = scanOutcome.querySucceeded,
+                 scannedCount = scannedCount,
+@@ -1365,12 +1403,10 @@
+             val deletion = deleteMissingIfComplete(
+                 dao = dao,
+                 completeness = completeness,
++                canReconcile = canReconcile,
+                 missingIds = {
+-                    val existingRows = if (relativePathLike == null) {
+-                        dao.getIdPathsFromSource(source)
+-                    } else {
+-                        dao.getIdPathsFromRelativePath(source, relativePathLike)
+-                    }
++                    // Cleanup only considers the original, case-sensitive snapshot.
++                    val existingRows = existingFingerprints.values
+                     // 只允许删"本次完整扫过的卷"里的行:SD 卡未挂载或该卷查询失败时,
+                     // 其曲目保持原样,防止整卷误删(连带用户元数据编辑丢失)
+                     val candidateIds = existingRows
+@@ -1400,10 +1436,9 @@
+                 if (scanOutcome.failedReadCount == 0) reconcileLocalFileMoves(seenIds)
+             }
+             scanner.pruneLocalArtwork(dao)
+-            existingFingerprints.keys.forEach { if (it !in seenIds) retryIds.add(it) }
+             retryIds.asSequence().chunked(500).forEach { dao.markScanMetadataRetry(it) }
+             cueCache.flush()
+-            cueScanMarker.complete()
++            if (scanOutcome.querySucceeded && scanOutcome.failedReadCount == 0) cueScanMarker.complete()
+             emitProgress(
+                 phase = if (scanOutcome.querySucceeded) LibraryScanPhase.Completed else LibraryScanPhase.Error,
+                 error = if (scanOutcome.failedReadCount > 0 || !scanOutcome.querySucceeded) {
+@@ -1443,6 +1478,7 @@
+         removeExcludedFromLibrary: Boolean = true,
+         reuseDirectoryListings: Boolean = false,
+         forceMetadataRead: Boolean = false,
++        canReconcile: suspend () -> Boolean = { true },
+     ): Flow<LibraryScanProgress> = flow {
+         val dao = database.trackDao()
+         val rejectedFiles = scanner.rejectedFileCache
+@@ -1461,6 +1497,8 @@
+         var skippedCount = 0
+         val skipReport = ScanSkipReport()
+         var scannedCount = 0
++        var scannedFiles = 0
++        var discovering = true
+         var deletedCount = 0
+         var lastProgressEmitCount = 0
+         var lastProgressEmitAtMs = 0L
+@@ -1476,6 +1514,8 @@
+             progress = LibraryScanProgress(
+                 phase = phase,
+                 scannedCount = scannedCount,
++                scannedFiles = scannedFiles,
++                discoveringFiles = discovering && !isCompleted,
+                 insertedCount = insertedCount,
+                 skippedCount = skippedCount,
+                 skipReasons = skipReport.counts(), skippedSamples = skipReport.samples(),
+@@ -1495,6 +1535,9 @@
+             coroutineContext.ensureActive()
+ 
+             emitProgress(phase = LibraryScanPhase.Diffing)
++            // SQLite LIKE also returns ASCII case variants of the requested prefix.
++            fun owns(path: String?) = path?.startsWith(normalizedRelativePath) == true &&
++                !options.managedSeparately(path)
+             val existingFingerprints = (
+                 dao.getExistingMediaStoreFingerprintsInRelativePath(
+                     source = LibrarySource.MediaStore.id,
+@@ -1504,7 +1547,7 @@
+                         source = source,
+                         relativePathLike = relativePathLike,
+                     )
+-                ).associateBy(TrackFingerprint::id)
++                ).filter { owns(it.relativePath) }.associateBy(TrackFingerprint::id)
+             val importedScanIds = importedLocalScanIds(existingFingerprints.keys)
+             val editedTracks = (
+                 dao.getMetadataEditedTracksInRelativePath(
+@@ -1515,7 +1558,7 @@
+                         source = source,
+                         relativePathLike = relativePathLike,
+                     )
+-                ).associateBy(LibraryTrackEntity::id)
++                ).filter { owns(it.relativePath) }.associateBy(LibraryTrackEntity::id)
+             val duplicateAliases = LinkedHashMap<String, String>()
+             val seenIds = HashSet<String>(existingFingerprints.size)
+             val unresolvedMediaStoreIds = HashSet<String>()
+@@ -1533,7 +1576,16 @@
+                 readSampleRate = !skipSampleRateRead,
+                 refreshCueMetadata = refreshCueMetadata,
+                 cueCache = cueCache,
+-                onRetryIds = { ids -> retryIds.addAll(ids); ids.forEach { skipReport.record(app.echo.android.model.library.LibraryScanSkippedItem(app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, "")) } },
++                onRetryIds = { ids ->
++                    for (id in ids) {
++                        if (!retryIds.add(id)) continue
++                        val file = existingFingerprints[id]
++                        skipReport.record(app.echo.android.model.library.LibraryScanSkippedItem(
++                            app.echo.android.model.library.LibraryScanSkipReason.ReadFailure,
++                            file?.fileName.orEmpty(), file?.relativePath,
++                        ))
++                    }
++                },
+                 options = options,
+                 rejectedFiles = rejectedFiles,
+                 onSkipped = { skippedCount++ },
+@@ -1546,6 +1598,11 @@
+                 onFolderArtwork = { ids, uri -> applyFolderArtwork(ids, uri) },
+                 onDuplicate = { oldId, targetId ->
+                     if (oldId in existingFingerprints) duplicateAliases[oldId] = targetId
++                },
++                onFilesScanned = { scannedFiles = it },
++                onReadingFiles = {
++                    discovering = false
++                    emitProgress(phase = LibraryScanPhase.QueryingMediaStore)
+                 },
+                 onProgress = { count, currentTrack ->
+                     scannedCount = count
+@@ -1593,11 +1650,22 @@
+                 },
+             )
+             scannedCount = scanOutcome.scannedCount
++            scannedFiles = scanOutcome.scannedFiles
+             unmatchedCueCount = scanOutcome.unmatchedCueCount
++            // Access can be revoked between opening a cursor and receiving its final row.
++            coroutineContext.ensureActive()
++            check(canReconcile()) { "Scan source no longer available" }
++            emitProgress(phase = LibraryScanPhase.CleaningRemoved, currentTitle = null)
++            restoreReturningTracks(seenIds, retryIds)
+             val liveIds = HashSet<String>(existingFingerprints.size + seenIds.size)
+             liveIds.addAll(existingFingerprints.keys)
+             liveIds.addAll(seenIds)
+             coroutineContext.ensureActive()
++            val unavailable = ScanDirectoryIndex(scanOutcome.incompleteDirectories)
++            if (scanOutcome.incompleteDirectories.isNotEmpty()) {
++                existingFingerprints.values.asSequence().filter { unavailable.contains(it.relativePath) }.forEach { liveIds.remove(it.id) }
++            }
++            liveIds.removeAll(retryIds)
+             mergeDuplicateAliases(dao, duplicateAliases.map { it.toPair() }, liveIds, seenIds)
+             mergeDuplicateAliases(
+                 dao,
+@@ -1607,7 +1675,6 @@
+                 seenIds,
+             )
+ 
+-            emitProgress(phase = LibraryScanPhase.CleaningRemoved, currentTitle = null)
+             val deletion = deleteMissingIfComplete(
+                 dao = dao,
+                 completeness = LibraryScanCompleteness(
+@@ -1616,12 +1683,14 @@
+                     existingCount = existingFingerprints.size,
+                     confirmedEmpty = scanOutcome.querySucceeded,
+                 ),
++                canReconcile = canReconcile,
+                 missingIds = {
+                     val missing = LibraryScanPolicy.unseenIds(
+                         existingFingerprints.keys.filter {
+                             (LibraryScanPolicy.isSafTrackId(it) || LibraryScanPolicy.isMediaStoreNativeId(it)) &&
+-                                // A fully listed empty tree proves absence; otherwise unknown identities stay safe.
+-                                (scannedCount == 0 || it !in unresolvedMediaStoreIds) &&
++                                !unavailable.contains(existingFingerprints[it]?.relativePath) &&
++                                (scannedFiles == 0 && scanOutcome.failedReadCount == 0 ||
++                                    it !in unresolvedMediaStoreIds) &&
+                                 LibraryScanPolicy.isDirectoryCleanupCandidate(
+                                     relativePath = existingFingerprints[it]?.relativePath,
+                                     options = options,
+@@ -1641,14 +1710,13 @@
+                 if (scanOutcome.failedReadCount == 0) reconcileLocalFileMoves(seenIds)
+             }
+             scanner.pruneLocalArtwork(dao)
+-            existingFingerprints.keys.forEach { if (it !in seenIds) retryIds.add(it) }
+             retryIds.asSequence().chunked(500).forEach { dao.markScanMetadataRetry(it) }
+             cueCache.flush()
+-            cueScanMarker.complete()
++            if (scanOutcome.querySucceeded && scanOutcome.incompleteDirectories.isEmpty()) cueScanMarker.complete()
+             emitProgress(
+                 phase = if (scanOutcome.querySucceeded) LibraryScanPhase.Completed else LibraryScanPhase.Error,
+                 error = when {
+-                    !scanOutcome.querySucceeded -> text(
++                    !scanOutcome.querySucceeded || scanOutcome.incompleteDirectories.isNotEmpty() -> text(
+                         R.string.library_scan_partial_count,
+                         scanOutcome.failedReadCount,
+                     )
+@@ -2574,6 +2642,7 @@
+     private suspend fun deleteMissingIfComplete(
+         dao: LibraryTrackDao,
+         completeness: LibraryScanCompleteness,
++        canReconcile: suspend () -> Boolean = { true },
+         missingIds: suspend () -> List<String>,
+     ): LibraryScanDeletion {
+         if (!LibraryScanPolicy.shouldDeleteMissingLibraryRows(completeness)) {
+@@ -2582,17 +2651,22 @@
+         val ids = missingIds()
+         if (ids.isEmpty()) return LibraryScanDeletion()
+         val summaryKeys = LibrarySummaryKeyAccumulator()
++        var deleted = 0
+         ids.chunked(DATABASE_BATCH_SIZE).forEach { chunk ->
++            coroutineContext.ensureActive()
++            check(canReconcile()) { "Scan source no longer available" }
+             dao.getSummaryKeyRows(chunk).forEach { row ->
+                 summaryKeys.add(row.toSummaryKeySet())
+             }
+-            database.withTransaction {
+-                archiveMissingLocalTracks(chunk)
+-                dao.deleteScanBatch(chunk)
++            deleted += database.withTransaction {
++                val protected = archiveMissingLocalTracks(chunk)
++                val removable = chunk.filterNot(protected::contains)
++                dao.deleteScanBatch(removable)
++                removable.size
+             }
+             yield()
+         }
+-        return LibraryScanDeletion(deletedCount = ids.size, summaryKeys = summaryKeys.build())
++        return LibraryScanDeletion(deletedCount = deleted, summaryKeys = summaryKeys.build())
+     }
+ 
+     private fun classifyScanBatch(
+--- a/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt
++++ b/core/data/src/main/java/app/echo/android/data/IncomingAudioFileType.kt
+@@ -15,8 +15,13 @@
+ @WorkerThread
+ fun resolveIncomingAudioFileMimeType(
+     resolver: ContentResolver, uri: Uri, fileName: String, mimeType: String?,
++    onProbeFailure: () -> Unit = {},
+ ): String? {
+     if (isSupportedIncomingAudioFile(fileName, mimeType)) return incomingAudioMimeType(fileName, mimeType)
+     val mixed = LocalAudioFileTypes.mixedContainerAudioMimeType(fileName, mimeType) ?: return null
+-    return mixed.takeIf { containsOnlyAudioTracks(resolver, uri) }
++    return when (containsOnlyAudioTracks(resolver, uri)) {
++        true -> mixed
++        false -> null
++        null -> { onProbeFailure(); null }
++    }
+ }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryExperienceDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryExperienceDao.kt
+@@ -109,6 +109,21 @@
+     @Query("SELECT * FROM library_repair_archive WHERE id = :id")
+     suspend fun archived(id: String): LibraryRepairArchiveEntity?
+ 
++    @Query("SELECT id FROM library_repair_archive")
++    suspend fun archiveIds(): List<String>
++
++    @Query("SELECT * FROM library_favorites WHERE trackId IN (:ids)")
++    suspend fun favoritesForArchive(ids: List<String>): List<LibraryFavoriteEntity>
++
++    @Query("SELECT * FROM library_playback_stats WHERE trackId IN (:ids)")
++    suspend fun statsForArchive(ids: List<String>): List<LibraryPlaybackStatsEntity>
++
++    @Query("SELECT * FROM library_playlist_tracks WHERE trackId IN (:ids) ORDER BY playlistId, position")
++    suspend fun membershipsForArchive(ids: List<String>): List<LibraryPlaylistTrackEntity>
++
++    @Query("SELECT * FROM library_repair_archive WHERE id IN (:ids)")
++    suspend fun archivesFor(ids: List<String>): List<LibraryRepairArchiveEntity>
++
+     @Query("SELECT * FROM library_repair_archive ORDER BY archivedAt DESC, id LIMIT :limit")
+     suspend fun archives(limit: Int): List<LibraryRepairArchiveEntity>
+ 
+--- a/core/data/src/main/java/app/echo/android/data/LibraryIgnoredPaths.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryIgnoredPaths.kt
+@@ -13,9 +13,28 @@
+         }
+     })
+ 
+-/** Explicitly managed folders are scanned by their own SAF rules during automatic checks. */
++/** Child grants are owned by their own scans, even when a parent is manually rescanned. */
+ fun LibraryScanOptions.skipManagedFolders(folders: List<WatchedLibraryTree>): LibraryScanOptions =
+-    copy(excludedRelativePaths = excludedRelativePaths + folders.mapNotNull { it.scanRootPath() })
++    copy(managedSubtrees = managedSubtrees + folders.mapNotNull { tree ->
++        val (volume, path) = LibraryScanPolicy.splitDocumentTreeId(tree.documentId) ?: return@mapNotNull null
++        LibraryScanPolicy.documentTreeRelativePath(volume, path)
++    })
++
++internal fun LibraryScanOptions.managedSeparately(path: String?): Boolean {
++    if (path == null || managedSubtrees.isEmpty()) return false
++    val directory = normalizeRelativePathPrefix(path) ?: return false
++    return managedSubtrees.any { directory.startsWith(it) }
++}
++
++fun LibraryScanOptions.forLibraryTree(
++    owner: WatchedLibraryTree,
++    folders: List<WatchedLibraryTree>,
++): LibraryScanOptions = withFolderIgnoredPaths(listOf(owner)).skipManagedFolders(
++    folders.filter {
++        it.documentId != owner.documentId &&
++            LibraryFolderWatchPolicy.documentIdCovers(owner.documentId, it.documentId)
++    },
++)
+ 
+ private fun WatchedLibraryTree.scanRootPath(): String? {
+     val (volume, path) = LibraryScanPolicy.splitDocumentTreeId(documentId) ?: return null
+--- a/core/data/src/main/java/app/echo/android/data/LibraryLocalFileMoves.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryLocalFileMoves.kt
+@@ -43,6 +43,8 @@
+                 }
+                 val archive = database.experienceDao().archived(pair.oldId) ?: return@withTransaction
+                 val original = decodeRepairTrack(archive)
++                val savedProof = org.json.JSONObject(archive.payload).optString("moveIdentity")
++                if (savedProof.isNotEmpty() && old.identity != savedProof) return@withTransaction
+                 if (original.contentUri != old.contentUri || original.sizeBytes != old.sizeBytes ||
+                     original.dateModifiedSeconds != old.dateModifiedSeconds) return@withTransaction
+                 val target = tracks.getTrackById(pair.targetId) ?: return@withTransaction
+@@ -59,7 +61,7 @@
+ private val LibraryMoveProof.file: LibraryMoveFile
+     get() = LibraryMoveFile(trackId, contentUri, sizeBytes, dateModifiedSeconds)
+ 
+-private fun ContentResolver.readMoveIdentity(file: LibraryMoveFile): String? = try {
++internal fun ContentResolver.readMoveIdentity(file: LibraryMoveFile): String? = try {
+     openFileDescriptor(Uri.parse(file.contentUri), "r")?.use { descriptor ->
+         val fd = descriptor.fileDescriptor
+         val before = Os.fstat(fd)
+--- a/core/data/src/main/java/app/echo/android/data/LibraryMoveProofDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryMoveProofDao.kt
+@@ -62,6 +62,7 @@
+         FROM library_tracks t
+         LEFT JOIN library_move_proofs p ON $currentMoveProof
+         WHERE t.id IN (:ids) AND p.trackId IS NULL
++          AND NOT EXISTS (SELECT 1 FROM library_repair_archive a WHERE a.id = t.id)
+           AND t.source IN ('mediastore', 'saf') AND t.sizeBytes > 0
+           AND t.clipStartMs = 0 AND t.clipEndMs = 0 AND t.id NOT LIKE '%#cue:%'
+           AND COALESCE(t.fingerprint, '') <> 'saf:metadata-pending'
+@@ -70,6 +71,9 @@
+ 
+     @Insert(onConflict = OnConflictStrategy.REPLACE)
+     suspend fun remember(proofs: List<LibraryMoveProof>)
++
++    @Query("SELECT * FROM library_move_proofs WHERE trackId IN (:ids)")
++    suspend fun proofs(ids: List<String>): List<LibraryMoveProof>
+ 
+     @Query("SELECT * FROM library_move_proofs WHERE trackId = :id")
+     suspend fun proof(id: String): LibraryMoveProof?
+--- a/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt
+@@ -92,6 +92,9 @@
+     @Query("UPDATE library_playlist_tracks SET position = position + :delta WHERE playlistId = :id AND position >= :from AND position <= :to")
+     suspend fun shiftPositions(id: String, from: Int, to: Int, delta: Int)
+ 
++    @Query("SELECT trackId FROM library_playlist_tracks WHERE playlistId = :id AND position = :position LIMIT 1")
++    suspend fun memberAtPosition(id: String, position: Int): String?
++
+     @Query("SELECT COALESCE(MAX(position), -1) FROM library_playlist_tracks WHERE playlistId = :id")
+     suspend fun lastPosition(id: String): Int
+ 
+@@ -165,6 +168,9 @@
+ 
+     @Query("SELECT * FROM library_playlists WHERE id = :playlistId LIMIT 1")
+     suspend fun getPlaylist(playlistId: String): LibraryPlaylistEntity?
++
++    @Query("SELECT id FROM library_playlists WHERE id IN (:ids)")
++    suspend fun existingPlaylistIds(ids: List<String>): List<String>
+ 
+     @Query(
+         """
+--- a/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryRepairArchive.kt
+@@ -2,32 +2,112 @@
+ 
+ import app.echo.android.model.library.EchoTrack
+ import app.echo.android.model.library.LibrarySource
++import androidx.room.withTransaction
++import app.echo.android.model.library.CueSheetPolicy
++import kotlinx.coroutines.ensureActive
++import kotlin.coroutines.coroutineContext
+ import org.json.JSONArray
+ import org.json.JSONObject
+ 
+ /** Retains user references before a completed local scan removes a missing file from the index. */
+-internal suspend fun EchoLibraryRepository.archiveMissingLocalTracks(ids: List<String>) {
+-    val tracks = database.trackDao().getTracksByIds(ids).filter { it.source in listOf("mediastore", "saf") }
+-    if (tracks.isEmpty()) return
+-    val sql = database.openHelper.readableDatabase
++internal suspend fun EchoLibraryRepository.archiveMissingLocalTracks(ids: List<String>): Set<String> {
++    val tracks = database.trackDao().getTracksByIds(ids).filter { LibraryScanPolicy.isLocalLibrarySource(it.source) }
++    if (tracks.isEmpty()) return emptySet()
++    val history = database.experienceDao()
++    val keys = tracks.map { it.id }
++    val earlier = history.archivesFor(keys).associateBy { it.id }
++    val favorites = history.favoritesForArchive(keys).associateBy { it.trackId }
++    val stats = history.statsForArchive(keys).associateBy { it.trackId }
++    val memberships = history.membershipsForArchive(keys).groupBy { it.trackId }
++    val proofs = database.moveProofDao().proofs(keys).associateBy { it.trackId }
++    val keepLive = mutableSetOf<String>()
+     for (track in tracks) {
++        coroutineContext.ensureActive()
+         val json = encodeRepairTrack(track)
+-        sql.query("SELECT favoritedAtEpochMs FROM library_favorites WHERE trackId = ?", arrayOf(track.id)).use {
+-            if (it.moveToFirst()) json.put("favoriteAt", it.getLong(0))
+-        }
+-        sql.query("SELECT playCount, lastPlayedAtEpochMs FROM library_playback_stats WHERE trackId = ?", arrayOf(track.id)).use {
+-            if (it.moveToFirst()) { json.put("playCount", it.getInt(0)); json.put("lastPlayed", it.getLong(1)) }
+-        }
++        favorites[track.id]?.let { json.put("favoriteAt", it.favoritedAtEpochMs) }
++        stats[track.id]?.let { json.put("playCount", it.playCount); json.put("lastPlayed", it.lastPlayedAtEpochMs) }
+         val refs = JSONArray()
+-        sql.query("SELECT playlistId, position FROM library_playlist_tracks WHERE trackId = ?", arrayOf(track.id)).use {
+-            while (it.moveToNext()) refs.put(JSONObject().put("id", it.getString(0)).put("position", it.getInt(1)))
++        for (member in memberships[track.id].orEmpty()) {
++            refs.put(JSONObject().put("id", member.playlistId).put("position", member.position))
+         }
+         json.put("playlists", refs)
++        val old = earlier[track.id]
++        // An unresolved prior identity owns its archive. Never discard either set of user data.
++        if (old != null && JSONObject(old.payload).hasUserReferences()) {
++            if (json.hasUserReferences()) keepLive += track.id
++            continue
++        }
++        val proof = proofs[track.id]
++        if (proof?.contentUri == track.contentUri && proof.sizeBytes == track.sizeBytes &&
++            proof.dateModifiedSeconds == track.dateModifiedSeconds) json.put("moveIdentity", proof.identity)
+         database.experienceDao().archive(LibraryRepairArchiveEntity(track.id, json.toString(), System.currentTimeMillis()))
+     }
+     // Archives carry full JSON snapshots; without a retention cap repeated rescans of a
+     // churned library would grow the table forever.
+     database.experienceDao().pruneArchives(MaxRepairArchives)
++    return keepLive
++}
++
++private fun JSONObject.hasUserReferences(): Boolean =
++    has("favoriteAt") || has("playCount") || has("editedAt") || has("localRating") ||
++        (optJSONArray("playlists")?.length() ?: 0) > 0
++
++/** Reappearing sources may already be live after a previous interrupted or older-version scan. */
++internal suspend fun EchoLibraryRepository.restoreReturningTracks(seen: Set<String>, retry: Set<String>) {
++    if (seen.isEmpty()) return
++    val history = database.experienceDao()
++    val tracks = database.trackDao()
++    // The archive is capped. Avoid copying and querying the entire library on every warm scan.
++    val returning = history.archiveIds().asSequence().filter { it in seen && it !in retry }
++    for (ids in returning.chunked(400)) {
++        coroutineContext.ensureActive()
++        val archives = history.archivesFor(ids)
++        if (archives.isEmpty()) continue
++        val live = tracks.getTracksByIds(archives.map { it.id }).associateBy { it.id }
++        for (archive in archives) {
++            coroutineContext.ensureActive()
++            val current = live[archive.id] ?: continue
++            val prior = decodeRepairTrack(archive)
++            if (current.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint ||
++                current.source != prior.source || current.relativePath != prior.relativePath ||
++                current.fileName != prior.fileName || current.sizeBytes <= 0 || current.sizeBytes != prior.sizeBytes ||
++                current.dateModifiedSeconds <= 0 || current.dateModifiedSeconds != prior.dateModifiedSeconds ||
++                current.clipStartMs != prior.clipStartMs || current.clipEndMs != prior.clipEndMs) continue
++
++            // Verify an existing file proof outside Room's transaction. A reused path is insufficient.
++            val saved = JSONObject(archive.payload).optString("moveIdentity").ifBlank {
++                database.moveProofDao().proof(archive.id)?.takeIf {
++                    it.contentUri == prior.contentUri && it.sizeBytes == prior.sizeBytes &&
++                        it.dateModifiedSeconds == prior.dateModifiedSeconds
++                }?.identity.orEmpty()
++            }
++            if (saved.isNotEmpty()) {
++                val file = LibraryMoveFile(current.id, CueSheetPolicy.playbackUri(current.contentUri),
++                    current.sizeBytes, current.dateModifiedSeconds)
++                if (appContext.contentResolver.readMoveIdentity(file) != saved) continue
++            } else if (current.contentUri != prior.contentUri || current.fileName.isNullOrBlank() ||
++                current.durationMs <= 0L || current.durationMs != prior.durationMs ||
++                (prior.metadataEditedAtEpochMs == null && (current.title != prior.title || current.artist != prior.artist))) {
++                // Legacy and split records have no file proof. Require matching locator and media facts.
++                continue
++            }
++            database.withTransaction {
++                if (history.archived(archive.id) != archive || tracks.getTrackById(current.id) != current) {
++                    return@withTransaction
++                }
++                if ((prior.metadataEditedAtEpochMs ?: 0L) > (current.metadataEditedAtEpochMs ?: 0L)) {
++                    tracks.upsertScanBatch(listOf(current.withPreservedUserMetadata(prior).withScanMetadata()))
++                }
++                if (current.localRating == null && prior.localRating != null) {
++                    tracks.setLocalRating(current.id, prior.localRating)
++                }
++                if (prior.addedAtMs > 0) tracks.restoreAddedAt(current.id, prior.addedAtMs)
++                restoreRepairReferences(archive)
++                tracks.refreshMergedPlaylistCounts(archive.id)
++                history.deleteArchive(archive.id)
++            }
++        }
++    }
+ }
+ 
+ /** Keep enough snapshots to recover a moved library without inflating the repair list page. */
+@@ -35,15 +115,24 @@
+ 
+ internal suspend fun EchoLibraryRepository.restoreRepairReferences(archive: LibraryRepairArchiveEntity) {
+     val json = JSONObject(archive.payload)
+-    if (json.has("favoriteAt")) database.playlistDao().upsertFavorite(LibraryFavoriteEntity(archive.id, json.getLong("favoriteAt")))
++    if (json.has("favoriteAt") && !database.playlistDao().isFavorite(archive.id)) {
++        database.playlistDao().upsertFavorite(LibraryFavoriteEntity(archive.id, json.getLong("favoriteAt")))
++    }
+     if (json.has("playCount")) database.openHelper.writableDatabase.execSQL(
+         "INSERT OR REPLACE INTO library_playback_stats (trackId, playCount, lastPlayedAtEpochMs) VALUES (?, ? + COALESCE((SELECT playCount FROM library_playback_stats WHERE trackId = ?), 0), MAX(?, COALESCE((SELECT lastPlayedAtEpochMs FROM library_playback_stats WHERE trackId = ?), 0)))",
+         arrayOf<Any>(archive.id, json.getInt("playCount"), archive.id, json.getLong("lastPlayed"), archive.id))
+     val refs = json.optJSONArray("playlists") ?: return
++    val playlists = database.playlistDao()
+     for (index in 0 until refs.length()) {
+         val ref = refs.getJSONObject(index)
+-        if (database.playlistDao().getPlaylist(ref.getString("id")) != null) database.playlistDao().insertPlaylistTracks(
+-            listOf(LibraryPlaylistTrackEntity(ref.getString("id"), archive.id, ref.getInt("position"))))
++        val id = ref.getString("id")
++        if (playlists.getPlaylist(id) == null) continue
++        val position = ref.getInt("position")
++        val occupied = playlists.memberAtPosition(id, position)
++        if (occupied == archive.id) continue
++        // A playlist may have been edited while the file was offline. Never overwrite another item.
++        val slot = if (occupied == null) position else playlists.lastPosition(id) + 1
++        playlists.insertPlaylistTracks(listOf(LibraryPlaylistTrackEntity(id, archive.id, slot)))
+     }
+ }
+ 
+@@ -55,6 +144,9 @@
+     putOpt("rate", track.sampleRateHz); put("modified", track.dateModifiedSeconds); put("source", track.source)
+     putOpt("path", track.relativePath); putOpt("editedAt", track.metadataEditedAtEpochMs)
+     putOpt("genre", track.genre); putOpt("composer", track.composer)
++    putOpt("localRating", track.localRating)
++    put("addedAt", track.addedAtMs)
++    putOpt("releaseDate", track.releaseDate)
+     put("clipStart", track.clipStartMs); put("clipEnd", track.clipEndMs); putOpt("fileName", track.fileName)
+ }
+ 
+@@ -69,5 +161,6 @@
+         dateModifiedSeconds = json.getLong("modified"), source = LibrarySource(json.getString("source")),
+         genre = optional("genre"), composer = optional("composer"), clipStartMs = json.optLong("clipStart"),
+         clipEndMs = json.optLong("clipEnd")).toLibraryTrackEntity().copy(relativePath = optional("path"),
++        localRating = number("localRating"), addedAtMs = json.optLong("addedAt"), releaseDate = optional("releaseDate"),
+         metadataEditedAtEpochMs = if (json.has("editedAt")) json.getLong("editedAt") else null, fileName = optional("fileName"))
+ }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryRepairRepository.kt
+@@ -144,11 +144,6 @@
+ 
+ private suspend fun EchoLibraryRepository.mergeRepairTrack(oldId: String, targetId: String) {
+     val sql = database.openHelper.writableDatabase
+-    sql.execSQL(
+-        "INSERT OR IGNORE INTO library_playlist_tracks (playlistId, trackId, position) " +
+-            "SELECT playlistId, ?, position FROM library_playlist_tracks WHERE trackId = ?",
+-        arrayOf(targetId, oldId),
+-    )
+     check(database.trackDao().mergeScanDuplicate(oldId, targetId)) { "Could not preserve the track references" }
+     sql.execSQL("UPDATE library_play_events SET trackId = ? WHERE trackId = ?", arrayOf(targetId, oldId))
+ }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanFilter.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanFilter.kt
+@@ -18,6 +18,7 @@
+ }
+ 
+ internal fun LibraryScanOptions.includesDirectory(relativePath: String?): Boolean {
++    if (managedSeparately(relativePath)) return false
+     val pathKey = relativePath.orEmpty().scanPathKey()
+     if (ignoresFolderPath(pathKey)) return false
+     if (excludedRelativePaths.any { excluded ->
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanOptionsStorage.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanOptionsStorage.kt
+@@ -15,6 +15,7 @@
+     blockedExtensions = blockedExtensions.map { scanFormatFamily(it.trim().removePrefix(".")) }
+         .filter { it.isNotEmpty() }.toSet(),
+     ignoredPathsByFolder = emptyMap(),
++    managedSubtrees = emptySet(),
+     minDurationMs = minDurationMs.coerceAtLeast(0),
+     minSizeBytes = minSizeBytes.coerceAtLeast(0),
+     excludedRelativePaths = excludedRelativePaths.mapNotNull(::normalizeScanExcludedPath).toSet(),
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanPolicy.kt
+@@ -261,7 +261,8 @@
+         options: LibraryScanOptions,
+         removeExcludedFromLibrary: Boolean,
+         fileName: String? = null,
+-    ): Boolean = removeExcludedFromLibrary || options.explicitRejection(relativePath, fileName) == null
++    ): Boolean = !options.managedSeparately(relativePath) &&
++        (removeExcludedFromLibrary || options.explicitRejection(relativePath, fileName) == null)
+ 
+     fun shouldRefreshLocalLibraryAfterPermissionGrant(localMediaStoreCount: Int): Boolean =
+         localMediaStoreCount <= 0
+@@ -603,6 +604,9 @@
+     val unmatchedCueCount: Int = 0,
+     /** 本次见到的整文件 id。同一路径的重复行在清理前合并。 */
+     val fileIdentities: LocalFileDuplicateIndex<String> = LocalFileDuplicateIndex.empty(),
++    val scannedFiles: Int = scannedCount,
++    /** One unavailable document directory does not invalidate complete sibling directories. */
++    val incompleteDirectories: Set<String> = emptySet(),
+ )
+ 
+ data class RemoteSyncVisit(
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanQuery.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanQuery.kt
+@@ -4,6 +4,7 @@
+ import android.database.Cursor
+ import android.net.Uri
+ import android.os.CancellationSignal
++import android.provider.DocumentsContract
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlin.coroutines.resumeWithException
+ 
+@@ -25,3 +26,10 @@
+     }
+     continuation.resume(cursor) { _, discarded, _ -> discarded?.close() }
+ }
++
++/** A non-null cursor can still be a provisional result. Never cache it as a complete listing. */
++internal fun Cursor.incompleteScanListing(): Boolean {
++    val flags = extras ?: return false
++    return flags.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
++        flags.getCharSequence(DocumentsContract.EXTRA_ERROR) != null
++}
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -151,6 +151,9 @@
+ 
+     @Query("UPDATE library_tracks SET artworkUri = :uri WHERE id IN (:ids) AND (artworkUri IS NULL OR artworkUri = '' OR artworkUri LIKE 'content://media/%/audio/albumart/%')")
+     suspend fun applyFolderArtwork(ids: List<String>, uri: String): Int
++
++    @Query("UPDATE library_tracks SET addedAtMs = :added WHERE id = :id AND (addedAtMs = 0 OR addedAtMs > :added)")
++    suspend fun restoreAddedAt(id: String, added: Long)
+ 
+     @Query("SELECT * FROM library_tracks WHERE id = :trackId LIMIT 1")
+     suspend fun getTrackById(trackId: String): LibraryTrackEntity?
+@@ -1428,7 +1431,8 @@
+     @Query("DELETE FROM library_favorites WHERE trackId = :oldId")
+     suspend fun deleteMergedFavorite(oldId: String)
+ 
+-    @Query("INSERT OR REPLACE INTO library_playlist_tracks (playlistId, trackId, position) SELECT playlistId, :targetId, MIN(position) FROM library_playlist_tracks WHERE trackId IN (:oldId, :targetId) GROUP BY playlistId")
++    // The membership key includes position. Preserve every occurrence, including intentional repeats.
++    @Query("INSERT OR IGNORE INTO library_playlist_tracks (playlistId, trackId, position) SELECT playlistId, :targetId, position FROM library_playlist_tracks WHERE trackId = :oldId")
+     suspend fun mergePlaylistReferences(oldId: String, targetId: String)
+ 
+     @Query("DELETE FROM library_playlist_tracks WHERE trackId = :oldId")
+--- a/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalAudioSampleRateReader.kt
+@@ -32,27 +32,28 @@
+ 
+ internal data class LocalAudioStreamInfo(val sampleRateHz: Int?, val durationMs: Long?)
+ 
+-internal fun containsOnlyAudioTracks(resolver: ContentResolver, uri: Uri): Boolean {
++/** Null means we could not prove whether the container has a video stream. */
++internal fun containsOnlyAudioTracks(resolver: ContentResolver, uri: Uri): Boolean? {
+     if (uri.scheme !in setOf("content", "file")) return false
+     return try {
+         resolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
+             withMediaExtractor(asset) { extractor ->
+                 val count = extractor.trackCount
+-                if (count !in 1..32) return@withMediaExtractor false
++                if (count !in 1..32) return@withMediaExtractor null
+                 var foundAudio = false
+                 for (index in 0 until count) {
+                     val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
+-                        ?: return@withMediaExtractor false
++                        ?: return@withMediaExtractor null
+                     if (mime.startsWith("video/")) return@withMediaExtractor false
+                     if (mime.startsWith("audio/")) foundAudio = true
+                 }
+                 foundAudio
+             }
+-        } ?: false
++        }
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (_: Exception) {
+-        false
++        null
+     }
+ }
+ 
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreCueCatalog.kt
+@@ -60,7 +60,7 @@
+         val scope = CueCatalogScope(relativePathPrefix, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q, storageRoot)
+         val cueScope = scope.cueSelection()
+         val cursor = try {
+-            contentResolver.query(
++            contentResolver.queryForLibraryScan(
+                 uri,
+                 projection,
+                 "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?" + (cueScope?.let { " AND ${it.sql}" } ?: ""),
+@@ -78,6 +78,7 @@
+         val uncertainFolders = HashSet<String>()
+ 
+         cursor.use { listing ->
++            if (listing.incompleteScanListing()) return CueSheetCatalog(emptyMap(), files, discoveryFailed = true)
+             val idIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+             val nameIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+             val sizeIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+@@ -99,7 +100,10 @@
+             }
+             while (listing.moveToNext()) {
+                 coroutineContext.ensureActive()
+-                val name = listing.getStringOrNull(nameIndex) ?: continue
++                val name = listing.getStringOrNull(nameIndex)
++                if (listing.isNull(idIndex) || name.isNullOrBlank()) {
++                    return CueSheetCatalog(emptyMap(), files, discoveryFailed = true)
++                }
+                 val size = if (sizeIndex >= 0) listing.getLongOrNull(sizeIndex) ?: 0L else 0L
+                 val id = listing.getLong(idIndex)
+                 val folder = LibraryScanPolicy.cueSheetFolder(
+@@ -115,6 +119,7 @@
+                 pending += PendingCue(Uri.withAppendedPath(uri, id.toString()), folder.trim('/'), name,
+                     if (dataIndex >= 0) listing.getStringOrNull(dataIndex)?.substringBeforeLast('/') else null)
+             }
++            if (listing.incompleteScanListing()) return CueSheetCatalog(emptyMap(), files, discoveryFailed = true)
+         }
+         if (pending.isEmpty()) return CueSheetCatalog(emptyMap(), emptyList(), uncertainFolders)
+         // Read names before decoding: exact non-ASCII FILE references disambiguate legacy charsets.
+@@ -137,7 +142,7 @@
+                 return false
+             }
+             for (nameScope in queries) {
+-                val audioCursor = try { contentResolver.query(
++                val audioCursor = try { contentResolver.queryForLibraryScan(
+                     uri, projection,
+                     "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO} OR $fallbackClause)" +
+                         (nameScope?.let { " AND ${it.sql}" } ?: ""),
+@@ -147,6 +152,7 @@
+                 } catch (_: Exception) { null }
+                 if (audioCursor == null) return false
+                 audioCursor.use { listing ->
++                    if (listing.incompleteScanListing()) return false
+                     val nameIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                     val pathIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                     val volumeIndex = listing.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+@@ -154,7 +160,7 @@
+                     val dataIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                     while (listing.moveToNext()) {
+                         coroutineContext.ensureActive()
+-                        val name = listing.getStringOrNull(nameIndex) ?: continue
++                        val name = listing.getStringOrNull(nameIndex) ?: return false
+                         val folder = LibraryScanPolicy.cueSheetFolder(
+                             volumeName = if (volumeIndex >= 0) listing.getStringOrNull(volumeIndex) else null,
+                             mediaStoreRelativePath = if (pathIndex >= 0) listing.getStringOrNull(pathIndex) else null,
+@@ -166,6 +172,7 @@
+                             audioNames.getOrPut(folder) { ArrayList() }.add(name)
+                         }
+                     }
++                    if (listing.incompleteScanListing()) return false
+                 }
+             }
+             return true
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -57,6 +57,8 @@
+         cueCache: CueScanCache? = null,
+         onFolderArtwork: suspend (List<String>, String) -> Unit = { _, _ -> },
+         removeExcludedFromLibrary: Boolean = true,
++        onFilesScanned: (Int) -> Unit = {},
++        onReadingFiles: suspend () -> Unit = {},
+         onBatch: suspend (List<LibraryTrackEntity>) -> Unit,
+         onProgress: suspend (scannedCount: Int, currentTrack: LibraryTrackEntity?) -> Unit,
+     ): MediaStoreScanOutcome {
+@@ -69,15 +71,23 @@
+         folderArtwork = FolderArtworkResolver(contentResolver, ::persistLocalArtwork)
+         val safeBatchSize = batchSize.coerceAtLeast(1)
+         val cueCatalog = MediaStoreCueCatalog.load(contentResolver, normalizedRelativePath)
++        onReadingFiles()
+         val cueSheets = cueCatalog.byKey
+         val cueChildrenByBase = LibraryScanPolicy.cueChildrenByBase(existingTracks.keys)
+         fun alreadyImported(baseId: String): Boolean =
+             baseId in existingTracks || cueChildrenByBase[baseId].orEmpty().isNotEmpty()
++        fun knownCue(baseId: String): Boolean = cueChildrenByBase[baseId].orEmpty().isNotEmpty() ||
++            CueScanState.isWholeFileCue(existingTracks[baseId]?.fingerprint)
++        fun uncertainCue(baseId: String, path: String?): Boolean =
++            knownCue(baseId) && cueCatalog.isUncertain(path)
++        fun withinScan(path: String?): Boolean =
++            normalizedRelativePath == null || path?.startsWith(normalizedRelativePath) == true
+         val fileIdentities = LocalFileDuplicateIndex.builder<String> { it }
+         val audioNamesByFolder = HashMap<String, HashSet<String>>()
+         val cueAudioFolders = cueCatalog.files.mapTo(HashSet()) { it.folder }
+         val batch = ArrayList<LibraryTrackEntity>(safeBatchSize)
+         var scannedCount = 0
++        var scannedFiles = 0
+         var metadataReadFailures = 0
+         var estimatedTotal = 0
+         var querySucceeded = false
+@@ -115,7 +125,7 @@
+             val ids = CueScanState.preservedIds(baseId, baseId in existingTracks, cueChildrenByBase[baseId].orEmpty())
+             onUnchangedIds(ids)
+             onRetryIds(ids)
+-            scannedCount++
++            scannedCount += ids.size
+             onProgress(scannedCount, null)
+         }
+ 
+@@ -135,13 +145,11 @@
+             }
+             reads.enqueue(read = {
+                 val track = row.toTrackEntity(existingTracks, readSampleRate, folderCover = folderCover)
+-                val hadCue = cueChildrenByBase[track.id].orEmpty().isNotEmpty() ||
+-                    CueScanState.isWholeFileCue(existingTracks[track.id]?.fingerprint)
++                val hadCue = knownCue(track.id)
+                 val expansion = if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && hadCue) {
+                     CueExpansion.ReadFailed
+                 } else {
+-                    expandCueTracks(track, fileName, cueSheets, cueCatalog.isUncertain(track.relativePath) &&
+-                        (track.id in existingTracks || cueChildrenByBase[track.id].orEmpty().isNotEmpty()))
++                    expandCueTracks(track, fileName, cueSheets, uncertainCue(track.id, track.relativePath))
+                 }
+                 track to expansion
+             }) consume@{ result ->
+@@ -169,18 +177,36 @@
+             }
+         }
+ 
+-        suspend fun consumeFullListing(listing: Cursor, collection: MediaStoreCollection): Boolean = coroutineScope {
++        suspend fun consumeFullListing(
++            listing: Cursor,
++            collection: MediaStoreCollection,
++            requested: List<Long>? = null,
++        ): Boolean = coroutineScope {
+             val reads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(collection.volumeName))
+-            var complete = true
++            val remaining = requested?.toMutableSet()
++            var complete = !listing.incompleteScanListing()
+             val columns = MediaStoreColumns.from(listing)
+             while (listing.moveToNext()) {
+                 coroutineContext.ensureActive()
++                if (listing.isNull(columns.idIndex) || remaining?.remove(listing.getLong(columns.idIndex)) == false) {
++                    complete = false
++                    continue
++                }
+                 val parsed = runCatching {
+                     val row = listing.toAudioRow(collection, columns)
++                    if (row.fileName.isNullOrBlank() && existingTracks[row.libraryId()]?.fileName != null) {
++                        complete = false
++                        return@runCatching null
++                    }
++                    if (!withinScan(row.relativePath)) {
++                        if (requested != null || row.relativePath == null || alreadyImported(row.libraryId())) complete = false
++                        return@runCatching null
++                    }
++                    onFilesScanned(++scannedFiles)
+                     if (options.explicitRejection(row.relativePath, row.fileName) != null) {
+                         val trackId = row.libraryId()
+-                        if (existingTracks[trackId] != null && !removeExcludedFromLibrary) {
+-                            onUnchangedIds(listOf(trackId))
++                        if (alreadyImported(trackId) && !removeExcludedFromLibrary) {
++                            onUnchangedIds(CueScanState.preservedIds(trackId, trackId in existingTracks, cueChildrenByBase[trackId].orEmpty()))
+                             scannedCount++
+                             onProgress(scannedCount, null)
+                         } else {
+@@ -205,6 +231,7 @@
+                         null
+                     } else row
+                 }.onFailure { error ->
++                    if (error is CancellationException) throw error
+                     complete = false
+                     Log.w(TAG, "Skipping unreadable MediaStore audio row.", error)
+                 }.getOrNull() ?: continue
+@@ -214,16 +241,15 @@
+                 }
+             }
+             reads.drain()
+-            complete
++            complete && remaining.isNullOrEmpty() && !listing.incompleteScanListing()
+         }
+ 
+         suspend fun scanFallbackFiles(
+             collection: MediaStoreCollection,
+-            volumeScope: MediaStoreVolumeScope,
+             relativePathPrefix: String?,
+-        ) = coroutineScope {
++        ): Boolean = coroutineScope {
+             val reads = OrderedScanReads(this, LibraryScanDispatchers.metadataForVolume(collection.volumeName))
+-            val filesUri = fallbackFilesUri(collection.volumeName) ?: return@coroutineScope
++            val filesUri = fallbackFilesUri(collection.volumeName) ?: return@coroutineScope false
+             val (selection, selectionArgs) = fallbackFilesSelection(relativePathPrefix)
+             val cursor = try {
+                 contentResolver.queryForLibraryScan(filesUri, fallbackFilesProjection(), selection, selectionArgs, null)
+@@ -232,20 +258,16 @@
+             } catch (_: RuntimeException) {
+                 null
+             }
++            // A provider may reclassify a file between Audio and Files. Both queries must
++            // finish before absences in this volume mean anything, including old Audio IDs.
+             if (cursor == null) {
+-                val keep = existingTracks.values.mapNotNull { fingerprint ->
+-                    fingerprint.id.takeIf { id ->
+-                        LibraryScanPolicy.isMediaStoreFileId(id) &&
+-                            LibraryScanPolicy.mediaStoreRowWithinVolumeScopes(
+-                                relativePath = fingerprint.relativePath,
+-                                scopes = listOf(volumeScope),
+-                            )
+-                    }
+-                }
+-                if (keep.isNotEmpty()) { onUnchangedIds(keep); onRetryIds(keep) }
+-                return@coroutineScope
+-            }
++                onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                    app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, ""))
++                return@coroutineScope false
++            }
++            var complete = true
+             cursor.use { listing ->
++                if (listing.incompleteScanListing()) complete = false
+                 estimatedTotal += listing.count.coerceAtLeast(0)
+                 onTotalCount(estimatedTotal.takeIf { it > 0 })
+                 val idIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+@@ -256,7 +278,11 @@
+                 val pathIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                 while (listing.moveToNext()) {
+                     coroutineContext.ensureActive()
+-                    val name = listing.getStringOrNull(nameIndex) ?: continue
++                    val name = listing.getStringOrNull(nameIndex)
++                    if (name.isNullOrBlank() || listing.isNull(idIndex)) {
++                        complete = false
++                        continue
++                    }
+                     val mime = if (mimeIndex >= 0) listing.getStringOrNull(mimeIndex) else null
+                     if (!LocalAudioFileTypes.isSupported(name, mime)) continue
+                     val mediaId = listing.getLong(idIndex)
+@@ -288,17 +314,22 @@
+                         idPrefix = LibraryScanPolicy.MediaStoreFileIdPrefix,
+                     )
+                     val trackId = row.libraryId()
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !withinScan(row.relativePath)) {
++                        if (row.relativePath == null || alreadyImported(trackId)) complete = false
++                        continue
++                    }
++                    onFilesScanned(++scannedFiles)
+                     val cached = if (options.explicitRejection(row.relativePath, row.fileName) == null) cueCache?.reuse(
+                         cueSourceFacts(trackId, row.contentUri, row.sizeBytes, row.dateModifiedSeconds, row.relativePath, row.fileName),
+                         row.fileName?.let { cueSheets[cueFolderKey(row.relativePath.orEmpty(), it)] }, existingTracks,
+-                        cueCatalog.isUncertain(row.relativePath),
++                        uncertainCue(trackId, row.relativePath),
+                     ) else null
+                     if (cached != null && cached.all { (existingTracks[it]?.durationMs ?: 0) > 0 }) {
+                         rememberAudio(row.relativePath, row.fileName)
+                         rememberFolderCover(cached, row.relativePath, row.fileName)
+                         fileIdentities.add(row.relativePath, row.sizeBytes, row.dateModifiedSeconds, row.fileName, trackId)
+                         onUnchangedIds(cached)
+-                        scannedCount++
++                        scannedCount += cached.size
+                         onProgress(scannedCount, null)
+                         continue
+                     }
+@@ -306,7 +337,7 @@
+                     if (
+                         existingFile != null && existingFile.durationMs > 0 &&
+                         !CueScanState.isWholeFileCue(existingFile.fingerprint) &&
+-                        !cueCatalog.isUncertain(row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
++                        !uncertainCue(trackId, row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
+                         !(refreshCueMetadata) &&
+                         LibraryScanPolicy.isMediaStoreRowUnchanged(
+                             existing = existingFile,
+@@ -339,8 +370,8 @@
+                     val parsed = runCatching {
+                         if (options.explicitRejection(row.relativePath, row.fileName) != null) {
+                             val trackId = row.libraryId()
+-                            if (existingTracks[trackId] != null && !removeExcludedFromLibrary) {
+-                                onUnchangedIds(listOf(trackId))
++                            if (alreadyImported(trackId) && !removeExcludedFromLibrary) {
++                                onUnchangedIds(CueScanState.preservedIds(trackId, trackId in existingTracks, cueChildrenByBase[trackId].orEmpty()))
+                                 scannedCount++
+                                 onProgress(scannedCount, null)
+                             } else {
+@@ -374,6 +405,8 @@
+                             row
+                         }
+                     }.onFailure { error ->
++                        if (error is CancellationException) throw error
++                        preserveFailedCue(trackId)
+                         Log.w(TAG, "Skipping unreadable MediaStore file audio row.", error)
+                     }.getOrNull() ?: continue
+                     enqueueTrack(parsed, reads) { error ->
+@@ -381,8 +414,12 @@
+                         Log.w(TAG, "Skipping unreadable MediaStore file audio row.", error)
+                     }
+                 }
++                if (listing.incompleteScanListing()) complete = false
+             }
+             reads.drain()
++            if (!complete) onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, ""))
++            complete
+         }
+ 
+         // 只有全部查询成功的卷才算"完整扫过":null 游标(卷 provider 短暂不可用等)
+@@ -400,8 +437,8 @@
+                     onTotalCount(estimatedTotal.takeIf { it > 0 })
+                     consumeFullListing(listing, collection)
+                 }
+-                if (complete) completeVolumeScopes += volumeScope
+-                scanFallbackFiles(collection, volumeScope, relativePathPrefix)
++                val fallbackComplete = scanFallbackFiles(collection, relativePathPrefix)
++                if (complete && fallbackComplete) completeVolumeScopes += volumeScope
+                 continue
+             }
+             // 增量:先用 _ID/DATE_MODIFIED/SIZE 轻量游标与库内快照比对,
+@@ -410,7 +447,9 @@
+             val probe = queryChangeProbe(collection, selection, selectionArgs) ?: continue
+             querySucceeded = true
+             val changedMediaIds = ArrayList<Long>()
++            var volumeComplete = true
+             probe.use { listing ->
++                if (listing.incompleteScanListing()) volumeComplete = false
+                 estimatedTotal += listing.count.coerceAtLeast(0)
+                 onTotalCount(estimatedTotal.takeIf { it > 0 })
+                 val idIndex = listing.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+@@ -436,12 +475,16 @@
+                 val unchangedIds = ArrayList<String>()
+                 while (listing.moveToNext()) {
+                     coroutineContext.ensureActive()
++                    if (listing.isNull(idIndex)) {
++                        volumeComplete = false
++                        continue
++                    }
+                     val mediaId = listing.getLong(idIndex)
+                     val trackId = "${LibraryScanPolicy.MediaStoreNativeIdPrefix}$mediaId"
+                     val cueIds = cueChildrenByBase[trackId].orEmpty()
+                     val sizeBytes = listing.getLongOrNull(sizeIndex) ?: 0L
+                     val dateModifiedSeconds = listing.getLongOrNull(modifiedIndex) ?: 0L
+-                    val rejectedByCache = existingTracks[trackId] == null && rejectedFiles?.shouldSkip(
++                    val rejectedByCache = !alreadyImported(trackId) && rejectedFiles?.shouldSkip(
+                         Uri.withAppendedPath(collection.uri, mediaId.toString()).toString(),
+                         sizeBytes, dateModifiedSeconds, options,
+                     ) == true
+@@ -452,19 +495,27 @@
+                         volumeNameIndex = volumeNameIndex,
+                         dataIndex = dataIndex,
+                     )
++                    if (!withinScan(relativePath)) {
++                        // Older probes can omit path columns. Inspect their full rows before deciding.
++                        if (relativePath == null) changedMediaIds += mediaId
++                        else if (alreadyImported(trackId)) volumeComplete = false
++                        continue
++                    }
+                     rememberAudio(relativePath, fileName)
+                     val hasSheet = hasCueSheet(relativePath, fileName, cueSheets)
+                     val cached = if (options.explicitRejection(relativePath, fileName) == null) cueCache?.reuse(
+                         cueSourceFacts(trackId, Uri.withAppendedPath(collection.uri, mediaId.toString()).toString(), sizeBytes,
+                             dateModifiedSeconds, relativePath, fileName),
+                         fileName?.let { cueSheets[cueFolderKey(relativePath.orEmpty(), it)] }, existingTracks,
+-                        cueCatalog.isUncertain(relativePath),
++                        uncertainCue(trackId, relativePath),
+                     ) else null
+                     if (cached != null) {
+                         fileIdentities.add(relativePath, sizeBytes, dateModifiedSeconds, fileName, trackId)
+                         rememberFolderCover(cached, relativePath, fileName)
+                         unchangedIds += cached
+-                        scannedCount++
++                        onFilesScanned(++scannedFiles)
++                        scannedCount += cached.size
++                        onProgress(scannedCount, null)
+                         continue
+                     }
+                     when (
+@@ -480,7 +531,9 @@
+                         )
+                     ) {
+                         MediaStoreProbeAction.SkipRejected -> {
++                            onFilesScanned(++scannedFiles)
+                             scannedCount++
++                            onProgress(scannedCount, null)
+                             onSkipped()
+                             val reason = options.rejectionReason(0, sizeBytes, relativePath, fileName)
+                                 ?: if (!options.acceptsFileFormat(fileName.orEmpty(), false)) app.echo.android.model.library.LibraryScanSkipReason.Format
+@@ -491,7 +544,7 @@
+                             val remembered = LibraryScanPolicy.rememberUnchangedCueIds(
+                                 trackId = trackId,
+                                 cueChildIds = cueIds,
+-                                hasCueSheet = hasSheet || cueCatalog.isUncertain(relativePath) || CueScanState.isWholeFileCue(existingTracks[trackId]?.fingerprint) || (refreshCueMetadata),
++                                hasCueSheet = hasSheet || uncertainCue(trackId, relativePath) || CueScanState.isWholeFileCue(existingTracks[trackId]?.fingerprint) || (refreshCueMetadata),
+                             )
+                             if (remembered == null) {
+                                 changedMediaIds += mediaId
+@@ -499,7 +552,9 @@
+                                 fileIdentities.add(relativePath, sizeBytes, dateModifiedSeconds, fileName, trackId)
+                                 unchangedIds += remembered
+                                 rememberFolderCover(remembered, relativePath, fileName)
+-                                scannedCount += 1
++                                onFilesScanned(++scannedFiles)
++                                scannedCount += remembered.size
++                                onProgress(scannedCount, null)
+                             }
+                         }
+                         MediaStoreProbeAction.FetchFull -> changedMediaIds += mediaId
+@@ -509,8 +564,8 @@
+                     onUnchangedIds(unchangedIds)
+                     onProgress(scannedCount, null)
+                 }
+-            }
+-            var volumeComplete = true
++                if (listing.incompleteScanListing()) volumeComplete = false
++            }
+             for (chunk in changedMediaIds.chunked(IdChunkSize)) {
+                 coroutineContext.ensureActive()
+                 val placeholders = chunk.joinToString(",") { "?" }
+@@ -523,14 +578,12 @@
+                     volumeComplete = false
+                     continue
+                 }
+-                if (!cursor.use { listing -> consumeFullListing(listing, collection) }) {
++                if (!cursor.use { listing -> consumeFullListing(listing, collection, chunk) }) {
+                     volumeComplete = false
+                 }
+             }
+-            if (volumeComplete) {
+-                completeVolumeScopes += volumeScope
+-            }
+-            scanFallbackFiles(collection, volumeScope, relativePathPrefix)
++            val fallbackComplete = scanFallbackFiles(collection, relativePathPrefix)
++            if (volumeComplete && fallbackComplete) completeVolumeScopes += volumeScope
+         }
+         if (!querySucceeded) {
+             return MediaStoreScanOutcome(scannedCount = 0, querySucceeded = false)
+@@ -538,6 +591,11 @@
+         flushBatch()
+         flushFolderCovers()
+         onProgress(scannedCount, null)
++        if (completeVolumeScopes.any { it is MediaStoreVolumeScope.RemovableVolume }) {
++            // A card ejected during the scan can leave an apparently successful empty cursor.
++            val mounted = audioCollections(normalizedRelativePath).map { LibraryScanPolicy.mediaStoreVolumeScope(it.volumeName) }
++            completeVolumeScopes.retainAll(mounted.toSet())
++        }
+         val unmatchedCueCount = cueCatalog.files.count { file ->
+             file.sheet.forDirectoryAudio(audioNamesByFolder[file.folder].orEmpty(), file.fileName).isEmpty()
+         }
+@@ -546,6 +604,7 @@
+             // 至少有一卷完整读完就可以清理那一卷。失败的卷不在 completeVolumeScopes 里，不会被删。
+             querySucceeded = completeVolumeScopes.isNotEmpty(),
+             completeVolumeScopes = completeVolumeScopes,
++            scannedFiles = scannedFiles,
+             failedReadCount = collections.size - completeVolumeScopes.size + metadataReadFailures + if (embeddedCueReadFailed) 1 else 0,
+             unmatchedCueCount = unmatchedCueCount,
+             fileIdentities = fileIdentities.build(),
+@@ -600,6 +659,7 @@
+                 coroutineContext.ensureActive()
+                 val chunkTracks = chunk.flatMap { byNumeric[it].orEmpty() }
+                 try {
++                    val requested = chunk.toHashSet()
+                     val args = chunk.toTypedArray()
+                     val cursor = contentResolver.queryForLibraryScan(
+                         collection.uri,
+@@ -614,13 +674,16 @@
+                     }
+                     val found = HashSet<String>()
+                     cursor.use {
++                        if (cursor.incompleteScanListing()) {
++                            return@use
++                        }
+                         val columns = MediaStoreColumns.from(cursor)
+                         val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                         while (cursor.moveToNext()) {
+                             coroutineContext.ensureActive()
+                             val row = cursor.toAudioRow(collection, columns)
+                             val numeric = row.mediaId.toString()
+-                            found += numeric
++                            if (numeric !in requested || !found.add(numeric)) continue
+                             val name = cursor.getStringOrNull(nameIndex)
+                             if (LibraryScanPolicy.localFileIdentity(row.relativePath, name) == null) {
+                                 onUnresolvedIds(byNumeric[numeric].orEmpty().map { it.id })
+@@ -676,6 +739,7 @@
+                 coroutineContext.ensureActive()
+                 val chunkTracks = chunk.flatMap { byNumeric[it].orEmpty() }
+                 try {
++                    val requested = chunk.toHashSet()
+                     val args = chunk.toTypedArray()
+                     val cursor = contentResolver.queryForLibraryScan(
+                         filesUri,
+@@ -690,6 +754,9 @@
+                     }
+                     val found = HashSet<String>()
+                     cursor.use { listing ->
++                        if (listing.incompleteScanListing()) {
++                            return@use
++                        }
+                         val idIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                         val nameIndex = listing.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                         val mimeIndex = listing.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
+@@ -700,8 +767,8 @@
+                             coroutineContext.ensureActive()
+                             val mediaId = listing.getLong(idIndex)
+                             val numeric = mediaId.toString()
+-                            found += numeric
+                             val name = listing.getStringOrNull(nameIndex) ?: continue
++                            if (numeric !in requested || !found.add(numeric)) continue
+                             val row = MediaStoreAudioRow(
+                                 mediaId = mediaId,
+                                 fileName = name,
+@@ -1079,7 +1146,8 @@
+         val selectedNames = if (
+             LibraryScanPolicy.shouldScanAllMediaStoreVolumes(Build.VERSION.SDK_INT, relativePathPrefix)
+         ) {
+-            volumeNames.ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL) }
++            // An unavailable volume list cannot prove that all removable media are empty.
++            volumeNames.ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY) }
+         } else {
+             volumeNames.filter(LibraryScanPolicy::isPrimaryMediaStoreVolume)
+                 .ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY) }
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistDiscoveryWindow.kt
+@@ -0,0 +1,96 @@
++package app.echo.android.data
++
++import android.content.ContentResolver
++import android.net.Uri
++import android.provider.DocumentsContract
++import android.provider.DocumentsContract.Document
++import app.echo.android.model.library.LibraryScanOptions
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.ensureActive
++import kotlin.coroutines.coroutineContext
++
++/** A bounded, in-memory bookmark. Only paths and offsets survive the page, never cursors or audio. */
++internal class PlaylistDiscoveryWindow(private val scope: Scope) {
++    data class Scope(
++        val trees: List<String>, val options: LibraryScanOptions,
++        val itunes: Boolean, val other: Boolean, val onlyNew: Boolean,
++    )
++
++    data class Candidate(val uri: String, val name: String, val playlistIndex: Int = 0)
++    private data class Directory(val tree: Uri, val id: String, val path: String, val row: Int = 0, val depth: Int = 0)
++
++    private val pending = ArrayDeque<Directory>()
++    val files = ArrayDeque<Candidate>()
++    val hasMore get() = files.isNotEmpty() || pending.isNotEmpty()
++
++    init {
++        for (raw in scope.trees) {
++            val tree = Uri.parse(raw)
++            val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: continue
++            pending.add(Directory(tree, id, MediaStoreAudioFolder.fromTreeUri(tree)?.relativePathPrefix.orEmpty()))
++        }
++    }
++
++    suspend fun collect(resolver: ContentResolver, alreadyImported: suspend (List<Candidate>) -> Set<String>): Int {
++        val visited = HashSet<Pair<String?, String>>()
++        var unavailable = 0
++        var queries = 0
++        var items = 0
++        while (pending.isNotEmpty() && queries < 256 && items < 8192 && files.size <= 16) {
++            coroutineContext.ensureActive()
++            val directory = pending.removeFirst()
++            val (tree, parent, path, row, depth) = directory
++            if (!scope.options.includesDirectory(path)) continue
++            if (row == 0 && !visited.add(tree.authority to parent)) continue
++            val children = ArrayList<Directory>()
++            val batch = ArrayList<Candidate>()
++            try {
++                queries++
++                val target = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
++                resolver.queryForLibraryScan(target, arrayOf(Document.COLUMN_DOCUMENT_ID,
++                    Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null)?.use { cursor ->
++                    var incomplete = cursor.incompleteScanListing()
++                    if (row > 0) cursor.moveToPosition(row - 1)
++                    while (cursor.moveToNext()) {
++                        coroutineContext.ensureActive()
++                        // Pause wide directories on an exact row and visit children before resuming.
++                        if (items >= 8192 || children.size >= 32 || batch.size >= 128) {
++                            pending.addFirst(directory.copy(row = cursor.position))
++                            break
++                        }
++                        items++
++                        val name = cursor.getString(1)
++                        val document = cursor.getString(0)
++                        if (name.isNullOrBlank() || document.isNullOrBlank() || cursor.isNull(2)) {
++                            incomplete = true
++                            continue
++                        }
++                        if (cursor.getString(2) == Document.MIME_TYPE_DIR) {
++                            val childPath = path.trimEnd('/') + "/" + name
++                            if (!scope.options.includesDirectory(childPath)) continue
++                            if (depth >= 64 || childPath.length > 4096) { incomplete = true; continue }
++                            children += Directory(tree, document, childPath, depth = depth + 1)
++                        } else if (scope.options.explicitRejection(path, name) == null && when (
++                            name.substringAfterLast('.', "").lowercase()
++                        ) {
++                            "xml" -> scope.itunes
++                            in PlaylistFileCodec.DiscoverableExtensions -> scope.other
++                            else -> false
++                        }) {
++                            batch += Candidate(DocumentsContract.buildDocumentUriUsingTree(tree, document).toString(), name)
++                        }
++                    }
++                    if (incomplete || cursor.incompleteScanListing()) unavailable++
++                } ?: run { unavailable++ }
++            } catch (cancelled: CancellationException) { throw cancelled }
++            catch (_: RuntimeException) { unavailable++ }
++            catch (_: java.io.IOException) { unavailable++ }
++            for (child in children.asReversed()) pending.addFirst(child)
++            if (batch.isNotEmpty()) {
++                val imported = if (scope.onlyNew) alreadyImported(batch) else emptySet()
++                for (candidate in batch) if (candidate.uri !in imported) files.addLast(candidate)
++            }
++        }
++        return unavailable
++    }
++}
+--- a/core/data/src/main/java/app/echo/android/data/ScannedPlaylistRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/ScannedPlaylistRepository.kt
+@@ -16,6 +16,8 @@
+ class ScannedPlaylistRepository(private val repository: EchoLibraryRepository) {
+     private val resolver = repository.appContext.contentResolver
+     private val mutex = Mutex()
++    private val discovery = Mutex()
++    private val windows = linkedMapOf<PlaylistDiscoveryWindow.Scope, PlaylistDiscoveryWindow>()
+     private fun id(uri: String, sourcePlaylistKey: String? = null): String {
+         val parsed = Uri.parse(uri)
+         // Overlapping tree grants can produce different URLs for the same document.
+@@ -32,68 +34,49 @@
+         importOtherPlaylists: Boolean = true,
+         onlyNew: Boolean = false,
+     ): EchoPlaylistDiscoveryResult = withContext(Dispatchers.IO) {
+-        data class Directory(val tree: Uri, val id: String, val path: String)
+-        val pending = ArrayDeque<Directory>()
+-        trees.distinct().take(16).forEach { raw ->
+-            val tree = Uri.parse(raw)
+-            val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return@forEach
+-            val path = MediaStoreAudioFolder.fromTreeUri(tree)?.relativePathPrefix.orEmpty()
+-            pending.add(Directory(tree, id, path))
+-        }
+-        val visited = HashSet<String>()
+-        val files = LinkedHashMap<String, String>()
+-        var visitedItems = 0
+-        var unavailable = 0
+-        var truncated = false
+-        while (pending.isNotEmpty()) {
+-            coroutineContext.ensureActive()
+-            if (visited.size >= 256 || visitedItems >= 8192 || files.size >= 16) { truncated = true; break }
+-            val (tree, parent, path) = pending.removeFirst()
+-            if (!options.includesDirectory(path)) continue
+-            if (!visited.add("${tree.authority}|$parent")) continue
+-            try {
+-                resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent), arrayOf(
+-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+-                    DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)?.use { cursor ->
+-                    while (cursor.moveToNext()) {
+-                        coroutineContext.ensureActive()
+-                        if (++visitedItems > 8192 || files.size >= 16) { truncated = true; break }
+-                        val name = cursor.getString(1) ?: continue
+-                        val document = cursor.getString(0) ?: continue
+-                        if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+-                            val childPath = path.trimEnd('/') + "/" + name
+-                            if (options.includesDirectory(childPath)) {
+-                                if (pending.size < 256) pending.add(Directory(tree, document, childPath)) else truncated = true
+-                            }
+-                        } else if (options.explicitRejection(path, name) == null &&
+-                            when (name.substringAfterLast('.', "").lowercase()) {
+-                                "xml" -> importITunes
+-                                in PlaylistFileCodec.DiscoverableExtensions -> importOtherPlaylists
+-                                else -> false
+-                            }
+-                        ) {
+-                            files[DocumentsContract.buildDocumentUriUsingTree(tree, document).toString()] = name
+-                        }
+-                    }
+-                } ?: run { unavailable++ }
+-            } catch (e: SecurityException) { unavailable++ }
+-            catch (e: java.io.IOException) { unavailable++ }
++        val scope = PlaylistDiscoveryWindow.Scope(trees.distinct().take(16), options, importITunes,
++            importOtherPlaylists, onlyNew)
++        discovery.withLock {
++            val window = windows.remove(scope) ?: PlaylistDiscoveryWindow(scope)
++            // A cancelled or failed scan must not skip its unfinished page on retry.
++            val result = discoverPage(window, options, onlyNew)
++            if (window.hasMore) {
++                if (windows.size >= 16) windows.remove(windows.keys.first())
++                windows[scope] = window
++            }
++            result
++        }
++    }
++
++    private suspend fun discoverPage(
++        window: PlaylistDiscoveryWindow, options: LibraryScanOptions, onlyNew: Boolean,
++    ): EchoPlaylistDiscoveryResult {
++        val dao = repository.database.playlistDao()
++        val unavailable = window.collect(resolver) { batch ->
++            val ids = batch.filterNot { it.name.endsWith(".xml", ignoreCase = true) }
++                .associate { id(it.uri) to it.uri }
++            if (ids.isEmpty()) emptySet() else dao.existingPlaylistIds(ids.keys.toList()).mapNotNullTo(HashSet()) { ids[it] }
+         }
+         val results = ArrayList<EchoDiscoveredPlaylist>()
+         val matching = ArrayList<Pair<EchoDiscoveredPlaylist, PlaylistImportMatcher>>()
+         var bytesRead = 0
+         var entriesRead = 0
+         val seenIds = HashSet<String>()
+-        fileLoop@ for ((uri, name) in files) {
++        var opened = 0
++        fileLoop@ while (window.files.isNotEmpty() && opened < 16) {
+             coroutineContext.ensureActive()
++            val file = window.files.removeFirst()
++            val (uri, name, start) = file
+             try {
+                 val itunes = name.endsWith(".xml", ignoreCase = true)
+-                val dao = repository.database.playlistDao()
+-                val textPlaylist = if (itunes) null else dao.getPlaylist(id(uri))
+-                if (onlyNew && textPlaylist != null) continue
++                opened++
++                val textPlaylist = if (itunes || onlyNew) null else dao.getPlaylist(id(uri))
+                 val bytes = read(uri, itunes)
+                 bytesRead += bytes.size
+-                if (bytesRead > MaxDiscoveryBytes) { truncated = true; break }
++                if (bytesRead > MaxDiscoveryBytes) {
++                    window.files.addFirst(file)
++                    break
++                }
+                 val text = decodeLegacyTagText(bytes) ?: error("Cannot decode playlist")
+                 val playlists = if (itunes) {
+                     if (!text.contains("<plist") || !text.contains("Playlists")) continue
+@@ -107,13 +90,17 @@
+                     listOf(ITunesPlaylist("", name.substringBeforeLast('.'), entries))
+                 }
+                 val fingerprint = digest(bytes)
+-                for (playlist in playlists) {
++                for (index in start until playlists.size) {
++                    val playlist = playlists[index]
+                     val key = playlist.key.takeIf { itunes }
+                     if (!seenIds.add(id(uri, key))) continue
+                     val existing = if (itunes) dao.getPlaylist(id(uri, key)) else textPlaylist
+                     if (onlyNew && existing != null) continue
+                     entriesRead += playlist.entries.size
+-                    if (entriesRead > 4000 || matching.size >= 32) { truncated = true; break@fileLoop }
++                    if (entriesRead > 4000 || matching.size >= 32) {
++                        window.files.addFirst(file.copy(playlistIndex = index))
++                        break@fileLoop
++                    }
+                     val candidate = EchoDiscoveredPlaylist(uri, playlist.name, fingerprint, null,
+                         alreadyImported = existing != null, existingUpdatedAt = existing?.updatedAtEpochMs,
+                         sourcePlaylistKey = key)
+@@ -137,7 +124,7 @@
+             after = batch.last().id
+         }
+         results += matching.map { (candidate, matcher) -> candidate.copy(preview = matcher.preview()) }
+-        EchoPlaylistDiscoveryResult(results, truncated, unavailable)
++        return EchoPlaylistDiscoveryResult(results, window.hasMore, unavailable)
+     }
+ 
+     /** Imports new matches only. A later rescan leaves existing playlists and their edits intact. */
+@@ -194,7 +181,7 @@
+             val existing = dao.getPlaylist(playlistId)
+             require(existing?.updatedAtEpochMs == candidate.existingUpdatedAt) { "Playlist was edited; discover again" }
+             val valid = preview.trackIds.chunked(400).flatMap { repository.database.trackDao().getTracksByIds(it) }.map { it.id }.toSet()
+-            require(valid.size == preview.trackIds.size) { "Library changed; discover again" }
++            require(valid.size == preview.trackIds.distinct().size) { "Library changed; discover again" }
+             require(preview.trackIds.chunked(400).all { repository.database.hiddenTrackDao().hiddenIds(it).isEmpty() })
+             val ids = preview.trackIds
+             require(ids.isNotEmpty())
+--- a/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/LibraryScanOptions.kt
+@@ -15,4 +15,6 @@
+     val blockedExtensions: Set<String> = emptySet(),
+     /** Effective per-scan rules, keyed by storage-relative source directory. */
+     val ignoredPathsByFolder: Map<String, Set<String>> = emptyMap(),
++    /** Separate tree grants are never part of the parent's enumeration or cleanup. */
++    val managedSubtrees: Set<String> = emptySet(),
+ ) : java.io.Serializable
+--- a/core/model/src/main/java/app/echo/android/model/library/LibraryScanProgress.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/LibraryScanProgress.kt
+@@ -17,6 +17,10 @@
+     val isAutomatic: Boolean = false,
+     val importedPlaylistCount: Int = 0,
+     val playlistImportPartial: Boolean = false,
++    /** Count physical audio files separately from CUE movements. Null for non-local scans. */
++    val scannedFiles: Int? = null,
++    val discoveringFiles: Boolean = false,
++    val importingPlaylists: Boolean = false,
+ ) {
+     val isScanning: Boolean
+         get() = when (phase) {

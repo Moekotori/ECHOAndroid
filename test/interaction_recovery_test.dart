@@ -64,7 +64,7 @@ void main() {
     m.setMockMethodCallHandler(p, (c) async => null);
     m.setMockMethodCallHandler(lib, (c) async {
       calls?.add(c.method);
-      if (c.method == 'tracks')
+      if (c.method == 'tracks') {
         return {
           'totalCount': count,
           'nextOffset': null,
@@ -80,14 +80,29 @@ void main() {
               },
           ],
         };
-      if (c.method == 'scanLibrary')
+      }
+      if (c.method == 'scanLibrary') {
         throw PlatformException(code: 'audioPermission');
+      }
       if (c.method == 'requestAudioAccess') return false;
+      if (c.method == 'readTrackTags') {
+        return {
+          'title': 'Song',
+          'artist': 'Artist',
+          'album': 'Album',
+          'canEdit': true,
+        };
+      }
+      if (c.method == 'saveTrackTags' && c.arguments['trackId'] == 's1') {
+        throw PlatformException(code: 'permissionDenied');
+      }
       if (c.method == 'hasAudioAccess') return true;
-      if (c.method == 'searchTrackWindow')
+      if (c.method == 'searchTrackWindow') {
         return {'tracks': [], 'totalCount': 0};
-      if (c.method == 'searchAlbumWindow')
+      }
+      if (c.method == 'searchAlbumWindow') {
         return {'albums': [], 'totalCount': 0};
+      }
       if (c.method == 'collection') return {'entries': [], 'total': 0};
       if (c.method == 'searchMoments' || c.method == 'searchHistory') return [];
       return null;
@@ -180,7 +195,8 @@ void main() {
   });
 
   testWidgets('取消批量标签编辑保留多选，部分写入后只去掉成功曲目', (t) async {
-    await library(t, count: 5);
+    final calls = <String>[];
+    await library(t, count: 5, calls: calls);
     await t.longPress(find.text('Song 0'));
     await t.pumpAndSettle();
     await t.tap(find.text('Song 1'));
@@ -197,16 +213,33 @@ void main() {
     expect(selected(), 2);
     await t.tap(find.bySemanticsLabel('编辑标签').first);
     await t.pumpAndSettle();
-    t.widget<LibraryTagBatch>(find.byType(LibraryTagBatch)).onApplied!({'s0'});
+    await t.enterText(find.byType(TextField).first, 'New artist');
+    await t.pump();
+    await t.tap(find.widgetWithText(FilledButton, '核对改动'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(FilledButton, '保存'));
+    await t.pumpAndSettle();
+    expect(calls.where((m) => m == 'saveTrackTags'), hasLength(2));
+    expect(find.widgetWithText(FilledButton, '重试'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(selected(), 1);
+    await t.tap(find.bySemanticsLabel('编辑标签').first);
+    await t.pumpAndSettle();
+    expect(
+      t.widget<LibraryTagBatch>(find.byType(LibraryTagBatch)).tracks.single.id,
+      's1',
+    );
   });
   testWidgets('编辑歌词保留翻译、逐字时间和背景人声，保存失败留在编辑器', (t) async {
     await size(t);
     final m = t.binding.defaultBinaryMessenger;
     Map? sent;
+    var failRead = true;
     var fail = true;
+    var restored = 0;
     addTearDown(() => m.setMockMethodCallHandler(lib, null));
     final preview = {
       'format': 'ttml',
@@ -236,15 +269,22 @@ void main() {
       ],
     };
     m.setMockMethodCallHandler(lib, (c) async {
-      if (c.method == 'lyricsSelection')
+      if (c.method == 'lyricsSelection') {
+        if (failRead) throw PlatformException(code: 'readFailed');
         return {
           'name': 'Lyrics.json',
           'text': 'sample',
           'lossy': false,
           'preview': preview,
         };
+      }
       if (c.method == 'echoLinkLocalSync') return '{"offsetMs":0}';
       if (c.method == 'previewLyrics') return preview;
+      if (c.method == 'hasPreviousLyrics') return sent != null;
+      if (c.method == 'restorePreviousLyrics') {
+        expect(c.arguments['trackId'], 's');
+        restored++;
+      }
       if (c.method == 'saveLyricsSelection') {
         if (fail) throw PlatformException(code: 'writeFailed');
         sent = c.arguments as Map;
@@ -270,6 +310,11 @@ void main() {
     );
     await t.pumpAndSettle();
     await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    expect(find.text('编辑歌词与打轴'), findsNothing);
+    expect(find.textContaining('原歌词读取失败'), findsOneWidget);
+    failRead = false;
+    await t.tap(find.text('重试'));
     await t.pumpAndSettle();
     await t.tap(find.text('编辑歌词与打轴'));
     await t.pump();
@@ -303,6 +348,14 @@ void main() {
     expect(lines.first['words'].last['start'], 1500);
     expect(lines.last['background'], true);
     expect(find.byType(EditableText), findsNothing);
+    await t.tap(find.text('open'));
+    await step(t);
+    await t.tap(find.text('恢复上版歌词'));
+    await step(t);
+    expect(restored, 0);
+    await t.tap(find.widgetWithText(FilledButton, '恢复上版歌词'));
+    await step(t);
+    expect(restored, 1);
   });
   testWidgets('内嵌歌词返回可继续编辑、保留到标签草稿', (t) async {
     await size(t);
@@ -426,6 +479,34 @@ void main() {
     await step(t);
   }
 
+  testWidgets('本机没有歌曲时也能切回电脑，点空播放条仍可挑歌', (t) async {
+    await size(t);
+    final player = PlayerController();
+    addTearDown(player.dispose);
+    var choices = 0, browses = 0;
+    await t.pumpWidget(
+      PlayerScope(
+        player: player,
+        child: app(
+          MiniPlayer(
+            onOpen: () => fail('没有歌曲时不打开播放器'),
+            onQueue: null,
+            onChooseControls: () => choices++,
+            onBrowse: () => browses++,
+          ),
+        ),
+      ),
+    );
+    await step(t);
+    await t.tap(find.bySemanticsLabel('控制哪台设备').first);
+    await step(t);
+    expect(choices, 1);
+    expect(browses, 0);
+    await t.tap(find.text('选一首歌开始播放'));
+    await step(t);
+    expect(browses, 1);
+  });
+
   testWidgets('遥控条定位设备，本机点歌切回本机控制且不断开，能切回电脑', (t) async {
     await preview(t);
     final shell = t.widget<AppShell>(find.byType(AppShell));
@@ -469,10 +550,23 @@ void main() {
     expect(remote.connectedPlayback!.playing, previous);
     await t.tap(find.bySemanticsLabel('控制哪台设备').first);
     await step(t);
-    await t.tap(find.textContaining('MyGO · ').last);
+    expect(find.textContaining('已暂停 · $first'), findsOneWidget);
+    await t.tap(find.widgetWithText(ListTile, 'MyGO'));
     await step(t);
     expect(remote.remoteMode, true);
     expect(find.byType(RemoteMiniPlayer), findsOneWidget);
+    await t.binding.setSurfaceSize(const Size(1280, 800));
+    await step(t);
+    await t.tap(find.bySemanticsLabel('控制哪台设备').first);
+    await step(t);
+    await t.tap(find.widgetWithText(ListTile, '这台手机'));
+    await step(t);
+    expect(remote.remoteMode, false);
+    await t.tap(find.bySemanticsLabel('控制哪台设备').first);
+    await step(t);
+    await t.tap(find.widgetWithText(ListTile, 'MyGO'));
+    await step(t);
+    expect(remote.remoteMode, true);
   });
 
   testWidgets('首次播放手势说明可打开，之后可从播放设置查看', (t) async {
@@ -508,6 +602,11 @@ void main() {
     await t.dragFrom(const Offset(164, 510), const Offset(0, -234));
     await step(t);
     expect(dock.collapsed.value, true);
+    await t.tap(find.byType(MiniPlayer));
+    await step(t);
+    expect(find.bySemanticsLabel('播放设置'), findsWidgets);
+    await t.binding.handlePopRoute();
+    await step(t);
     await t.dragFrom(const Offset(164, 370), const Offset(0, 130));
     await step(t);
     expect(dock.collapsed.value, false);

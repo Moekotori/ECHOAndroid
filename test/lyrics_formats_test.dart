@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:echo_mobile/features/lyrics/formats/lyrics_parser.dart';
+import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/preview/sample_lyrics_formats.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,26 @@ void main() {
     );
     expect(elrc.format, LyricsFormat.enhancedLrc);
     expect(elrc.lines.single.words.map((w) => w.text).join(), '灯亮了');
+  });
+
+  test('LRC 和 YRC 还原 JSON 署名，纯署名不显示原始结构', () {
+    const credit = '{"t":250,"c":[{"tx":"作曲："},{"tx":"小云"}]}';
+    final plain = LyricsParser.parse(credit.replaceFirst('250', '-1'));
+    expect(plain.synced, isFalse);
+    expect(plain.lines.single.text, '作曲：小云');
+    final lrc = LyricsParser.parse('$credit\r[offset:100]\r[00:01.00]月');
+    expect(lrc.lines.map((l) => l.at), [ms(150), ms(900)]);
+    final song = LyricsParser.parse(
+      jsonEncode({
+        'yrc': {'lyric': '$credit\n[1000,500](1000,500,0)月'},
+        'tlyric': {'lyric': 'Moon'},
+      }),
+    );
+    expect(song.format, LyricsFormat.yrc);
+    expect(song.lines.map((l) => l.text), ['作曲：小云', '月']);
+    expect(song.lines.map((l) => l.translation), [null, 'Moon']);
+    expect(song.lines.last.words.single.start, ms(1000));
+    expect(LyricsParser.parse('$credit\n[00:00.25]月').lines.single.text, '月');
   });
 
   test('YRC 逐字为绝对时间', () {
@@ -149,6 +170,53 @@ void main() {
     expect(backing.speaker, 'v1');
   });
 
+  test('TTML 同时匹配 key 和 id，保留和声译文及注音语言', () {
+    final lines = LyricsParser.parse('''
+<t:tt xmlns:t="urn:ttml" xmlns:itunes="urn:itunes"><t:head><metadata>
+  <translations xml:lang="en"><text for="#K2">Moon<br/>rise</text><text for="L1">Sun</text></translations>
+  <romanizations><text target="L2"><span>tsu</span><span>ki</span></text></romanizations>
+  <translation xml:lang="fr"><text for="#B">Chœur</text></translation>
+</metadata></t:head><t:body>
+  <t:p xml:id="L1" begin="1.001s">日<span role="x-translation">太阳</span></t:p>
+  <t:p itunes:key="K2" xml:id="L2" end="5s" agent="singer">
+    <span begin="0s"/><span role="x-romanization" begin="0.1s">つき</span>
+    <span begin="2.001s">月</span><span xml:id="B" role="x-bg"><span begin="3s" end="4s">哦</span></span>
+    <span role="x-bg">和</span>
+  </t:p>
+</t:body></t:tt>''').lines;
+    expect(lines.map((l) => l.at.inMilliseconds), [1001, 2001, 2001, 3000]);
+    expect(lines.map((l) => l.text), ['日', '月', '和', '哦']);
+    expect(lines.first.translation, '太阳');
+    expect(lines.first.translationFor('en'), 'Sun');
+    expect(lines[1].translationFor('en'), 'Moon\nrise');
+    expect(lines[1].romanization, 'つき');
+    expect(lines[1].alternates.last.text, 'tsuki');
+    expect(lines[2].speaker, 'singer');
+    expect(lines[2].end, ms(5000));
+    expect(lines[3].end, ms(4000));
+    expect(lines[3].translation, 'Chœur');
+  });
+
+  test('TTML 无轴正文仍可读，和声不截断主唱', () {
+    final doc = LyricsParser.parse('''
+<tt><body>
+  <p><span role="x-bg" begin="1s" end="1.5s">A</span><span begin="2s">B</span>
+    <span role="x-bg"><span begin="3s" dur=".5s">C</span></span></p>
+  <p begin="5s">D</p>
+</body></tt>''');
+    final clock = LyricsClock(lines: doc.lines, position: () => ms(3200));
+    addTearDown(clock.dispose);
+    expect(clock.activeRows.value, {1, 2});
+    expect(clock.endOf(1), ms(5000));
+    expect(clock.endOf(2), ms(3500));
+    expect(clock.activeAt(ms(3500)), {1});
+    final plain = LyricsParser.parse(
+      '<tt><body><p>无轴</p><p>下句</p></body></tt>',
+    );
+    expect(plain.synced, isFalse);
+    expect(plain.lines.map((l) => l.text), ['无轴', '下句']);
+  });
+
   test('TTML 逐字、翻译，忽略缩进空白', () {
     const ttml = '''
 <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
@@ -225,6 +293,25 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\k40}灯{\\k50}亮{\\k60}了
     expect(p.lines.single.translation, 'Lights on');
   });
 
+  test('JSON 可读取 QRC 外壳、独立伴随轨和下划线时间字段', () {
+    final doc = LyricsParser.parse(
+      jsonEncode({
+        'qrc': '[1000,600]月(1000,600)',
+        'translationLyrics': '[00:01]Moon',
+        'romanizationLyrics': '[00:01]tsuki',
+      }),
+    );
+    expect(doc.format, LyricsFormat.qrc);
+    expect(doc.lines.single.translation, 'Moon');
+    expect(doc.lines.single.romanization, 'tsuki');
+    final array = LyricsParser.parse(
+      '''{"lyrics":[{"start_ms":1100,"end_ms":2000,
+      "words":[{"start_ms":1200,"end_ms":1900,"text":"月"}]}]}''',
+    );
+    expect(array.lines.single.at, ms(1100));
+    expect(array.lines.single.words.single.end, ms(1900));
+  });
+
   test('JSON 行列表与接口外壳', () {
     final rows = LyricsParser.parse(
       jsonEncode({
@@ -270,6 +357,31 @@ Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\k40}灯{\\k50}亮{\\k60}了
     expect(parsed.format, LyricsFormat.lrc);
     expect(parsed.lines.map((line) => line.text), ['A', 'B']);
     expect(parsed.lines.map((line) => line.translation), [null, '译文']);
+  });
+
+  test('JSON 偏移只应用一次，声部、假名和多语译文跟随原行', () {
+    final doc = LyricsParser.parse('''{"offsetMs":-100,"lines":[
+      {"timeMs":1000,"text":"月","kana":"つき","agentId":"v1","agentName":"Singer",
+       "alternateTexts":[{"role":"translation","text":"Moon","language":"en"}],
+       "words":[{"startMs":1000,"endMs":2200,"text":"月"}],
+       "backgroundVocals":[{"text":"和"},{"text":"哦","timeMs":1300,"endMs":1800}]},
+      {"timeMs":3000,"text":"夜"}
+    ]}''');
+    final lines = doc.lines;
+    expect(lines.map((l) => l.at.inMilliseconds), [900, 900, 1200, 2900]);
+    expect(lines.first.words.single.end, ms(2100));
+    expect(lines.first.pronunciation, 'つき');
+    expect(lines.first.translationFor('en'), 'Moon');
+    expect(lines[1].speaker, 'v1');
+    expect(lines[2].end, ms(1700));
+    final pasted = LyricsParser.parse('[ {"timeMs":1200,"text":"A"} ]');
+    expect(pasted.lines.single.at, ms(1200));
+    final saved = LyricsParser.parse(
+      '''{"offset":75,"lines":[
+      {"start":1000,"text":"A","alternates":[{"role":"translation","text":"甲"}]}]}''',
+    );
+    expect(saved.lines.single.at, ms(1000));
+    expect(saved.lines.single.translationFor(''), '甲');
   });
 
   test('JSON 保留无时间轴的正文和嵌套的和声', () {

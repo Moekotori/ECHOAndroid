@@ -7,6 +7,9 @@ import 'package:echo_mobile/features/connect/connected_device.dart';
 import 'package:echo_mobile/features/connect/pc_catalog_page.dart';
 import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/library/device_library_page.dart';
+import 'package:echo_mobile/features/library/device_playlist_actions.dart'
+    show localCollectionChanges;
+import 'package:echo_mobile/features/library/library_refresh.dart';
 import 'package:echo_mobile/features/library/library_tabs.dart';
 import 'package:echo_mobile/features/library/track_tile.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
@@ -227,6 +230,12 @@ void main() {
     int? currentIndex,
     PageMemory? memory,
     Future<int?> Function(MethodCall)? locate,
+    Future<void> Function(MethodCall)? beforeRead,
+    void Function(int)? cancelled,
+    ValueNotifier<bool>? visible,
+    bool root = false,
+    Object? Function(MethodCall)? onScan,
+    MockStreamHandlerEventSink? active,
     void Function(MockStreamHandlerEventSink)? onPlayback,
   }) async {
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -266,9 +275,17 @@ void main() {
     }
     final reads = <MethodCall>[];
     messenger.setMockMethodCallHandler(library, (call) async {
+      if (call.method == 'scanLibrary' || call.method == 'cancelScan') {
+        return onScan?.call(call);
+      }
       if (call.method == 'trackIndex') return locate?.call(call);
+      if (call.method == 'cancelSearchWindow') {
+        cancelled?.call(call.arguments['id'] as int);
+        return null;
+      }
       if (call.method != 'tracks') return null;
       reads.add(call);
+      if (beforeRead != null) await beforeRead(call);
       final args = call.arguments as Map;
       final start = args['offset'] as int;
       final limit = args['limit'] as int;
@@ -322,17 +339,229 @@ void main() {
         home: PageMemoryScope(
           memory: memory ?? PageMemory(),
           child: Scaffold(
-            body: DeviceLibraryPage(
-              library: LocalMusicLibrary.device!,
-              initialKind: LocalCollectionKind.songs,
+            body: Builder(
+              builder: (_) {
+                final page = DeviceLibraryPage(
+                  library: LocalMusicLibrary.device!,
+                  initialKind: root ? null : LocalCollectionKind.songs,
+                );
+                if (visible == null) return page;
+                return ValueListenableBuilder<bool>(
+                  valueListenable: visible,
+                  builder: (_, active, child) =>
+                      TickerMode(enabled: active, child: child!),
+                  child: page,
+                );
+              },
             ),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    return (reads: reads, commands: commands, progress: progress);
+    return (reads: reads, commands: commands, progress: active ?? progress);
   }
+
+  Map<String, Object?> scan(String id, String phase, {bool auto = false}) => {
+    'id': id,
+    'phase': phase,
+    'scannedCount': 9,
+    'insertedCount': 0,
+    'updatedCount': 0,
+    'deletedCount': 0,
+    'skippedCount': 0,
+    'unmatchedCueCount': 0,
+    'automatic': auto,
+  };
+
+  testWidgets('手动下拉可以接管自动扫描，取消只针对打开菜单时的任务', (tester) async {
+    final requests = <MethodCall>[];
+    final songs = await showSongs(
+      tester,
+      root: true,
+      onScan: (call) {
+        requests.add(call);
+        return call.method == 'cancelScan' ? true : scan('manual', 'preparing');
+      },
+    );
+    final l = tester.element(find.byType(DeviceLibraryPage)).l10n;
+    LibraryRefresh refresh() =>
+        tester.widget<LibraryRefresh>(find.byType(LibraryRefresh));
+    songs.progress.success(scan('auto', 'queryingMediaStore', auto: true));
+    await tester.pump();
+    await tester.pump();
+    await refresh().onRefresh!();
+    await tester.pump();
+    expect(requests.single.method, 'scanLibrary');
+    songs.progress.success(scan('manual', 'queryingMediaStore'));
+    await tester.pump();
+    await tester.pump();
+    expect(refresh().onRefresh, isNull);
+    await tester.tap(find.bySemanticsLabel(l.moreActions).first);
+    await tester.pumpAndSettle();
+    songs.progress.success(scan('manual', 'completed'));
+    await tester.pump();
+    songs.progress.success(scan('next', 'queryingMediaStore'));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.stop_rounded));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    await tester.tap(find.bySemanticsLabel(l.moreActions).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.stop_rounded));
+    await tester.pumpAndSettle();
+    expect(requests.last.method, 'cancelScan');
+    expect(requests.last.arguments, {'scanId': 'next'});
+  });
+
+  testWidgets('加入进行中的扫描立即显示当前进度，最后一个页面退出后清除快照', (tester) async {
+    const events = EventChannel('app.echo.platform/library/progress');
+    late MockStreamHandlerEventSink sink;
+    tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, target) {
+          sink = target;
+        },
+      ),
+    );
+    final library = LocalMusicLibrary.device!;
+    final existing = library.scanProgress.listen((_) {});
+    addTearDown(existing.cancel);
+    await tester.pump();
+    sink.success(scan('ongoing', 'queryingMediaStore'));
+    await tester.pump();
+    await showSongs(tester, root: true, active: sink);
+    final l = tester.element(find.byType(DeviceLibraryPage)).l10n;
+    expect(find.text(l.scanningTrackCount(9)), findsOneWidget);
+    final refresh = tester.widget<LibraryRefresh>(find.byType(LibraryRefresh));
+    expect(refresh.onRefresh, isNull);
+    await tester.pumpWidget(const SizedBox());
+    expect(library.activeScan?.id, 'ongoing');
+    unawaited(existing.cancel());
+    expect(library.activeScan, isNull);
+  });
+
+  testWidgets('隐藏曲库只记一次刷新，快速回滚不等旧窗口且忽略迟到的读取', (tester) async {
+    final memory = PageMemory()
+      ..setOffset('local/view/songs/songs/', TrackTile.extent * 1000);
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    final stale = Completer<void>();
+    final cancelled = <int>[];
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      memory: memory,
+      visible: visible,
+      cancelled: cancelled.add,
+      beforeRead: (call) async {
+        if (call.arguments['id'] != null && call.arguments['offset'] > 500) {
+          await stale.future;
+        }
+      },
+    );
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    visible.value = false;
+    await tester.pump();
+    for (var i = 0; i < 3; i++) {
+      localCollectionChanges.value++;
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    expect(songs.reads, hasLength(1));
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    expect(scroll.offset, TrackTile.extent * 1000);
+    songs.reads.clear();
+    for (final row in [700, 430, 100]) {
+      scroll.jumpTo(TrackTile.extent * row);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    expect(cancelled, [songs.reads.first.arguments['id']]);
+    expect(songs.reads.last.arguments['offset'], inInclusiveRange(35, 65));
+    expect(find.text('Song 100'), findsOneWidget);
+    expect(stale.isCompleted, isFalse);
+    stale.complete();
+    await tester.pumpAndSettle();
+    expect(scroll.offset, TrackTile.extent * 100);
+    expect(find.text('Song 100'), findsOneWidget);
+    await tester.tap(find.text('Song 100'));
+    await tester.pump();
+    final args = songs.commands.single.arguments as Map;
+    expect(args['trackIds'][args['startIndex']], 'song-100');
+    final end = args['continuation']['cursor'] as int;
+    expect((args['trackIds'] as List).last, 'song-${end - 1}');
+  });
+
+  testWidgets('曲库刷新在途时合并连续变更，隐藏后收到结果仅在恢复时重读一次', (tester) async {
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    final gate = Completer<void>();
+    var hold = false;
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 800,
+      visible: visible,
+      beforeRead: (call) async {
+        if (hold) await gate.future;
+      },
+    );
+    hold = true;
+    for (var i = 0; i < 4; i++) {
+      localCollectionChanges.value++;
+      await tester.pump();
+    }
+    expect(songs.reads, hasLength(2));
+    visible.value = false;
+    await tester.pump();
+    hold = false;
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(3));
+    expect(find.text('Song 0'), findsOneWidget);
+  });
+
+  testWidgets('回滚补页失败只有一个重试入口，重试后仍留在目标行', (tester) async {
+    final memory = PageMemory()
+      ..setOffset('local/view/songs/songs/', TrackTile.extent * 1000);
+    var fail = true;
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 12000,
+      memory: memory,
+      beforeRead: (call) async {
+        if (fail && call.arguments['id'] != null) {
+          fail = false;
+          throw PlatformException(code: 'temporary');
+        }
+      },
+    );
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    scroll.jumpTo(TrackTile.extent * 100);
+    await tester.pumpAndSettle();
+    final retry = find.text(
+      tester.element(find.byType(DeviceLibraryPage)).l10n.retry,
+    );
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    expect(songs.reads, hasLength(3));
+    expect(scroll.offset, TrackTile.extent * 100);
+    expect(find.text('Song 100'), findsOneWidget);
+  });
 
   testWidgets('旧宿主没有位置查询时，按原生分页上限定位到第 1044 首', (tester) async {
     final songs = await showSongs(tester, pagedTotal: 1044);
@@ -350,6 +579,39 @@ void main() {
     ]);
     expect(find.text(l10n.libraryActionFailed), findsNothing);
     expect(find.text('Song 1043').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('列表触底自动读下一页，等待时点末行仍交给播放服务续页', (tester) async {
+    final pending = Completer<void>();
+    final songs = await showSongs(
+      tester,
+      pagedTotal: 54,
+      beforeRead: (call) async {
+        if (call.arguments['offset'] == 50) await pending.future;
+      },
+    );
+    expect(songs.reads, hasLength(1));
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(songs.reads.map((r) => r.arguments['offset']), [0, 50]);
+    await tester.ensureVisible(find.text('Song 49'));
+    await tester.tap(find.text('Song 49').hitTestable());
+    await tester.pump();
+    final args = songs.commands.single.arguments as Map;
+    expect(args['startIndex'], 49);
+    expect(args['continuation']['cursor'], 50);
+    pending.complete();
+    await tester.pumpAndSettle();
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('Song 53'), findsOneWidget);
+    expect(songs.commands, hasLength(1));
+    expect(songs.reads, hasLength(2));
   });
 
   testWidgets('深处恢复、定位、回滚只读附近窗口，点播游标使用绝对偏移', (tester) async {
@@ -578,10 +840,17 @@ void main() {
       await tester.pump();
     }
 
+    await progress(0, automatic: true);
+    pages = rows = 0;
     for (var i = 1; i <= 10; i++) {
       await progress(i, automatic: true);
     }
     final autoBuilds = (pages, rows);
+    final autoLabel = tester
+        .element(find.byType(DeviceLibraryPage))
+        .l10n
+        .scanningTrackCount(10);
+    expect(find.text(autoLabel), findsOneWidget);
     await progress(0);
     pages = rows = 0;
     for (var i = 1; i <= 10; i++) {
@@ -596,7 +865,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(songs.reads, hasLength(2));
     expect(find.text(l10n.scanningTrackCount(10)), findsNothing);
-    expect(autoBuilds, (0, 0), reason: '自动扫描不展示进度');
+    expect(autoBuilds, (0, 0), reason: '自动扫描只更新页头计数');
     expect((pages, rows), (0, 0), reason: '手动扫描只更新计数');
   });
 

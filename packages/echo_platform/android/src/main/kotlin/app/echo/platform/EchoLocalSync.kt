@@ -53,7 +53,7 @@ internal class EchoLocalSync(context: Context, private val repository: EchoLibra
                 }
                 "replace" -> repository.replaceSyncState(
                     body.getString("expectedRevision"), body.getJSONObject("desired").syncState(),
-                    preserveOccurrences = body.optBoolean("preserveOccurrences"),
+                    preserveOccurrences = body.optBoolean("preserveOccurrences", true),
                 ).let {
                     JSONObject().put("matched", it.matched).put("missing", it.missing)
                         .put("keptExisting", it.keptExisting)

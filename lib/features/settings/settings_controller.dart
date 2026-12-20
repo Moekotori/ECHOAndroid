@@ -35,58 +35,60 @@ class SettingsController extends ChangeNotifier {
     // 全新安装没有存档，先走一遍引导；升级上来的人已有存档，不再打扰。
     if (saved.isEmpty) settings._values['onboarded'] = false;
     final migrated = <String, Object>{};
-    if (readLegacyFolderWatch != null && saved['watchFolders'] is! bool) {
+    // 三组设置独立读取，失败只影响该组，合并时始终优先保留已保存的值。
+    Future<T?> read<T>(Future<T> Function()? load, Set<String> missing) async {
+      if (load == null || missing.isEmpty) return null;
       try {
-        migrated['watchFolders'] = await readLegacyFolderWatch();
-      } on Exception {
-        // Wait for the old preference before automatically scanning any folders.
-        settings._values['watchFolders'] = false;
-        settings._pendingLegacy.add('watchFolders');
-      }
-    }
-    // 26.12.4 的隐藏项存在 libraryTabsHidden，那时流派默认显示。没改过的人换到
-    // 新默认（隐藏流派），关过别的标签的人原样保留。
-    if (saved['libraryTabsHidden'] case final String hidden
-        when hidden.isNotEmpty && !saved.containsKey('libraryTabsOff')) {
-      migrated['libraryTabsOff'] = hidden;
-    }
-    final missing = _msebDefaults.keys.toSet()..removeAll(saved.keys);
-    if (readLegacyMseb != null && missing.isNotEmpty) {
-      try {
-        final legacy = await readLegacyMseb();
-        if (missing.any(legacy.containsKey)) {
-          settings._merge({
-            for (final key in missing)
-              if (legacy[key] case final Object value) key: value,
-          });
-          for (final key in missing) {
-            migrated[key] = settings._values[key]!;
-          }
-        }
+        return await load();
       } on Exception {
         settings._pendingLegacy.addAll(missing);
+        return null;
       }
     }
+
+    final watchMissing = <String>{
+      if (saved['watchFolders'] is! bool) 'watchFolders',
+    };
+    final missing = _msebDefaults.keys.toSet()..removeAll(saved.keys);
     final audioMissing = <String>{
       ..._androidAudioDefaults.keys,
       'eqPortablePresets',
     }..removeAll(saved.keys);
-    if (readLegacyAudio != null && audioMissing.isNotEmpty) {
-      try {
-        final legacy = await readLegacyAudio();
-        for (final key in audioMissing) {
-          if (legacy[key] case final Object value) migrated[key] = value;
-        }
-      } on Exception {
-        settings._pendingLegacy.addAll(audioMissing);
+    final (watch, mseb, audio) = await (
+      read(readLegacyFolderWatch, watchMissing),
+      read(readLegacyMseb, missing),
+      read(readLegacyAudio, audioMissing),
+    ).wait;
+    if (watch != null) {
+      migrated['watchFolders'] = watch;
+    } else if (settings._pendingLegacy.contains('watchFolders')) {
+      settings._values['watchFolders'] = false;
+    }
+    if (saved['libraryTabsHidden'] case final String hidden
+        when hidden.isNotEmpty && !saved.containsKey('libraryTabsOff')) {
+      migrated['libraryTabsOff'] = hidden;
+    }
+    if (audio != null) {
+      for (final key in audioMissing) {
+        if (audio[key] case final Object value) migrated[key] = value;
+      }
+    }
+    // 明确读到空的 MSEB 时可在本次迁移写入中补齐默认值。仅探测空存档时不单独写盘。
+    if (mseb != null &&
+        (migrated.isNotEmpty || missing.any(mseb.containsKey))) {
+      for (final key in missing) {
+        migrated[key] = mseb[key] ?? settings._values[key]!;
       }
     }
     if (migrated.isNotEmpty) {
+      if (saved.isEmpty) migrated['onboarded'] = false;
       settings._merge(migrated);
+      // 通过类型检查和归一化后再写盘，旧存储中的无效值不带入新文件。
+      migrated.updateAll((key, _) => settings._values[key]!);
       try {
         await store.save({...saved, ...migrated});
       } on Exception {
-        // Loaded preferences remain available. The next normal save persists them.
+        settings._dirty = true;
       }
     }
     return settings;
@@ -124,6 +126,7 @@ class SettingsController extends ChangeNotifier {
   final _pendingLegacy = <String>{};
   bool awaitsLegacyValue(String key) => _pendingLegacy.contains(key);
   Timer? _pending;
+  bool _dirty = false;
   Future<void> _writes = Future<void>.value();
   bool _disposed = false;
 
@@ -139,7 +142,8 @@ class SettingsController extends ChangeNotifier {
   }
 
   void _merge(Map<String, Object> saved) {
-    if (saved['miniTranslation'] is! bool && saved['outsideTranslation'] is bool) {
+    if (saved['miniTranslation'] is! bool &&
+        saved['outsideTranslation'] is bool) {
       _values['miniTranslation'] = saved['outsideTranslation']!;
     }
     for (final MapEntry(:key, :value) in saved.entries) {
@@ -192,6 +196,7 @@ class SettingsController extends ChangeNotifier {
 
   void _scheduleSave() {
     if (_store == null) return;
+    _dirty = true;
     _pending?.cancel();
     _pending = Timer(const Duration(milliseconds: 300), flush);
   }
@@ -201,24 +206,28 @@ class SettingsController extends ChangeNotifier {
     _pending?.cancel();
     _pending = null;
     final store = _store;
-    if (store == null) return _writes;
+    if (store == null || !_dirty) return _writes;
+    _dirty = false;
     final values = {
       for (final entry in _values.entries)
         if (!_pendingLegacy.contains(entry.key)) entry.key: entry.value,
     };
-    return _writes = _writes.then((_) async {
+    late final Future<void> write;
+    write = _writes.then((_) async {
       try {
         await store.save(values);
       } on Object catch (e) {
+        if (identical(write, _writes)) _dirty = true;
         debugPrint('设置保存失败：$e');
       }
     });
+    return _writes = write;
   }
 
   @override
   void dispose() {
     _disposed = true;
-    if (_pending != null) unawaited(flush());
+    if (_dirty) unawaited(flush());
     super.dispose();
   }
 
@@ -268,7 +277,9 @@ class SettingsController extends ChangeNotifier {
     // 播放
     'restartTrackOnLaunch': false, 'hidePlayerStatusBar': false,
     'keepOutro': false, 'mediaModeButton': false, 'mediaStopButton': false,
-    'scrollMiniLyrics': true, 'outsideTranslation': false, 'miniTranslation': false,
+    'scrollMiniLyrics': true,
+    'outsideTranslation': false,
+    'miniTranslation': false,
     'estimateWordTiming': false, 'highlightRomanization': true,
     'smartTransition': false, 'trackFade': false, 'trackFadeSeconds': 1.5,
     'playPauseFade': true,
@@ -441,7 +452,8 @@ class SettingsController extends ChangeNotifier {
     if (_disposed) return;
     _merge({
       ..._values,
-      if (preferences['miniTranslation'] is! bool && preferences['outsideTranslation'] is bool)
+      if (preferences['miniTranslation'] is! bool &&
+          preferences['outsideTranslation'] is bool)
         'miniTranslation': preferences['outsideTranslation']!,
       if (preferences['channelSidesOn'] is! bool &&
           _hasLegacyCalibration(preferences))

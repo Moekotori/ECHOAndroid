@@ -1,0 +1,335 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt b/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoLibraryQueueContinuation.kt
+@@ -19,6 +19,8 @@
+     val loadNext: (suspend () -> EchoLibraryQueuePage)?,
+     val nextCursor: String? = null,
+     val sourceTrackIds: List<String>? = null,
++    // Remote handles and plugin items carry their own URI, clip and metadata.
++    val mediaItems: List<MediaItem> = emptyList(),
+ )
+ 
+ /** Keeps a bounded window of a sequential library queue in the current playback service. */
+@@ -27,6 +29,7 @@
+     private val scope: CoroutineScope,
+     private val registerTrack: (EchoTrack) -> Unit,
+     private val retainTracks: (Set<String>) -> Unit,
++    private val pendingChanged: (Boolean) -> Unit,
+ ) {
+     private class Window(
+         var tailEntry: String,
+@@ -36,7 +39,10 @@
+         var cursor: String?,
+         var attached: Boolean = false,
+         var failedEntry: String? = null,
+-        var revision: Int = 0,
++        var advanceFrom: String? = null,
++        val played: MutableSet<String> = mutableSetOf(),
++        var current: String? = null,
++        var failedAtEnd: Boolean = false,
+     )
+ 
+     private var window: Window? = null
+@@ -51,7 +57,19 @@
+         player?.let { onPlayerChanged(it, timelineChanged = true) }
+     }
+ 
+-    fun hasPendingPage(): Boolean = window?.loadNext != null
++    fun hasPendingPage(): Boolean = window?.let { it.attached && it.loadNext != null } == true
++
++    // A tap while prefetch is in flight belongs to this occurrence only.
++    fun advanceAtTail(player: Player): Boolean {
++        val active = window ?: return false
++        val id = player.currentMediaItem?.queueContext()?.entryId ?: return false
++        if (!hasPendingPage() || player.hasForwardItem()) return false
++        active.advanceFrom = id
++        active.failedEntry = null
++        active.failedAtEnd = false
++        onPlayerChanged(player, timelineChanged = false)
++        return true
++    }
+ 
+     fun bookmark(): app.echo.android.model.playback.LibraryQueueBookmark? {
+         val active = window ?: return null
+@@ -63,14 +81,16 @@
+         clear()
+         val tail = (0 until player.mediaItemCount).asSequence()
+             .mapNotNull { player.getMediaItemAt(it).queueContext() }.firstOrNull { it.entryId == bookmark.tailEntry } ?: return
+-        window = Window(tail.entryId, bookmark.entries.toMutableSet(), tail.source, load, bookmark.cursor, attached = true)
++        window = Window(tail.entryId, bookmark.entries.toMutableSet(), tail.source, load, bookmark.cursor)
+         onPlayerChanged(player, timelineChanged = true)
+     }
+ 
+     fun clear() {
++        val attached = window?.attached == true
+         window = null
+         loading?.cancel()
+         loading = null
++        if (attached) pendingChanged(false)
+     }
+ 
+     fun onPlayerChanged(player: Player, timelineChanged: Boolean) {
+@@ -81,66 +101,94 @@
+                 if (active.attached) clear()
+                 return
+             }
+-            active.attached = true
+-        }
+-        if (!player.needsLibraryQueuePage()) {
+-            active.revision++
+-            return
+-        }
+-        if (loading?.isActive == true) return
++            if (!active.attached) {
++                active.attached = true
++                pendingChanged(true)
++            }
++        }
+         val entry = player.currentMediaItem?.queueContext()?.entryId ?: return
+-        if (entry == active.failedEntry) return
+-        val revision = active.revision
++        if (active.current != entry) {
++            active.current?.takeIf { it in active.entries }?.let(active.played::add)
++            active.current = entry
++            active.failedEntry = null
++            active.failedAtEnd = false
++        }
++        if (active.advanceFrom != entry || player.hasForwardItem()) active.advanceFrom = null
++        if (loading?.isActive == true || !player.needsLibraryQueuePage(active)) return
++        if (entry == active.failedEntry && (player.playbackState != Player.STATE_ENDED || active.failedAtEnd)) return
+         val job = scope.launch(start = CoroutineStart.LAZY) {
+             try {
+                 val page = load()
+                 val items = withContext(Dispatchers.Default) {
+-                    page.tracks.mapIndexed { index, track ->
+-                        track.toMediaItem().asQueueEntry(
+-                            source = active.source,
+-                            sourceTrackId = page.sourceTrackIds?.get(index),
+-                        )
+-                    }
+-                }
+-                if (window !== active || active.revision != revision || !player.needsLibraryQueuePage() ||
+-                    !player.containsEntry(active.tailEntry)) return@launch
++                    page.mediaItems.map { it.asQueueEntry(source = active.source) } +
++                        page.tracks.mapIndexed { index, track ->
++                            track.toMediaItem().asQueueEntry(
++                                source = active.source,
++                                sourceTrackId = page.sourceTrackIds?.get(index),
++                            )
++                        }
++                }
++                if (window !== active || !player.containsEntry(active.tailEntry)) return@launch
++                val reachedEnd = player.playbackState == Player.STATE_ENDED
++                val advance = active.advanceFrom != null &&
++                    active.advanceFrom == player.currentMediaItem?.queueContext()?.entryId && !player.hasForwardItem()
++                active.advanceFrom = null
+                 active.cursor = page.nextCursor
+                 active.loadNext = page.loadNext
+-                if (items.isEmpty()) return@launch
+-
++                if (items.isEmpty()) {
++                    window = null
++                    pendingChanged(false)
++                    // An exact multiple of a provider's page size can end with an empty probe.
++                    if ((advance || reachedEnd) && player.repeatMode == Player.REPEAT_MODE_ALL) {
++                        player.seekToNextMediaItem()
++                        if (reachedEnd) player.prepare()
++                    }
++                    return@launch
++                }
+                 val previousCount = player.mediaItemCount
+-                val reachedEnd = player.playbackState == Player.STATE_ENDED
+                 page.tracks.forEach(registerTrack)
+                 active.tailEntry = checkNotNull(items.last().queueContext()).entryId
+                 items.mapNotNullTo(active.entries) { it.queueContext()?.entryId }
+                 player.addMediaItems(items)
+-                if (reachedEnd) {
+-                    player.seekTo(previousCount, 0L)
+-                    player.prepare()
+-                }
+-                trimPlayedEntries(player, active, protectCurrent = if (reachedEnd) previousCount else player.currentMediaItemIndex)
++                if (window !== active) return@launch
++                if (reachedEnd || advance) {
++                    val target = player.nextMediaItemIndex.takeIf { it >= previousCount } ?: previousCount
++                    player.seekTo(target, 0L)
++                    if (reachedEnd || player.playbackState == Player.STATE_IDLE) player.prepare()
++                }
++                trimPlayedEntries(player, active, player.currentMediaItemIndex)
+                 retainTracks((0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId })
+-                if (active.loadNext == null) window = null
++                if (active.loadNext == null) {
++                    window = null
++                    pendingChanged(false)
++                }
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+             } catch (error: Exception) {
+-                active.failedEntry = entry
++                if (window !== active) return@launch
++                active.failedEntry = player.currentMediaItem?.queueContext()?.entryId
++                active.failedAtEnd = player.playbackState == Player.STATE_ENDED
++                active.advanceFrom = null
+                 EchoErrorLog.record(EchoErrorSource.Playback, "Could not extend the library queue", throwable = error)
+             }
+         }
+         loading = job
+-        job.start()
+         job.invokeOnCompletion {
+             if (loading === job) {
+                 loading = null
+-                if (window === active && active.revision != revision) onPlayerChanged(player, timelineChanged = true)
+-            }
+-        }
++                // Short pages may still leave fewer than the prefetch threshold.
++                if (window === active && active.failedEntry == null) onPlayerChanged(player, timelineChanged = true)
++            }
++        }
++        job.start()
+     }
+ 
+     private fun trimPlayedEntries(player: Player, active: Window, protectCurrent: Int) {
+-        val removals = playedLibraryEntriesToTrim(player.mediaItemCount, protectCurrent, MaxWindowSize) { index ->
+-            player.getMediaItemAt(index).queueContext()?.entryId in active.entries
++        val shuffle = player.shuffleModeEnabled
++        val removals = playedLibraryEntriesToTrim(player.mediaItemCount,
++            if (shuffle) player.mediaItemCount else protectCurrent, MaxWindowSize) { index ->
++            val id = player.getMediaItemAt(index).queueContext()?.entryId
++            index != protectCurrent && id in active.entries && (!shuffle || id in active.played)
+         }
+         val removed = removals.toHashSet()
+         val live = HashSet<String>()
+@@ -149,6 +197,7 @@
+             if (index !in removed && entry in active.entries) live += entry
+         }
+         active.entries.retainAll(live)
++        active.played.retainAll(live)
+         var end = removals.size
+         while (end > 0) {
+             var start = end - 1
+@@ -161,12 +210,21 @@
+     private fun Player.containsEntry(entry: String): Boolean =
+         (mediaItemCount - 1 downTo 0).any { getMediaItemAt(it).queueContext()?.entryId == entry }
+ 
+-    private fun Player.canExtendLibraryQueue(): Boolean = !shuffleModeEnabled && repeatMode == Player.REPEAT_MODE_OFF
+-
+-    private fun Player.needsLibraryQueuePage(): Boolean =
+-        canExtendLibraryQueue() && playWhenReady && currentMediaItemIndex >= 0 &&
+-            (playbackState != Player.STATE_IDLE || playerError != null) &&
+-            mediaItemCount - currentMediaItemIndex <= PrefetchCount
++    private fun Player.hasForwardItem(): Boolean =
++        if (shuffleModeEnabled) currentTimeline.getNextWindowIndex(currentMediaItemIndex, Player.REPEAT_MODE_OFF, true) >= 0
++        else currentMediaItemIndex + 1 < mediaItemCount
++
++    private fun Player.needsLibraryQueuePage(active: Window): Boolean {
++        if (currentMediaItemIndex !in 0 until mediaItemCount) return false
++        if (active.advanceFrom != null) return true
++        if (playbackState == Player.STATE_IDLE && playerError == null) return false
++        if (!playWhenReady && hasForwardItem()) return false
++        if (!shuffleModeEnabled) return mediaItemCount - currentMediaItemIndex <= PrefetchCount
++        // Count remaining occurrences, not physical indices, in a shuffled window.
++        // Keep the existing shuffle planner in charge of choosing the next item.
++        return active.entries.size - active.played.size <= PrefetchCount ||
++            (mediaItemCount < MaxWindowSize && !hasForwardItem())
++    }
+ 
+     private companion object {
+         const val MaxWindowSize = 1_000
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackEnginePolicy.kt
+@@ -76,9 +76,13 @@
+     private val echoLinkRefreshAttemptAtMs = mutableMapOf<String, Long>()
+     private val echoLinkRefreshInFlight = mutableSetOf<String>()
+     private var echoLinkPrefetchJob: Job? = null
++    internal var onQueuePagingChanged: ((Boolean) -> Unit)? = null
+     private val libraryQueue = EchoLibraryQueueContinuation(
+         EchoPlaybackProcessRuntime.scope, ::mergeQueueLookups, ::retainQueueLookups,
+-    )
++    ) { pending ->
++        onQueuePagingChanged?.invoke(pending)
++        EchoPlaybackProcessRuntime.publishQueuePaging(pending)
++    }
+ 
+     fun attachTo(player: Player) {
+         if (attachedPlayer === player) return
+@@ -121,6 +125,7 @@
+     }
+ 
+     fun detach() {
++        onQueuePagingChanged = null
+         libraryQueue.clear()
+         attachedPlayer?.removeListener(this)
+         attachedPlayer = null
+@@ -153,6 +158,9 @@
+     fun hasPendingLibraryQueuePage() = libraryQueue.hasPendingPage()
+ 
+     fun cancelLibraryQueueContinuation() = libraryQueue.clear()
++
++    fun advanceLibraryQueueAtTail(): Boolean =
++        attachedPlayer?.let(libraryQueue::advanceAtTail) == true
+ 
+     internal fun restoreLibraryQueue(player: Player, bookmark: app.echo.android.model.playback.LibraryQueueBookmark, load: suspend () -> EchoLibraryQueuePage) {
+         libraryQueue.restore(player, bookmark, load)
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackRuntimeOptions.kt
+@@ -315,6 +315,10 @@
+     @Volatile
+     var surfaceSnapshot: EchoPlaybackSurfaceSnapshot = EchoPlaybackSurfaceSnapshot()
+         private set
++
++    private val _queuePaging = MutableStateFlow(false)
++    val queuePaging = _queuePaging.asStateFlow()
++    internal fun publishQueuePaging(pending: Boolean) { _queuePaging.value = pending }
+ 
+     private val _surface = MutableStateFlow(EchoPlaybackSurfaceSnapshot())
+     private val _abLoop = MutableStateFlow(app.echo.android.model.playback.EchoAbLoopState())
+diff --git a/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt b/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/NextUpQueueController.kt
+@@ -36,8 +36,18 @@
+ 
+     fun setRepeatMode(mode: Int) = change { requestedRepeatMode = mode }
+ 
++    private var paging = false
++
++    fun setPaging(pending: Boolean) {
++        if (paging == pending) return
++        paging = pending
++        if (!changing && player.repeatMode != effectiveRepeatMode()) reconcile()
++    }
++
++    // Repeat the list only at its real end. The session still reports the user's choice.
+     private fun effectiveRepeatMode(): Int =
+-        if (player.shuffleModeEnabled && shuffleMode.desktopRecentCount != null && requestedRepeatMode == Player.REPEAT_MODE_ALL)
++        if (requestedRepeatMode == Player.REPEAT_MODE_ALL &&
++            (paging || player.shuffleModeEnabled && shuffleMode.desktopRecentCount != null))
+             Player.REPEAT_MODE_OFF else requestedRepeatMode
+ 
+     fun beforeManualNext() {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -209,6 +209,7 @@
+             onAutomaticAdvance = { from, to -> nextUpQueue?.prepareAutomaticAdvance(from, to) },
+         )
+         val queue = checkNotNull(nextUpQueue)
++        EchoPlaybackProcessRuntime.enginePolicy(this).onQueuePagingChanged = queue::setPaging
+         val restorer = EchoPlaybackSessionRestorer(
+             scope = serviceScope,
+             store = EchoPlaybackProcessRuntime::sessionStore,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+@@ -26,7 +26,10 @@
+ 
+     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+         when (seekCommand) {
+-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> queue.beforeManualNext()
++            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
++                if (enginePolicy?.advanceLibraryQueueAtTail() == true) return Futures.immediateVoidFuture()
++                queue.beforeManualNext()
++            }
+             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
+                 val fromEntry = player.currentMediaItem?.queueContext()?.entryId
+                 seekPrevious(restartCurrent = seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS)

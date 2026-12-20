@@ -57,6 +57,65 @@ void main() {
     );
   }
 
+  testWidgets(
+    'saved ranges and point bookmarks keep distinct playback identities',
+    (tester) async {
+      const playback = MethodChannel('app.echo.platform/playback');
+      final sent = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(playback, (
+        call,
+      ) async {
+        expect(call.method, 'playMoment');
+        sent.add(call.arguments);
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          playback,
+          null,
+        ),
+      );
+      await open(tester, (call) async {
+        if (call.method == 'searchTrackWindow') return tracks('Nothing', 0, 0);
+        if (call.method == 'searchMoments') {
+          expect((call.arguments as Map)['offset'], 0);
+          return [
+            {
+              'id': 'ab:clip',
+              'title': 'Q7 chorus',
+              'track': 'First',
+              'artist': 'Band',
+              'position': 12000,
+              'endMs': 28000,
+            },
+            {
+              'id': 'song:4000',
+              'title': 'Q7 point',
+              'track': 'First',
+              'artist': 'Band',
+              'position': 4000,
+            },
+          ];
+        }
+        return empty(call);
+      });
+      await tester.enterText(find.byType(TextField), 'Q7');
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('0:00:12 – 0:00:28', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.byIcon(Icons.repeat_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.bookmark_outline));
+      await tester.pumpAndSettle();
+      expect(sent, [
+        {'query': 'Q7', 'id': 'ab:clip'},
+        {'query': 'Q7', 'id': 'song:4000'},
+      ]);
+    },
+  );
+
   testWidgets('first paint requests four rows and expansion reuses them', (
     tester,
   ) async {
@@ -84,15 +143,15 @@ void main() {
     expect(find.text('Song 4'), findsOneWidget);
     expect(find.text('Song 49', skipOffstage: false), findsNothing);
 
+    // After expansion the bottom of the list fetches the next window automatically.
     await tester.scrollUntilVisible(
-      find.text('Load more'),
+      find.text('Song 50'),
       460,
       scrollable: find.byWidgetPredicate(
         (widget) =>
             widget is Scrollable && widget.axisDirection == AxisDirection.down,
       ),
     );
-    await tester.tap(find.text('Load more'));
     await tester.pumpAndSettle();
     expect(windows, [(0, 4), (4, 46), (50, 50)]);
     expect(find.text('Song 49'), findsOneWidget);

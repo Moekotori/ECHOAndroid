@@ -165,6 +165,23 @@ final class LocalCollections {
   Future<bool> remove(String id, String trackId) async =>
       await _change<bool>('remove', id: id, trackId: trackId) == true;
 
+  Future<List<String>> playlistQueueTracks(List<String> ids) async =>
+      (await _methods.invokeListMethod<String>('playlistQueueTracks', {
+        'trackIds': ids,
+      }))!;
+
+  Future<LocalPlaylistAddResult> saveQueue(
+    List<String> tracks, {
+    String? id,
+    String? name,
+  }) async {
+    final result = (await _methods.invokeMapMethod<String, int>(
+      'collectionChange',
+      {'action': 'saveQueue', 'trackIds': tracks, 'id': ?id, 'name': ?name},
+    ))!;
+    return (added: result['added']!, present: 0, skipped: result['skipped']!);
+  }
+
   /// Appends [trackIds] in order; tracks already in the playlist are kept once.
   Future<LocalPlaylistAddResult> addAll(
     String id,

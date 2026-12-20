@@ -68,6 +68,56 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('只有行时间时可单独高亮罗马音，原文与翻译不受影响', (tester) async {
+    const lines = [
+      LyricLine(
+        Duration.zero,
+        '真的爱你',
+        romanization: 'zan dik oi nei',
+        translation: 'A translation',
+        end: Duration(seconds: 4),
+      ),
+    ];
+    final clock = LyricsClock(
+      lines: lines,
+      position: () => const Duration(seconds: 1),
+    );
+    addTearDown(clock.dispose);
+    Widget page(bool highlight) => MaterialApp(
+      home: Scaffold(
+        body: LyricsView(
+          lines: lines,
+          clock: clock,
+          style: const AuroraLyrics(),
+          surface: const LyricsSurface(
+            ink: Colors.white,
+            dim: Colors.grey,
+            accent: Colors.pink,
+          ),
+          fontSize: 18,
+          showTranslation: true,
+          showPronunciation: true,
+          estimateWordTiming: false,
+          highlightRomanization: highlight,
+          onSeek: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(page(true));
+    await tester.pump();
+    final sweep = tester
+        .widgetList<LyricText>(find.byType(LyricText))
+        .singleWhere((w) => w.line.text == 'zan dik oi nei')
+        .line
+        .sweep;
+    expect(sweep?.value, 4);
+    expect(find.text('真的爱你'), findsOneWidget);
+    expect(find.text('A translation'), findsOneWidget);
+    await tester.pumpWidget(page(false));
+    await tester.pump();
+    expect(find.text('zan dik oi nei'), findsOneWidget);
+  });
+
   testWidgets('逐行时间可估算扫色，罗马音同步，翻译仍按整行显示', (tester) async {
     const lines = [
       LyricLine(
@@ -155,6 +205,9 @@ void main() {
             fontSize: 16,
             showTranslation: true,
             showPronunciation: true,
+            // Inspect all three RenderParagraphs in the static layout here.
+            // The animated pronunciation uses RenderLyricGlyphs, covered above.
+            highlightRomanization: false,
             onSeek: (at) => sought = at,
           ),
         ),
@@ -340,6 +393,60 @@ void main() {
     expect(find.text('訳文'), findsOneWidget);
     expect(find.text('げんぶん'), findsOneWidget);
     expect(find.text('Default translation'), findsNothing);
+  });
+
+  testWidgets('相邻两行保持清晰，手动翻看期间取消所有行的模糊', (tester) async {
+    final lines = [
+      for (var i = 0; i < 24; i++) LyricLine(Duration(seconds: i), '第$i行'),
+    ];
+    final clock = LyricsClock(
+      lines: lines,
+      position: () => const Duration(seconds: 6),
+    );
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LyricsView(
+            lines: lines,
+            clock: clock,
+            style: const AuroraLyrics(),
+            surface: const LyricsSurface(
+              ink: Colors.white,
+              dim: Colors.grey,
+              accent: Colors.pink,
+            ),
+            fontSize: 22,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    bool blurred(int i) => tester
+        .widget<ImageFiltered>(
+          find.ancestor(
+            of: find.text('第$i行'),
+            matching: find.byType(ImageFiltered),
+          ),
+        )
+        .enabled;
+    for (var i = 4; i <= 8; i++) {
+      expect(blurred(i), isFalse);
+    }
+    expect(blurred(9), isTrue);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -130));
+    await tester.pumpAndSettle();
+    expect(blurred(9), isFalse);
+    expect(
+      tester
+          .widgetList<ImageFiltered>(find.byType(ImageFiltered))
+          .every((filter) => !filter.enabled),
+      isTrue,
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(blurred(9), isTrue);
   });
 
   testWidgets('关闭动效时换行和手动翻看后恢复跟随都直接定位', (tester) async {

@@ -51,11 +51,12 @@ Future<void> editTrackRating(BuildContext context, Track track) async {
     if (picked == null || !context.mounted) return;
     final rating = await tools.setRating(track.id, picked < 0 ? null : picked);
     localCollectionChanges.value++;
-    if (context.mounted)
+    if (context.mounted) {
       showEchoToast(
         context,
         rating == 0 ? l.trackUnrated : l.trackRatingStars(rating),
       );
+    }
   } on Exception {
     if (context.mounted) showEchoToast(context, l.libraryActionFailed);
   }

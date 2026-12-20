@@ -37,7 +37,7 @@ internal class LocalLibraryWatch(
             val collections = buildSet {
                 add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
                 if (Build.VERSION.SDK_INT >= 29) {
-                    MediaStore.getExternalVolumeNames(context).forEach { volume ->
+                    runCatching { MediaStore.getExternalVolumeNames(context) }.getOrDefault(emptySet()).forEach { volume ->
                         add(MediaStore.Audio.Media.getContentUri(volume))
                     }
                 }
@@ -53,7 +53,7 @@ internal class LocalLibraryWatch(
                 }
             }
         } else {
-            resolver.unregisterContentObserver(observer)
+            runCatching { resolver.unregisterContentObserver(observer) }
             timer?.cancel()
             worker?.cancel()
             timer = null

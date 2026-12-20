@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:echo_mobile/app/echo_app.dart';
+import 'package:echo_mobile/features/player/player_controller.dart';
+import 'package:echo_mobile/features/plugins/plugin_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/features/settings/settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -79,6 +81,100 @@ void main() {
     expect(disabled.flag('channelSidesOn'), isFalse);
   });
 
+  test('设置与插件仅写改动，失败后保留待写入状态并能再次保存', () async {
+    final appStore = _RetryStore();
+    final pluginStore = _RetryStore();
+    final player = PlayerController();
+    final settings = await SettingsController.load(appStore);
+    final plugins = PluginController(player: player, store: pluginStore);
+    await plugins.start();
+    addTearDown(() {
+      plugins.dispose();
+      settings.dispose();
+      player.dispose();
+    });
+    Future<void> flush() async {
+      await Future.wait([settings.flush(), plugins.flush()]);
+    }
+
+    await flush();
+    expect([appStore.attempts, pluginStore.attempts], [0, 0]);
+    settings.set('theme', '深色');
+    plugins.setComponentHidden('test', true);
+    await flush();
+    expect([appStore.attempts, pluginStore.attempts], [1, 1]);
+    expect(plugins.failure, 'save');
+    await flush();
+    expect(plugins.failure, isNull);
+    expect((await appStore.load())['theme'], '深色');
+    expect((await pluginStore.load())['hidden:test'], true);
+    settings.set('theme', '深色');
+    plugins.setComponentHidden('test', true);
+    await flush();
+    await flush();
+    expect([appStore.attempts, pluginStore.attempts], [2, 2]);
+  });
+
+  test('独立迁移同时启动，单组失败不覆盖已有配置且下次只重试失败项', () async {
+    final store = MemorySettingsStore({'usbSampleRate': '44100'});
+    final gate = Completer<void>();
+    final started = <String>[];
+    final load = SettingsController.load(
+      store,
+      readLegacyFolderWatch: () async {
+        started.add('folders');
+        await gate.future;
+        return true;
+      },
+      readLegacyMseb: () async {
+        started.add('mseb');
+        await gate.future;
+        return {};
+      },
+      readLegacyAudio: () async {
+        started.add('audio');
+        throw const FormatException('try again');
+      },
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(started, unorderedEquals(['folders', 'mseb', 'audio']));
+    gate.complete();
+    final first = await load;
+    expect(first.flag('watchFolders'), isTrue);
+    expect(first.awaitsLegacyValue('usbBitDepth'), isTrue);
+    first.set('theme', '深色');
+    await first.flush();
+    first.dispose();
+    expect((await store.load()).containsKey('usbBitDepth'), isFalse);
+    final next = await SettingsController.load(
+      store,
+      readLegacyFolderWatch: () async => fail('folders already imported'),
+      readLegacyMseb: () async => fail('empty MSEB already checked'),
+      readLegacyAudio: () async => {
+        'usbBitDepth': '24',
+        'usbSampleRate': '96000',
+      },
+    );
+    expect(next.text('usbSampleRate'), '44100');
+    expect(next.text('usbBitDepth'), '24');
+    next.dispose();
+  });
+
+  test('首次迁移写入失败后刷新仍保留引导和已读的配置', () async {
+    final store = _RetryStore();
+    final settings = await SettingsController.load(
+      store,
+      readLegacyFolderWatch: () async => true,
+    );
+    expect(settings.flag('onboarded'), isFalse);
+    await settings.flush();
+    settings.dispose();
+    expect(store.attempts, 2);
+    final saved = await store.load();
+    expect(saved['watchFolders'], true);
+    expect(saved['onboarded'], false);
+  });
+
   test('overlapping flushes persist the newest settings last', () async {
     final store = _DelayedSettingsStore();
     final settings = SettingsController(store: store);
@@ -119,6 +215,15 @@ class _DelayedSettingsStore extends MemorySettingsStore {
       firstWriteStarted.complete();
       await releaseFirstWrite.future;
     }
+    await super.save(values);
+  }
+}
+
+class _RetryStore extends MemorySettingsStore {
+  int attempts = 0;
+  @override
+  Future<void> save(Map<String, Object> values) async {
+    if (++attempts == 1) throw const FileSystemException('transient');
     await super.save(values);
   }
 }

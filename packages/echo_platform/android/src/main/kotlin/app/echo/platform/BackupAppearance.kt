@@ -16,11 +16,11 @@ internal class BackupAppearance(
     private val font: LocalLyricsFont,
 ) {
     private val directory = File(context.filesDir, "backgrounds")
-    private val keys = mapOf("background" to "bgImage", "startup" to "bgIntroImage")
+    private val assetSettings = mapOf("background" to "bgImage", "startup" to "bgIntroImage")
     private val validName = Regex("""bg-\d+\.jpg""")
 
     suspend fun export(settings: Map<String, Any>): Map<EchoBackupAsset, ByteArray> = buildMap {
-        for ((role, key) in keys) {
+        for ((role, key) in assetSettings) {
             val name = settings[key] as? String ?: continue
             if (!validName.matches(name)) continue
             val image = File(directory, name)
@@ -41,7 +41,7 @@ internal class BackupAppearance(
             try {
                 when (asset.role) {
                     "font" -> imported = font.validate(bytes)
-                    "background", "startup" -> images[keys.getValue(asset.role)] = files.normalizeBackground(bytes)
+                    "background", "startup" -> images[assetSettings.getValue(asset.role)] = files.normalizeBackground(bytes)
                 }
             } catch (error: CancellationException) {
                 throw error

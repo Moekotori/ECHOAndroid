@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +18,18 @@ class TabReselectBoundary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => child;
+}
+
+/// 回到根页时逐层尊重编辑、保存等页面的返回限制。遇到限制就交还当前页处理。
+bool popTabToRoot(NavigatorState nav) {
+  var blocked = false;
+  nav.popUntil((route) {
+    if (route.isFirst) return true;
+    blocked = route.popDisposition != RoutePopDisposition.pop;
+    return blocked;
+  });
+  if (blocked) unawaited(nav.maybePop());
+  return !blocked;
 }
 
 /// 再点一次当前底栏标签：标签内推了子页面就回到标签首页，已在首页就滚回顶部。
@@ -51,7 +65,7 @@ void reselectTab(BuildContext tab) {
   tab.visitChildElements(visit);
   if (nav case final nav?) {
     HapticFeedback.selectionClick();
-    nav.popUntil((route) => route.isFirst);
+    popTabToRoot(nav);
     return;
   }
   final position = scroll;

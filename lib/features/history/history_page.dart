@@ -4,6 +4,7 @@ import '../../design/empty_state.dart';
 import '../../design/remembered_scroll.dart';
 
 import '../../design/page_memory.dart';
+import '../../design/page_activity.dart';
 
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
@@ -47,7 +48,7 @@ class HistoryPage extends StatefulWidget {
   State<HistoryPage> createState() => _HistoryPageState();
 }
 
-class _HistoryPageState extends State<HistoryPage> {
+class _HistoryPageState extends State<HistoryPage> with PageActivity {
   ListeningRange _range = ListeningRange.week;
   ListeningRankKind _kind = ListeningRankKind.tracks;
   ListeningRankOrder _order = ListeningRankOrder.plays;
@@ -68,6 +69,10 @@ class _HistoryPageState extends State<HistoryPage> {
   ListeningReport? _report;
   ListeningRanking? _ranking;
   bool _failed = false;
+  bool _rankFailed = false;
+  bool _reportDirty = true, _rankDirty = true;
+  bool _readingReport = false, _readingRank = false;
+  int? _destination;
   int _reportRequest = 0, _rankingRequest = 0;
   StreamSubscription<void>? _changes;
   Timer? _debounce;
@@ -81,15 +86,46 @@ class _HistoryPageState extends State<HistoryPage> {
     _order =
         _memory?.choice('history/order', ListeningRankOrder.values) ?? _order;
     _expanded = _memory?.read<bool>('history/expanded') ?? false;
-    _loadReport();
-    _loadRanking();
     _changes = widget.source.changes.listen((_) {
+      _reportDirty = _rankDirty = true;
       _debounce?.cancel();
-      _debounce = Timer(const Duration(milliseconds: 600), () {
-        _loadReport();
-        _loadRanking(keep: true);
-      });
+      if (pageActive) {
+        _debounce = Timer(const Duration(milliseconds: 600), _refreshVisible);
+      }
     });
+  }
+
+  @override
+  void onPageActivityChanged(bool active) {
+    _debounce?.cancel();
+    if (active) {
+      _refreshVisible();
+      return;
+    }
+    if (_readingReport) {
+      _reportRequest++;
+      _readingReport = false;
+      _reportDirty = true;
+    }
+    if (_readingRank) {
+      _rankingRequest++;
+      _readingRank = false;
+      _rankDirty = true;
+    }
+  }
+
+  void _refreshVisible() {
+    if (!mounted || !pageActive) return;
+    if (_debounce?.isActive == true &&
+        (_tab == 1 ? _ranking != null : _report != null)) {
+      return;
+    }
+    // 概览与最近播放共用一份报告，排行榜有独立的查询与空状态。
+    if (_tab == 1) {
+      if (_rankDirty && !_readingRank) unawaited(_loadRanking(keep: true));
+    } else if (_reportDirty && !_readingReport) {
+      unawaited(_loadReport());
+    }
   }
 
   @override
@@ -105,6 +141,8 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Future<void> _loadReport() async {
     final id = ++_reportRequest;
+    _reportDirty = false;
+    _readingReport = true;
     try {
       final r = await widget.source.report(_range);
       if (!mounted || id != _reportRequest) return;
@@ -115,12 +153,20 @@ class _HistoryPageState extends State<HistoryPage> {
     } on Object catch (e) {
       debugPrint('听歌记录读取失败：$e');
       if (mounted && id == _reportRequest) setState(() => _failed = true);
+    } finally {
+      if (mounted && id == _reportRequest) {
+        _readingReport = false;
+        _refreshVisible();
+      }
     }
   }
 
   /// [keep] 为真时保留旧榜单直到新结果到来（后台刷新不闪空）。
   Future<void> _loadRanking({bool keep = false}) async {
     final id = ++_rankingRequest;
+    _readingRank = true;
+    _rankDirty = false;
+    _rankFailed = false;
     if (!keep && _ranking != null) setState(() => _ranking = null);
     try {
       final r = await widget.source.ranking(
@@ -133,6 +179,12 @@ class _HistoryPageState extends State<HistoryPage> {
       setState(() => _ranking = r);
     } on Object catch (e) {
       debugPrint('排行榜读取失败：$e');
+      if (mounted && id == _rankingRequest) setState(() => _rankFailed = true);
+    } finally {
+      if (mounted && id == _rankingRequest) {
+        _readingRank = false;
+        _refreshVisible();
+      }
     }
   }
 
@@ -141,22 +193,44 @@ class _HistoryPageState extends State<HistoryPage> {
     setState(() {
       _range = r;
       _expanded = false;
+      _reportRequest++;
+      _rankingRequest++;
+      _readingReport = _readingRank = false;
+      _reportDirty = _rankDirty = true;
+      _report = null;
+      _ranking = null;
+      _failed = _rankFailed = false;
     });
     _remember();
-    _loadReport();
-    _loadRanking();
+    _debounce?.cancel();
+    _refreshVisible();
   }
 
   void _goTab(int i) {
     if (i == _tab) return;
     setState(() => _tab = i);
+    _refreshVisible();
     _remember();
     final d = Motion.of(context, const Duration(milliseconds: 420));
     if (d == Duration.zero) {
       _pages.jumpToPage(i);
     } else {
-      _pages.animateToPage(i, duration: d, curve: Motion.emphasized);
+      _destination = i;
+      _pages
+          .animateToPage(i, duration: d, curve: Motion.emphasized)
+          .whenComplete(() {
+            if (!mounted || _destination != i) return;
+            _destination = null;
+            if (_pages.hasClients) _didChangeTab(_pages.page?.round() ?? i);
+          });
     }
+  }
+
+  void _didChangeTab(int i) {
+    if (_destination != null || _tab == i) return;
+    setState(() => _tab = i);
+    _remember();
+    _refreshVisible();
   }
 
   @override
@@ -233,10 +307,7 @@ class _HistoryPageState extends State<HistoryPage> {
           Expanded(
             child: PageView(
               controller: _pages,
-              onPageChanged: (i) {
-                setState(() => _tab = i);
-                _remember();
-              },
+              onPageChanged: _didChangeTab,
               children: [
                 _KeepAlive(child: _overview(context, pad)),
                 _KeepAlive(child: _rankingPage(context, pad)),
@@ -256,14 +327,16 @@ class _HistoryPageState extends State<HistoryPage> {
       'history/$id',
       ready: id == 'ranking' ? _ranking != null : _report != null,
     );
-    return ListView(
+    return CustomScrollView(
       controller: position.controller,
       key: PageStorageKey('history-$id'),
-      padding: EdgeInsets.only(bottom: pad.bottom + 24),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
-      children: children,
+      slivers: [
+        ...children,
+        SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 24)),
+      ],
     );
   }
 
@@ -295,50 +368,71 @@ class _HistoryPageState extends State<HistoryPage> {
     final report = _report;
     final empty = _state(context);
     return _scroller('overview', pad, [
-      _periods(),
-      if (empty != null)
-        empty
-      else ...[
-        StaggerIn(order: 0, child: HistorySummary(report: report!)),
-        StaggerIn(order: 1, child: HistoryHabits(report: report)),
-      ],
+      SliverList.list(
+        children: [
+          _periods(),
+          if (empty != null)
+            empty
+          else ...[
+            StaggerIn(order: 0, child: HistorySummary(report: report!)),
+            StaggerIn(order: 1, child: HistoryHabits(report: report)),
+          ],
+        ],
+      ),
     ]);
   }
 
   Widget _rankingPage(BuildContext context, EdgeInsets pad) {
-    final empty = _state(context);
+    final l10n = context.l10n;
     return _scroller('ranking', pad, [
-      _periods(),
-      empty ??
-          HistoryRanking(
-            range: _range,
-            ranking: _ranking,
-            kind: _kind,
-            order: _order,
-            expanded: _expanded,
-            onKind: (k) {
-              if (k == _kind) return;
-              setState(() {
-                _kind = k;
-                _expanded = false;
-              });
-              _remember();
-              _loadRanking();
-            },
-            onOrder: () {
-              setState(
-                () => _order = _order == ListeningRankOrder.plays
-                    ? ListeningRankOrder.time
-                    : ListeningRankOrder.plays,
-              );
-              _remember();
-              _loadRanking();
-            },
-            onExpand: () {
-              setState(() => _expanded = !_expanded);
-              _loadRanking(keep: true);
-            },
+      SliverToBoxAdapter(child: _periods()),
+      if (_rankFailed && _ranking == null)
+        SliverToBoxAdapter(
+          child: _Message(
+            title: l10n.historyLoadFailed,
+            action: l10n.retry,
+            onAction: _loadRanking,
           ),
+        )
+      else ...[
+        HistoryRanking(
+          range: _range,
+          ranking: _ranking,
+          kind: _kind,
+          order: _order,
+          expanded: _expanded,
+          onKind: (k) {
+            if (k == _kind) return;
+            setState(() {
+              _kind = k;
+              _expanded = false;
+            });
+            _remember();
+            _loadRanking();
+          },
+          onOrder: () {
+            setState(
+              () => _order = _order == ListeningRankOrder.plays
+                  ? ListeningRankOrder.time
+                  : ListeningRankOrder.plays,
+            );
+            _remember();
+            _loadRanking();
+          },
+          onExpand: () {
+            setState(() => _expanded = !_expanded);
+            _remember();
+            _loadRanking(keep: true);
+          },
+        ),
+        if (_ranking?.entries.isEmpty == true)
+          SliverToBoxAdapter(
+            child: _Message(
+              title: l10n.historyEmpty,
+              detail: l10n.historyEmptyDetail,
+            ),
+          ),
+      ],
     ]);
   }
 
@@ -347,9 +441,14 @@ class _HistoryPageState extends State<HistoryPage> {
     final l10n = context.l10n;
     return _scroller('recent', pad, [
       if (report == null)
-        _state(context)!
+        SliverToBoxAdapter(child: _state(context)!)
       else if (report.recent.isEmpty)
-        _Message(title: l10n.historyEmpty, detail: l10n.historyEmptyDetail)
+        SliverToBoxAdapter(
+          child: _Message(
+            title: l10n.historyEmpty,
+            detail: l10n.historyEmptyDetail,
+          ),
+        )
       else
         HistoryRecent(events: report.recent, now: widget.clock()),
     ]);

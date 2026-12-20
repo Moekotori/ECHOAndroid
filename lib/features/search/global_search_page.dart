@@ -63,7 +63,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           padding: const EdgeInsetsDirectional.only(end: 16),
           child: EchoSearchField(
             controller: _input,
-            hint: l10n.globalSearchHint,
+            hint: l10n.searchSettingsAndActions,
             autofocus: !_restored,
             maxLength: 256,
           ),

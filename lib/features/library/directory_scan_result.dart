@@ -1,18 +1,23 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../l10n/localization.dart';
+import 'scan_status.dart';
 
 class DirectoryScanResult extends StatelessWidget {
   const DirectoryScanResult({
     super.key,
     required this.scan,
     this.folder,
+    this.folders = const [],
+    this.onFolderAction,
     this.onRetry,
     this.onRestore,
     this.onRules,
   });
   final LocalScanSnapshot scan;
   final LocalMusicFolder? folder;
+  final List<LocalMusicFolder> folders;
+  final void Function(LocalMusicFolder folder, bool restore)? onFolderAction;
   final VoidCallback? onRetry, onRestore, onRules;
 
   @override
@@ -27,12 +32,15 @@ class DirectoryScanResult extends StatelessWidget {
       'ReadFailure' => l.scanReadReason,
       _ => value,
     };
-    final offline = scan.errorCode == 'storageOffline';
-    final restore = !offline && scan.errorCode == 'folderPermission';
+    final offline =
+        scan.folderErrors.isEmpty && scan.errorCode == 'storageOffline';
+    final restore =
+        scan.folderErrors.isEmpty && scan.errorCode == 'folderPermission';
     final failed = scan.phase == LocalScanPhase.error;
     final noChanges =
         scan.phase == LocalScanPhase.completed &&
         scan.errorCode == null &&
+        scan.folderErrors.isEmpty &&
         scan.insertedCount == 0 &&
         scan.updatedCount == 0 &&
         scan.deletedCount == 0 &&
@@ -58,10 +66,11 @@ class DirectoryScanResult extends StatelessWidget {
                 ? l.folderOffline
                 : switch (scan.phase) {
                     LocalScanPhase.cancelled => l.scanCancelled,
-                    LocalScanPhase.error =>
-                      scan.errorCode == 'folderPermission'
-                          ? l.libraryFolderNoAccess
-                          : l.scanFailed,
+                    _ when scan.folderErrors.isNotEmpty =>
+                      l.scanFoldersIncomplete(scan.folderErrors.length),
+                    LocalScanPhase.error => scanFailureLabel(l, scan.errorCode),
+                    _ when scan.errorCode != null || scan.partialPlaylists =>
+                      l.scanPartial,
                     _ => l.scanDone,
                   },
           ),
@@ -72,6 +81,8 @@ class DirectoryScanResult extends StatelessWidget {
                 l.folderReconnect
               else if (restore)
                 l.folderScanPermission,
+              if (scan.scannedFiles case final files?)
+                l.scanFilesAndTracks(files, scan.scannedTracks),
               if (noChanges && scan.skippedCount == 0)
                 l.folderNoChanges
               else if (!failed || scan.scannedCount > 0)
@@ -88,8 +99,14 @@ class DirectoryScanResult extends StatelessWidget {
             ].join('\n'),
           ),
         ),
+        for (final error in scan.folderErrors.entries)
+          _failedFolder(l, error.key, error.value),
         if (folder != null &&
-            (failed || offline || scan.errorCode == 'partialScan'))
+            scan.folderErrors.isEmpty &&
+            (failed ||
+                offline ||
+                scan.errorCode == 'partialScan' ||
+                scan.partialPlaylists))
           TextButton(
             onPressed: restore ? onRestore : onRetry,
             child: Text(restore ? l.libraryFolderRestore : l.retry),
@@ -111,7 +128,9 @@ class DirectoryScanResult extends StatelessWidget {
                   title: Text(reason(item.key)),
                   trailing: Text('${item.value}'),
                 ),
-              for (final item in scan.skippedSamples)
+              for (final item in scan.skippedSamples.where(
+                (item) => item.name.isNotEmpty,
+              ))
                 ListTile(
                   title: Text(item.name),
                   subtitle: Text([reason(item.reason), ?item.path].join(' · ')),
@@ -119,6 +138,28 @@ class DirectoryScanResult extends StatelessWidget {
             ],
           ),
       ],
+    );
+  }
+
+  Widget _failedFolder(AppLocalizations l, String id, String code) {
+    final source = folders.where((entry) => entry.id == id).firstOrNull;
+    final restore =
+        code == 'folderPermission' ||
+        (source != null && source.storageAvailable && !source.hasAccess);
+    return ListTile(
+      key: ValueKey('scan-failure-$id'),
+      title: Text(source?.location ?? source?.name ?? id),
+      subtitle: Text(
+        scanFailureLabel(l, source == null ? 'folderMissing' : code),
+      ),
+      trailing: source == null
+          ? null
+          : TextButton(
+              onPressed: onFolderAction == null
+                  ? null
+                  : () => onFolderAction!(source, restore),
+              child: Text(restore ? l.libraryFolderRestore : l.retry),
+            ),
     );
   }
 }

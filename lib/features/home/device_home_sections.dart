@@ -159,6 +159,11 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
                           track,
                           queue: rows.map(displayDeviceTrack).toList(),
                           startIndex: index,
+                          continuation: rows.length < 10 ? null : {
+                            'kind': section.name,
+                            'cursor': 1,
+                            'skip': rows.length,
+                          },
                         ),
                       ),
                     ),

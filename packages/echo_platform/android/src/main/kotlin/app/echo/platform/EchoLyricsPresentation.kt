@@ -98,13 +98,8 @@ internal class EchoLyricsPresentation(
                                 lines.takeIf { it.isNotEmpty() }?.let { EchoLyrics(lines = it) },
                             )
                             EchoPlaybackProcessRuntime.setNotificationLyrics(
-                                EchoNotificationLyricPolicy.document(trackId, lines.map { line ->
-                                    val translation = line.translation?.trim()
-                                    val display = if (translated && !translation.isNullOrBlank() && translation != line.text && line.text.isNotBlank()) {
-                                        "${line.text}  ·  $translation"
-                                    } else line.text
-                                    line.startMs to display
-                                }),
+                                EchoNotificationLyricPolicy.document(trackId, lines.map { it.startMs to it.text })
+                                    ?.copy(showTranslation = translated),
                             )
                         }
                         result.success(null)

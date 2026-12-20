@@ -20,6 +20,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BackupPayloadTest {
+    @Test fun hiddenAndExplicitZeroRatingSurviveTheArchiveAndOldPayloadsStillDecode() {
+        val row = JSONObject().put("title", "Demo").put("artist", "Artist").put("album", "Record")
+            .put("durationMs", 123000L).put("hidden", true).put("rating", 0)
+        val encoded = encodeBackupPayload(EchoBackupDocument(), emptyMap(), JSONArray(),
+            choices = JSONArray().put(row))
+        val (_, data) = decodeBackupPayload(encoded)
+        val choice = decodeTrackChoices(data).single()
+        assertEquals(0, choice.rating)
+        assertEquals(true, choice.hidden)
+        assertEquals("Record", choice.track.album)
+        assertEquals(emptyList<TrackChoice>(), decodeTrackChoices(JSONObject()))
+        row.put("rating", 6)
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeTrackChoices(JSONObject().put("mobileTrackChoices", JSONArray().put(row)))
+        }
+    }
+
     @Test fun personalDataAndAssetsRoundTripWithTheSameBounds() = runBlocking {
         val track = EchoBackupTrackRef("曲目", "歌手", album = "专辑", durationMs = 100_000)
         val extras = BackupExtras(listOf(BackupRange(track, "副歌 Q7", 12000, 28000)),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/page_loader.dart';
 import '../../design/stagger.dart';
 import '../../design/swap.dart';
 import '../../design/toast.dart';
@@ -41,6 +42,10 @@ class _CloudDirectoryPageState extends State<CloudDirectoryPage> {
   final _reveal = AppendReveal();
   List<CloudEntry> _visible = const [];
   String? _cursor;
+  // Provider cursors can be opaque. Keep the exact page boundary for each
+  // playable row count, even when a directory also contains subfolders.
+  final _pageEnds = <int, String?>{};
+  int _songs = 0;
   bool _loading = true;
   final _downloads = <String>{};
   Object? _error;
@@ -133,6 +138,7 @@ class _CloudDirectoryPageState extends State<CloudDirectoryPage> {
   }
 
   Future<void> _load({required bool first}) async {
+    if (!first && (_loading || _cursor == null)) return;
     _queryTimer?.cancel();
     final generation = ++_generation;
     setState(() {
@@ -152,10 +158,18 @@ class _CloudDirectoryPageState extends State<CloudDirectoryPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _reveal.mark(first ? 0 : _visible.length);
-        if (first) _entries.clear();
-        _entries.addAll({for (final entry in page.entries) entry.key: entry});
+        if (first) {
+          _entries.clear();
+          _pageEnds.clear();
+          _songs = 0;
+        }
+        for (final entry in page.entries) {
+          if (!_entries.containsKey(entry.key) && !entry.isFolder) _songs++;
+          _entries[entry.key] = entry;
+        }
         _visible = _entries.values.toList(growable: false);
         _cursor = page.nextCursor != cursor ? page.nextCursor : null;
+        _pageEnds[_songs] = _cursor;
       });
     } catch (error) {
       if (mounted && generation == _generation) setState(() => _error = error);
@@ -240,10 +254,26 @@ class _CloudDirectoryPageState extends State<CloudDirectoryPage> {
       player.toggle();
       return;
     }
-    player.playCloud(widget.source.id, _track(entry), {
-      for (final file in _entries.values)
-        if (!file.isFolder) _track(file): file,
-    });
+    final songs = _visible.where((item) => !item.isFolder).toList();
+    final index = songs.indexOf(entry);
+    if (index < 0) return;
+    final start = songs.length <= 200 ? 0 : (index - 50).clamp(0, index);
+    final end = _pageEnds.keys.lastWhere((end) => end <= start + 200);
+    final cursor = _pageEnds[end];
+    player.playCloudEntries(
+      widget.source.id,
+      [for (final file in songs.getRange(start, end)) (_track(file), file)],
+      index - start,
+      entireQueue: true,
+      continuation: cursor == null
+          ? null
+          : {
+              'view': widget.index == null ? 'directory' : 'index',
+              'folder': ?widget.path.lastOrNull?.key,
+              'query': _query,
+              'cursor': cursor,
+            },
+    );
   }
 
   @override
@@ -386,12 +416,9 @@ class _CloudDirectoryPageState extends State<CloudDirectoryPage> {
                       onRetry: () => _load(first: _retryFirst),
                     )
                   : _cursor != null
-                  ? Center(
-                      key: const ValueKey('more'),
-                      child: TextButton(
-                        onPressed: () => _load(first: false),
-                        child: Text(l10n.cloudLoadMore),
-                      ),
+                  ? PageLoader(
+                      key: ValueKey((_generation, _cursor)),
+                      load: () => _load(first: false),
                     )
                   : entries.isEmpty
                   ? BroadcastFeedback(

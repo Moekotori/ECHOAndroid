@@ -100,19 +100,44 @@ class PlaybackLyricsSync {
       _quiet(() async {
         final lines = await load(track);
         if (request != _request) return;
-        await _platform.setLyrics(key.$1, [
-          for (final line
-              in lines
-                  .where((line) => !line.at.isNegative && !line.background)
-                  .take(4000))
-            {
-              'atMs': line.at.inMilliseconds,
-              'text': line.text,
-              'translation': line.translationFor(key.$5),
-            },
-        ], notificationTranslation: key.$6);
+        await _platform.setLyrics(
+          key.$1,
+          _presentationLines(lines, key.$5),
+          notificationTranslation: key.$6,
+        );
       }),
     );
+  }
+
+  // Android 按下一条的开始时间唤醒。明确的间奏和曲尾用空行清屏，
+  // 同时保留所有原有行的额度，避免过长的文档因新增空行丢失末段。
+  static List<Map<String, Object?>> _presentationLines(
+    List<LyricLine> lines,
+    String language,
+  ) {
+    const limit = 4000;
+    final lead = lines
+        .where((line) => !line.at.isNegative && !line.background)
+        .take(limit)
+        .toList();
+    var remaining = limit - lead.length;
+    final rows = <Map<String, Object?>>[];
+    for (final (i, line) in lead.indexed) {
+      rows.add({
+        'atMs': line.at.inMilliseconds,
+        'text': line.text,
+        'translation': line.translationFor(language),
+      });
+      if (remaining == 0 || line.text.trim().isEmpty) continue;
+      final next = lead.elementAtOrNull(i + 1)?.at;
+      final end =
+          line.end ?? (next == null ? line.words.lastOrNull?.end : null);
+      if (end != null && end > line.at && (next == null || end < next)) {
+        rows.add({'atMs': end.inMilliseconds, 'text': ''});
+        remaining--;
+      }
+    }
+    return rows;
   }
 
   static Future<void> _quiet(Future<void> Function() action) async {

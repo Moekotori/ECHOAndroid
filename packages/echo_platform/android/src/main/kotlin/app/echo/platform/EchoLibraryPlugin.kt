@@ -356,7 +356,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 }
             }
             "collection", "homeFeed", "pinnedPlaylists", "collectionChange", "artwork", "isFavorite",
-            "playlistTargets", "playlistContains",
+            "playlistTargets", "playlistContains", "playlistQueueTracks",
             "listeningReport", "listeningRanking", "monthlyListeningRecap" -> reply(result) {
                 library.collections.call(call)
             }
@@ -452,7 +452,10 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             "relinkBackupFolder" -> chooseFolder(result) { uri, _ ->
                 library.backups.relink(requireNotNull(call.argument("session")), uri)
             }
-            "restoreLibraryBackup" -> reply(result) { library.backups.restore(call.argument("session")) }
+            "restoreLibraryBackup" -> reply(result) {
+                library.backups.restore(call.argument("session"), call.argument<String>("ruleAction") ?: "keep",
+                    call.argument<Boolean>("replaceLabels") == true)
+            }
             "discardLibraryBackup" -> reply(result) { library.backups.discard(call.argument("session")); null }
             "diagnosticCapture" -> reply(result) { MobileDiagnosticCapture.enabled(systemAudio.context) }
             "setDiagnosticCapture" -> reply(result) {
@@ -505,7 +508,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             "hasPreviousLyrics", "restorePreviousLyrics" -> reply(result) {
                 val row = library.trackForLyrics(requireNotNull(call.argument<String>("trackId")))
                 when (call.method) {
-                    "lyricsSelection" -> library.trackLyrics.selection(row.id)
+                    "lyricsSelection" -> library.trackLyrics.selection(row.id, reportReadFailure = true)
                     "hasPreviousLyrics" -> library.trackLyrics.hasPrevious(row.id)
                     "restorePreviousLyrics" -> { library.trackLyrics.restorePrevious(row.id); null }
                     "searchTrackLyrics" -> {
@@ -597,6 +600,10 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 library.albums.setFavorite(requireNotNull(call.argument<String>("albumId")), requireNotNull(call.argument<Boolean>("favorite")))
                 null
             }
+            "albumTrackPage" -> reply(result) {
+                library.albums.trackPage(requireNotNull(call.argument("albumId")),
+                    requireNotNull(call.argument("offset")), requireNotNull(call.argument("limit")))
+            }
             "albumTracks" -> reply(result) { library.albums.tracks(requireNotNull(call.argument<String>("albumId"))) }
             "chooseFolder" -> chooseFolder(result) { uri, flags -> library.registerFolder(uri, flags) }
             "selectFolder" -> chooseFolder(result) { uri, flags -> library.selectFolder(uri, flags, call.argument("expected")) }
@@ -686,7 +693,9 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             "previewLyrics" -> reply(result) {
                 library.trackLyrics.preview(requireNotNull(call.argument<String>("text")), call.argument("fileName"))
             }
-            "hasAudioAccess", "folders", "forgetFolder", "scanLibrary", "startScan", "cancelScan", "latestScan", "tracks" -> reply(result) {
+            "hasAudioAccess", "folders", "forgetFolder", "scanLibrary", "startScan", "cancelScan", "latestScan", "tracks" -> reply(
+                result, searchId = if (call.method == "tracks") call.argument<Int>("id") else null,
+            ) {
                 when (call.method) {
                     "hasAudioAccess" -> library.hasAudioAccess()
                     "folders" -> library.folders()

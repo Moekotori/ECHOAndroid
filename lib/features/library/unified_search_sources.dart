@@ -55,9 +55,13 @@ extension _SearchSources on _SearchState {
                 ]),
                 cover: track.cover,
                 icon: Icons.lyrics_outlined,
-                onTap: (context) => PlayerScope.read(
+                track: track,
+                onTap: (context) => _playLocalHit(
                   context,
-                ).play(track, from: hit.position ?? Duration.zero),
+                  track,
+                  _Category.lyrics,
+                  hit.position ?? Duration.zero,
+                ),
               );
             }).toList(),
           );
@@ -81,7 +85,13 @@ extension _SearchSources on _SearchState {
                 subtitle: _detail([row.artist, row.album ?? '']),
                 cover: track.cover,
                 icon: Icons.music_note_outlined,
-                onTap: (context) => PlayerScope.read(context).play(track),
+                track: track,
+                onTap: (context) => _playLocalHit(
+                  context,
+                  track,
+                  _Category.tracks,
+                  Duration.zero,
+                ),
               );
             }).toList(),
           );
@@ -188,6 +198,25 @@ extension _SearchSources on _SearchState {
       groups.addAll(_cloudGroups(scope, term));
     }
     return groups;
+  }
+
+  void _playLocalHit(
+    BuildContext context,
+    Track track,
+    _Category category,
+    Duration from,
+  ) {
+    final window = _sections[category]?.queueAt(track);
+    if (window == null) return;
+    PlayerScope.read(context).play(
+      track,
+      queue: [for (final row in window.rows) row.track!],
+      startIndex: window.index,
+      from: from,
+      continuation: window.next == null
+          ? null
+          : {'search': category.name, 'query': _query, 'cursor': window.next},
+    );
   }
 
   Future<_SearchWindow> _collectionWindow(
@@ -317,7 +346,7 @@ extension _SearchSources on _SearchState {
               _ => Icons.music_note_outlined,
             },
             onTap: parent != null || row.canPlay
-                ? (context) => _openPcRow(context, pc, row, parent)
+                ? (context) => _openPcRow(context, pc, row, parent, page)
                 : null,
           ),
       ],
@@ -329,6 +358,7 @@ extension _SearchSources on _SearchState {
     CompanionSession pc,
     LinkCatalogEntry row,
     LinkCatalogParent? parent,
+    LinkCatalogPage page,
   ) {
     final remote = _remote;
     final device = pc.currentDevice;
@@ -336,7 +366,7 @@ extension _SearchSources on _SearchState {
       return;
     }
     if (parent == null) {
-      unawaited(_playPc(context, remote, pc, device, row));
+      unawaited(_playPc(context, remote, pc, device, row, page));
       return;
     }
     final player = PlayerScope.read(context);
@@ -361,22 +391,22 @@ extension _SearchSources on _SearchState {
     CompanionSession pc,
     LinkDevice device,
     LinkCatalogEntry row,
+    LinkCatalogPage page,
   ) async {
     final ticket = _playRequest;
     bool current() =>
         mounted && identical(remote.companion, pc) && ticket == _playRequest;
     try {
-      if (device.canControlPlayback && remote.remoteMode) {
-        await pc.replaceQueue([row.id], startIndex: 0);
-      } else {
-        final player = PlayerScope.read(context);
-        final track = await grantPcTrack(pc, device, row);
-        if (!current()) return;
-        await player.playLinkQueue(
-          [track],
-          covers: {row.id: pcTrackCover(pc, row)},
-        );
-      }
+      final onPc = device.canControlPlayback && remote.remoteMode;
+      await PcCatalogPlayback(kind: LinkCatalogKind.songs, query: _query).play(
+        session: pc,
+        page: page,
+        track: row,
+        current: current,
+        phone: onPc ? null : PlayerScope.read(context),
+        abort: _pcAbort.future,
+      );
+      if (current() && onPc) remote.refresh();
     } on Exception {
       if (current() && context.mounted) {
         showEchoToast(context, context.l10n.linkFailure);
@@ -400,8 +430,9 @@ extension _SearchSources on _SearchState {
             track.title,
             subtitle: _detail([track.artist, track.album]),
             icon: Icons.music_note_outlined,
-            onTap: (context) =>
-                unawaited(_playPlugin(context, controller, id, track)),
+            onTap: (context) => unawaited(
+              _playPlugin(context, controller, id, track, page, cursor + 2),
+            ),
           ),
         for (final collection in page.collections)
           _SearchRow(
@@ -429,11 +460,19 @@ extension _SearchSources on _SearchState {
     PluginController controller,
     String id,
     PluginSourceTrack track,
+    PluginSourcePage page,
+    int next,
   ) async {
     if (_pluginPlaying) return;
     _pluginPlaying = true;
     try {
-      await controller.playSource(id, track);
+      await controller.playSource(
+        id,
+        track,
+        page: page,
+        next: next,
+        query: _query,
+      );
     } on Object {
       if (context.mounted) {
         showEchoToast(context, context.l10n.pluginSourcePlayFailed);

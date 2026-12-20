@@ -47,188 +47,144 @@ class HistoryRanking extends StatelessWidget {
       index: kind.index,
       onChanged: (i) => onKind(ListeningRankKind.values[i]),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // 种类用分段切换，排序放在右侧；时段在上一级的小选项里。
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 10, 0),
-          // 宽屏（平板横屏）不拉满整行，三段按合适宽度靠左，排序留在最右。
-          child: LayoutBuilder(
-            builder: (context, box) => Row(
-              children: [
-                if (box.maxWidth >= 700) ...[
-                  SizedBox(width: 420, child: kinds),
-                  const Spacer(),
-                ] else
-                  Expanded(child: kinds),
-                const SizedBox(width: 6),
-                Pressable(
-                  scale: .92,
-                  onTap: onOrder,
-                  semanticLabel: order == ListeningRankOrder.plays
-                      ? l10n.historyByPlays
-                      : l10n.historyByTime,
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Row(
-                      children: [
-                        AnimatedSwitcher(
-                          duration: Motion.of(context, Motion.fast),
-                          child: Text(
-                            order == ListeningRankOrder.plays
-                                ? l10n.historyByPlays
-                                : l10n.historyByTime,
-                            key: ValueKey(order),
-                            style: TextStyle(fontSize: 13, color: c.fg2),
-                          ),
-                        ),
-                        const SizedBox(width: 3),
-                        AnimatedRotation(
-                          turns: order == ListeningRankOrder.plays ? 0 : .5,
-                          duration: Motion.of(context, Motion.medium),
-                          curve: Motion.springOf(context),
-                          child: Icon(
-                            Icons.swap_vert_rounded,
-                            size: 16,
-                            color: c.fg2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 6),
-        AnimatedSize(
-          duration: Motion.of(context, Motion.medium),
-          curve: Motion.emphasized,
-          alignment: Alignment.topCenter,
-          child: AnimatedSwitcher(
-            duration: Motion.of(context, const Duration(milliseconds: 360)),
-            switchInCurve: Motion.emphasized,
-            layoutBuilder: (current, previous) => Stack(
-              alignment: Alignment.topCenter,
-              children: [
-                for (final p in previous) Positioned.fill(child: p),
-                ?current,
-              ],
-            ),
-            transitionBuilder: (child, a) =>
-                FadeTransition(opacity: a, child: child),
-            child: KeyedSubtree(
-              key: ValueKey(
-                '${range.name}${kind.name}${order.name}${ranking == null}',
-              ),
-              child: ranking == null
-                  ? const SizedBox(height: 360)
-                  : entries.isEmpty
-                  ? const SizedBox(height: 24)
-                  : _Board(
-                      range: range,
-                      entries: entries,
-                      kind: kind,
-                      order: order,
-                      compared: ranking!.compared,
-                    ),
-            ),
-          ),
-        ),
-        if (entries.length >= 10 || expanded)
-          Center(
-            child: Pressable(
-              scale: .95,
-              onTap: onExpand,
-              semanticLabel: expanded
-                  ? l10n.historyShowLess
-                  : l10n.historyShowTop100,
-              child: ExcludeSemantics(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 14, 10),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+    double measure(ListeningRankEntry e) => order == ListeningRankOrder.plays
+        ? e.plays.toDouble()
+        : e.listenedMs.toDouble();
+    final top = entries.isEmpty ? 0.0 : measure(entries.first);
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 种类用分段切换，排序放在右侧；时段在上一级的小选项里。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 10, 0),
+                // 宽屏（平板横屏）不拉满整行，三段按合适宽度靠左，排序留在最右。
+                child: LayoutBuilder(
+                  builder: (context, box) => Row(
                     children: [
-                      Text(
-                        expanded
-                            ? l10n.historyShowLess
-                            : l10n.historyShowTop100,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: c.fg2,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      AnimatedRotation(
-                        turns: expanded ? -.25 : .25,
-                        duration: Motion.of(context, Motion.medium),
-                        child: Icon(
-                          Icons.chevron_right_rounded,
-                          size: 18,
-                          color: c.fg3,
+                      if (box.maxWidth >= 700) ...[
+                        SizedBox(width: 420, child: kinds),
+                        const Spacer(),
+                      ] else
+                        Expanded(child: kinds),
+                      const SizedBox(width: 6),
+                      Pressable(
+                        scale: .92,
+                        onTap: onOrder,
+                        semanticLabel: order == ListeningRankOrder.plays
+                            ? l10n.historyByPlays
+                            : l10n.historyByTime,
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Row(
+                            children: [
+                              AnimatedSwitcher(
+                                duration: Motion.of(context, Motion.fast),
+                                child: Text(
+                                  order == ListeningRankOrder.plays
+                                      ? l10n.historyByPlays
+                                      : l10n.historyByTime,
+                                  key: ValueKey(order),
+                                  style: TextStyle(fontSize: 13, color: c.fg2),
+                                ),
+                              ),
+                              const SizedBox(width: 3),
+                              AnimatedRotation(
+                                turns: order == ListeningRankOrder.plays
+                                    ? 0
+                                    : .5,
+                                duration: Motion.of(context, Motion.medium),
+                                curve: Motion.springOf(context),
+                                child: Icon(
+                                  Icons.swap_vert_rounded,
+                                  size: 16,
+                                  color: c.fg2,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _Board extends StatelessWidget {
-  const _Board({
-    required this.range,
-    required this.entries,
-    required this.kind,
-    required this.order,
-    required this.compared,
-  });
-
-  final ListeningRange range;
-  final List<ListeningRankEntry> entries;
-  final ListeningRankKind kind;
-  final ListeningRankOrder order;
-  final bool compared;
-
-  @override
-  Widget build(BuildContext context) {
-    double measure(ListeningRankEntry e) => order == ListeningRankOrder.plays
-        ? e.plays.toDouble()
-        : e.listenedMs.toDouble();
-    final top = measure(entries.first);
-    double share(ListeningRankEntry e) =>
-        top <= 0 ? 0 : (measure(e) / top).clamp(0, 1);
-    return Column(
-      children: [
-        _Enter(
-          order: 0,
-          child: _TopCard(
-            entry: entries.first,
-            range: range,
-            kind: kind,
-            order: order,
-            compared: compared,
+              const SizedBox(height: 6),
+            ],
           ),
         ),
-        const SizedBox(height: 4),
-        for (final (i, e) in entries.indexed.skip(1))
-          _Enter(
-            // 只给第一屏错开入场，后面的直接出现。
-            order: i < 12 ? i : 0,
-            child: _Row(
-              rank: i + 1,
-              entry: e,
-              kind: kind,
-              order: order,
-              compared: compared,
-              share: share(e),
+        if (ranking == null)
+          const SliverToBoxAdapter(child: SizedBox(height: 360))
+        else if (entries.isNotEmpty)
+          SliverList.builder(
+            key: ValueKey((range, kind, order)),
+            itemCount: entries.length,
+            itemBuilder: (context, i) {
+              final entry = entries[i];
+              final row = i == 0
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _TopCard(
+                        entry: entry,
+                        range: range,
+                        kind: kind,
+                        order: order,
+                        compared: ranking!.compared,
+                      ),
+                    )
+                  : _Row(
+                      rank: i + 1,
+                      entry: entry,
+                      kind: kind,
+                      order: order,
+                      compared: ranking!.compared,
+                      share: top <= 0 ? 0 : (measure(entry) / top).clamp(0, 1),
+                    );
+              return i < 12 ? _Enter(order: i, child: row) : row;
+            },
+          ),
+        if (entries.length >= 10 || expanded)
+          SliverToBoxAdapter(
+            child: Center(
+              child: Pressable(
+                scale: .95,
+                onTap: onExpand,
+                semanticLabel: expanded
+                    ? l10n.historyShowLess
+                    : l10n.historyShowTop100,
+                child: ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 14, 10),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          expanded
+                              ? l10n.historyShowLess
+                              : l10n.historyShowTop100,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: c.fg2,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        AnimatedRotation(
+                          turns: expanded ? -.25 : .25,
+                          duration: Motion.of(context, Motion.medium),
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: c.fg3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
       ],

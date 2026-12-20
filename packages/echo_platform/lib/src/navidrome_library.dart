@@ -325,6 +325,12 @@ class NavidromeLibrary {
     String source,
     String group,
     int offset,
+  ) async => (await offlineQueuePage(source, group, offset)).entries;
+
+  Future<NavidromePageData> offlineQueuePage(
+    String source,
+    String group,
+    int offset,
   ) async {
     final value = (await _methods
         .invokeMapMethod<Object?, Object?>('navidromePage', {
@@ -334,10 +340,10 @@ class NavidromeLibrary {
           'offset': offset,
           'queue': true,
         }))!;
-    return [
+    return NavidromePageData([
       for (final row in value['entries'] as List)
         NavidromeRow.fromMap(row as Map),
-    ];
+    ], value['next'] as int?);
   }
 
   Future<({int ready, int total})> downloadOfflineGroup(

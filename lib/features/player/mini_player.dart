@@ -203,10 +203,24 @@ class _MiniPlayerState extends State<MiniPlayer>
                               child: Text(
                                 player.errorLabel(context.l10n) ??
                                     context.l10n.selectTrackToPlay,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: c.fg2, fontSize: 14),
                               ),
                             ),
                           ),
+                          if (widget.onChooseControls case final choose?)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              child: OutputBadge(
+                                label: context.l10n.local,
+                                usb: false,
+                                icon: Icons.smartphone_rounded,
+                                onTap: choose,
+                              ),
+                            ),
                           ?widget.trailing,
                         ],
                       )
@@ -347,8 +361,14 @@ Widget _titleSwitcher(BuildContext context, Key current, Widget child) =>
       reverseDuration: Motion.of(context, const Duration(milliseconds: 260)),
       switchInCurve: Motion.emphasized,
       switchOutCurve: Curves.easeInCubic,
-      layoutBuilder: (cur, previous) =>
-          Stack(alignment: Alignment.centerLeft, children: [...previous, ?cur]),
+      layoutBuilder: (cur, previous) => Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          for (final old in previous)
+            IgnorePointer(child: ExcludeSemantics(child: old)),
+          ?cur,
+        ],
+      ),
       transitionBuilder: (child, anim) {
         final incoming = child.key == current;
         return FadeTransition(
@@ -389,18 +409,26 @@ class _TitleBlock extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -.15,
-            color: c.fg,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 22),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -.15,
+                color: c.fg,
+              ),
+            ),
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         Row(
           children: [
             Flexible(
@@ -425,6 +453,9 @@ class _TitleBlock extends StatelessWidget {
                 child: OutputBadge(
                   label: label,
                   usb: usb,
+                  icon: onChooseControls != null && !usb
+                      ? Icons.smartphone_rounded
+                      : null,
                   onTap: onChooseControls,
                 ),
               ),

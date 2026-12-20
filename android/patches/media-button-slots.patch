@@ -115,3 +115,37 @@ index 00000000..016261fa
 +        }
 +    }
 +}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+index cc8c1b85..9a3537f1 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -54,6 +54,7 @@ class EchoPlaybackService : MediaLibraryService() {
+     }
+ 
+     private val listenClock = EchoPlaybackListenClock()
++    private var dismissedByStop = false
+ 
+     private fun publishSurface(player: Player) {
+         EchoPlaybackProcessRuntime.publishSurface(listenClock.sample(
+@@ -63,6 +64,10 @@ class EchoPlaybackService : MediaLibraryService() {
+ 
+     private val playerListener = object : Player.Listener {
+         override fun onPlaybackStateChanged(state: Int) {
++            if (dismissedByStop && state != Player.STATE_IDLE) {
++                dismissedByStop = false
++                setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_AFTER_STOP_OR_ERROR)
++            }
+             if (state == Player.STATE_ENDED) EchoPlaybackProcessRuntime.onSleepTimerEndOfMediaItem()
+             app.echo.android.model.error.EchoDiagnosticEvents.record(app.echo.android.model.error.EchoDiagnosticEvents.Event.PlaybackState, state.toLong())
+         }
+@@ -241,6 +246,10 @@ class EchoPlaybackService : MediaLibraryService() {
+                 EchoPlaybackProcessRuntime.cancelSleepTimer()
+                 player?.pause()
+                 sessionRestorer?.persistFromPlayer(force = true)
++                // A still-bound controller otherwise reposts the notification after stop().
++                // Keep the queue available and restore the normal policy on the next prepare.
++                dismissedByStop = true
++                setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
+                 player?.stop()
+                 stopForeground(STOP_FOREGROUND_REMOVE)
+                 stopSelf()

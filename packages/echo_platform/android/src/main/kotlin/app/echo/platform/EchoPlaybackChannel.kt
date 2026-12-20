@@ -33,6 +33,7 @@ import app.echo.android.model.playback.EchoTrackRef
 import app.echo.android.model.playback.EchoTrackTransitionOptions
 import app.echo.android.model.radio.EchoRadioStation
 import app.echo.android.playback.EchoPlaybackProcessRuntime
+import app.echo.android.playback.EchoLibraryQueuePage
 import app.echo.android.playback.EchoPlaybackRuntimeOptionsStore
 import app.echo.android.playback.EchoPlaybackService
 import app.echo.android.playback.EchoPlaybackSessionCommands
@@ -134,14 +135,22 @@ internal class EchoPlaybackChannel(
 
     suspend fun playPluginSource(
         pluginId: String,
-        track: PluginSourceTrack,
+        tracks: List<PluginSourceTrack>,
+        index: Int,
+        loadNext: (suspend () -> EchoLibraryQueuePage)?,
         resolve: suspend () -> PluginSourceStream,
     ) = commands.withLock {
         val player = player()
         val stream = resolve()
-        val item = track.toQueueItem(pluginId).withPluginStream(pluginId, stream)
+        val items = tracks.mapIndexed { i, row ->
+            val item = row.toQueueItem(pluginId).asQueueEntry()
+            if (i == index) item.withPluginStream(pluginId, stream) else item
+        }
+        val engine = EchoPlaybackProcessRuntime.enginePolicyOrNull()
+        engine?.replaceQueueLookups(emptyList())
+        if (loadNext != null) requireNotNull(engine).continueLibraryQueue(items, loadNext)
         player.restoreMusicModeIfNeeded()
-        player.setMediaItems(listOf(item), 0, 0)
+        player.setMediaItems(items, index, 0)
         player.prepare()
         player.play()
     }
@@ -222,7 +231,8 @@ internal class EchoPlaybackChannel(
             combine(
                 EchoPlaybackProcessRuntime.surface, output.changes, transitions,
                 EchoPlaybackProcessRuntime.audioPipelineState.diagnostics.map { it.decoder.name }.distinctUntilChanged(),
-                combine(EchoSleepTimer.changes, EchoPlaybackProcessRuntime.abLoop, library.smartRadio.changes) { _, _, _ -> Unit },
+                combine(EchoSleepTimer.changes, EchoPlaybackProcessRuntime.abLoop, library.smartRadio.changes,
+                    EchoPlaybackProcessRuntime.queuePaging) { _, _, _, _ -> Unit },
             ) { _, _, _, _, _ -> Unit }.collect { publish() }
         }
     }
@@ -285,7 +295,7 @@ internal class EchoPlaybackChannel(
             result.success(output.usbDiagnostics())
             return
         }
-        if (call.method !in setOf("setListeningPolicy", "setUsbOptions", "play", "playMoment", "enqueue", "queueSnapshot", "editQueue", "setAbLoop", "saveNavidromeQueue", "playLinkTrack", "playLinkQueue", "playLinkHandoff", "linkHandoffWindow", "pauseHandoff", "playCloud", "playQueued", "playRadio", "playEpisode", "toggle", "retryCloudPlayback", "seek", "previous", "next", "setPlaybackSpeed", "setExclusive", "setUsbAutoRequest", "setAudioRoutePolicy", "setDsdMode", "setPcmUpsampling", "setPlaybackDsp", "setMixWithOtherApps", "setTrackTransitions", "setShuffleRule", "requestUsbAccess", "setPlayMode", "setSleepTimer", "setSmartRadioRules", "smartRadioFeedback")) {
+        if (call.method !in setOf("setListeningPolicy", "setUsbOptions", "play", "playMoment", "enqueue", "enqueueAlbum", "queueSnapshot", "editQueue", "setAbLoop", "saveNavidromeQueue", "playLinkTrack", "playLinkQueue", "playLinkHandoff", "linkHandoffWindow", "pauseHandoff", "playCloud", "playQueued", "playRadio", "playEpisode", "toggle", "retryCloudPlayback", "seek", "previous", "next", "setPlaybackSpeed", "setExclusive", "setUsbAutoRequest", "setAudioRoutePolicy", "setDsdMode", "setPcmUpsampling", "setPlaybackDsp", "setMixWithOtherApps", "setTrackTransitions", "setShuffleRule", "requestUsbAccess", "setPlayMode", "setSleepTimer", "setSmartRadioRules", "smartRadioFeedback")) {
             result.notImplemented()
             return
         }
@@ -315,7 +325,10 @@ internal class EchoPlaybackChannel(
                 }
                 if (call.method == "queueSnapshot") {
                     result.success(commands.withLock {
-                        localQueue.snapshot(player(), EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer())
+                        localQueue.snapshot(
+                            player(), EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer(),
+                            call.argument<Number>("knownRevision")?.toLong(),
+                        )
                     })
                     return@launch
                 }
@@ -459,6 +472,16 @@ internal class EchoPlaybackChannel(
         applyShuffleRule(mode, recentCount)
     }
 
+    private suspend fun enqueueAlbum(player: MediaController, albumId: String, next: Boolean) {
+        val total = library.albums.trackStats(albumId).first
+        val idle = player.mediaItemCount == 0 || player.currentMediaItem?.mediaId.isBroadcast()
+        if (idle && total > 0) player.restoreMusicModeIfNeeded()
+        enqueueAlbumPages(player, total, idle, next, { player.isConnected }) { offset, count ->
+            val ids = library.albums.trackWindow(albumId, offset, count).map { it.id }
+            library.queueTracks(ids).map { it.toMediaItem() }
+        }
+    }
+
     private suspend fun MediaController.enqueueNext(item: MediaItem) {
         val command = sendCustomCommand(EchoPlaybackSessionCommands.addNextUp, Bundle().apply {
             putBundle("item", item.toBundleIncludeLocalConfiguration())
@@ -563,7 +586,7 @@ internal class EchoPlaybackChannel(
                 val position = requireNotNull(call.argument<Number>("positionMs")).toLong().coerceAtLeast(0)
                 folderResume.record(player.currentMediaItem, player.currentPosition, force = true)
                 val continuation = call.argument<Map<String, Any?>>("continuation")
-                val folder = continuation?.takeIf { it["parentKind"] == "folder" }?.get("parentId") as? String
+                val folder = continuation?.takeIf { it["parentKind"] == "folder" && it["shufflePages"] != true }?.get("parentId") as? String
                 val source = folder?.let { FolderPlaybackResume.source(it) }
                     ?: SmartRadioAlbum.takeIf { continuation?.get("parentKind") == "album" }
                 val items = queue.map { (sourceId, track) ->
@@ -592,6 +615,8 @@ internal class EchoPlaybackChannel(
                 player.prepare()
                 player.play()
             }
+            "enqueueAlbum" -> enqueueAlbum(player, requireNotNull(call.argument("albumId")),
+                call.argument<Boolean>("next") == true)
             "enqueue" -> {
                 val id = requireNotNull(call.argument<String>("trackId"))
                 val next = requireNotNull(call.argument<Boolean>("next"))
@@ -625,11 +650,18 @@ internal class EchoPlaybackChannel(
                 val position = call.argument<Number>("positionMs")?.toLong()?.coerceAtLeast(0) ?: 0L
                 player.restoreMusicModeIfNeeded()
                 if (handoff) player.pause()
-                player.setMediaItems(
-                    tracks.mapIndexed { index, track ->
-                        linkTrack(track, useStableUri = index > 0).toMediaItem()
-                    }, 0, position,
-                )
+                val items = tracks.mapIndexed { index, track ->
+                    linkTrack(track, useStableUri = index > 0).toMediaItem().asQueueEntry()
+                }
+                val engine = EchoPlaybackProcessRuntime.enginePolicyOrNull()
+                engine?.replaceQueueLookups(emptyList())
+                if (call.method == "playLinkQueue") {
+                    call.argument<Map<String, Any?>>("continuation")?.let { cursor ->
+                        require(cursor["sourceKey"] == tracks.first()["sourceKey"])
+                        requireNotNull(engine).continueLibraryQueue(items) { loadLinkPage(cursor) }
+                    }
+                }
+                player.setMediaItems(items, 0, position)
                 if (handoff) {
                     val mode = requireNotNull(call.argument<String>("order"))
                     player.repeatMode = when (mode) {
@@ -652,17 +684,12 @@ internal class EchoPlaybackChannel(
                 val from = requireNotNull(call.argument<Number>("positionMs")).toLong().coerceAtLeast(0)
                 val limit = if (id.startsWith(MobileNavidrome.prefix)) MobileNavidrome.playbackQueueLimit else 200
                 require(id.length in 1..512 && rows.size in 1..limit && index in rows.indices)
-                val items = rows.map { row ->
-                    val key = requireNotNull(row["key"] as? String)
-                    require(key.length in 1..8192)
-                    EchoTrackRef(
-                        id = cloudTrackId(id, key), uri = cloudMediaUri(id, key),
-                        title = requireNotNull(row["title"] as? String), artist = row["artist"] as? String ?: "",
-                        album = row["album"] as? String, sourceId = "cloud",
-                        artworkUri = (row["coverKey"] as? String)?.takeIf { it.length in 1..4096 }
-                            ?.let { cloudArtworkUri(id, it) },
-                        durationMs = (row["durationMs"] as? Number)?.toLong()?.coerceAtLeast(0) ?: 0,
-                    ).toMediaItem().buildUpon().setMimeType(row["mime"] as? String).build()
+                val items = rows.map { cloudQueueItem(id, it).asQueueEntry() }
+                val engine = EchoPlaybackProcessRuntime.enginePolicyOrNull()
+                engine?.replaceQueueLookups(emptyList())
+                call.argument<Map<String, Any?>>("continuation")?.let { source ->
+                    val pages = CloudQueuePages(MobileCloudLibrary.get(context), id, source)
+                    requireNotNull(engine).continueLibraryQueue(items, pages::load)
                 }
                 player.restoreMusicModeIfNeeded()
                 player.setMediaItems(items, index, from)
@@ -750,7 +777,8 @@ internal class EchoPlaybackChannel(
                 }
             }
             "previous" -> player.seekToPrevious()
-            "next" -> if (!library.smartRadio.advanceAtTail()) player.seekToNextMediaItem()
+            "next" -> if (EchoPlaybackProcessRuntime.enginePolicyOrNull()?.advanceLibraryQueueAtTail() != true &&
+                !library.smartRadio.advanceAtTail()) player.seekToNextMediaItem()
             "setPlayMode" -> {
                 if (player.currentMediaItem?.mediaId.isBroadcast()) return
                 player.repeatMode = when (requireNotNull(call.argument<String>("repeat"))) {
@@ -831,6 +859,29 @@ internal class EchoPlaybackChannel(
             url.scheme in setOf("http", "https") && !url.host.isNullOrBlank() && url.userInfo == null &&
                 url.query == null && url.fragment == null && LINK_GRANT_PATH.matches(url.encodedPath.orEmpty())
         }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun loadLinkPage(cursor: Map<String, Any?>): EchoLibraryQueuePage {
+        val result = kotlinx.coroutines.withTimeoutOrNull(25_000) {
+            suspendCancellableCoroutine<Map<*, *>?> { pending ->
+                linkStreams.invokeMethod("loadQueuePage", cursor, object : MethodChannel.Result {
+                    override fun success(result: Any?) {
+                        if (pending.isActive) pending.resume(result as? Map<*, *>)
+                    }
+                    override fun error(code: String, message: String?, details: Any?) = success(null)
+                    override fun notImplemented() = success(null)
+                })
+            }
+        } ?: throw LibraryFailure("linkUnavailable", "Could not extend the current queue")
+        val rows = result["tracks"] as List<Map<String, Any?>>
+        require(rows.size <= 16 && rows.all { it["sourceKey"] == cursor["sourceKey"] })
+        val next = result["continuation"] as? Map<String, Any?>
+        require(next == null || next != cursor && next["sourceKey"] == cursor["sourceKey"])
+        return EchoLibraryQueuePage(
+            emptyList(), if (next == null) null else suspend { loadLinkPage(next) },
+            mediaItems = rows.map { linkTrack(it, useStableUri = true).toMediaItem() },
+        )
     }
 
     private suspend fun resolveLinkStream(source: String, id: String): String? =
@@ -948,6 +999,7 @@ internal class EchoPlaybackChannel(
         target.success(output.deviceStatus(playing) + mapOf(
             "trackId" to item?.mediaId,
             "queueRevision" to localQueue.revision,
+            "shuffleRevision" to localQueue.shuffleRevision(shufflePlayer),
             "abLoop" to EchoPlaybackProcessRuntime.abLoop.value.takeIf { it.active && it.trackId == item?.mediaId }
                 ?.let { mapOf("startMs" to it.startMs, "endMs" to it.endMs) },
             "repeat" to when (player?.repeatMode) {
@@ -968,10 +1020,14 @@ internal class EchoPlaybackChannel(
                     ?.let { engine.getMediaItemAt(it).mediaMetadata.title?.toString() }
             },
             "nextTitle" to (shufflePlayer ?: player)?.let { engine ->
-                engine.nextMediaItemIndex.takeIf { it in 0 until engine.mediaItemCount }
+                engine.nextMediaItemIndex.takeIf {
+                    it in 0 until engine.mediaItemCount &&
+                        (!EchoPlaybackProcessRuntime.queuePaging.value || engine.shuffleModeEnabled ||
+                            it > engine.currentMediaItemIndex)
+                }
                     ?.let { engine.getMediaItemAt(it).mediaMetadata.title?.toString() }
             },
-            "upcoming" to player?.let(localQueue::upcoming),
+            "upcoming" to player?.let { localQueue.upcoming(it, EchoPlaybackProcessRuntime.queuePaging.value) },
             "sleepTimerMinutes" to when (EchoPlaybackProcessRuntime.sleepTimerMode) {
                 EchoSleepTimerMode.Off -> 0
                 EchoSleepTimerMode.EndOfTrack -> -1
@@ -988,7 +1044,7 @@ internal class EchoPlaybackChannel(
             "title" to (radio?.title ?: metadata?.title?.toString()),
             "artist" to (radio?.artist ?: metadata?.artist?.toString()),
             "album" to metadata?.albumTitle?.toString(),
-            "hasArtwork" to (metadata?.artworkUri != null || pluginMedia?.artworkUrl != null),
+            "hasArtwork" to (metadata?.artworkUri != null || pluginMedia?.artworkUrl != null || localArtworkTrack(item?.mediaId)),
             // Restored radio and podcast items carry a web cover that Flutter loads itself.
             "artworkUrl" to metadata?.artworkUri?.toString()?.takeIf {
                 item?.mediaId.isBroadcast() && (it.startsWith("https://") || it.startsWith("http://"))
@@ -1009,7 +1065,8 @@ internal class EchoPlaybackChannel(
             "speedLocked" to output.speedLocked,
             "nightcore" to (if (parameters.speed == 1f) preferences.getBoolean("nightcore", false)
                 else parameters.pitch == parameters.speed),
-            "hasNext" to (shuffleControls?.canSkipNext ?: (player?.hasNextMediaItem() == true || library.smartRadio.canAdvance())),
+            "hasNext" to (EchoPlaybackProcessRuntime.queuePaging.value ||
+                (shuffleControls?.canSkipNext ?: (player?.hasNextMediaItem() == true || library.smartRadio.canAdvance()))),
             "hasPrevious" to (shuffleControls?.canSkipPrevious ?: (player?.hasPreviousMediaItem() == true)),
             "shuffledNextIndex" to shuffledNextIndex,
             "shuffledNext" to shuffledNext?.let {

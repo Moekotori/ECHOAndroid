@@ -184,6 +184,50 @@ class LyricLine {
           .firstOrNull
           ?.text;
 
+  /// Map the lead's UTF-16 offsets to pronunciation syllables once per line.
+  /// With no reliable correspondence, keep proportional progress.
+  List<double>? pronunciationOffsets() {
+    final reading = pronunciation;
+    if (reading == null || text.isEmpty || reading.isEmpty) return null;
+    final syllables = LyricWord._visibleText.allMatches(reading).toList();
+    if (syllables.length < 2) return null;
+    final units = <(int, int)>[];
+    if (words.isNotEmpty && words.length == syllables.length) {
+      var start = 0;
+      for (final word in words) {
+        final end = start + word.text.length;
+        if (end <= start || end > text.length) return null;
+        units.add((start, end));
+        start = end;
+      }
+    } else {
+      for (final match in _pronouncedUnits.allMatches(text)) {
+        units.add((match.start, match.end));
+      }
+    }
+    if (units.length != syllables.length) return null;
+    final offsets = List<double>.filled(text.length + 1, 0);
+    var previous = 0;
+    for (var i = 0; i < units.length; i++) {
+      final (start, end) = units[i];
+      final target = syllables[i].start;
+      final next = i + 1 < units.length
+          ? syllables[i + 1].start
+          : reading.length;
+      for (var k = previous; k < start; k++) {
+        offsets[k] = target.toDouble();
+      }
+      for (var k = start; k <= end; k++) {
+        offsets[k] = target + (next - target) * (k - start) / (end - start);
+      }
+      previous = end;
+    }
+    offsets.fillRange(previous, offsets.length, reading.length.toDouble());
+    return offsets;
+  }
+
+  static final _pronouncedUnits = RegExp(r'[\p{L}\p{N}]\p{M}*', unicode: true);
+
   /// 位置 [p] 时已唱到 [text] 的第几个字符（可带小数，表示当前字唱到一半）。
   ///
   /// [lineEnd] 是下一行的开始时间，用来补最后一个词缺省的结束时间。

@@ -120,11 +120,13 @@ class _HiddenTracksPageState extends State<HiddenTracksPage> {
                 ),
               );
             }
-            if (!snapshot.hasData)
+            if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
+            }
             final rows = snapshot.requireData;
-            if (rows.isEmpty && _offset == 0)
+            if (rows.isEmpty && _offset == 0) {
               return Center(child: Text(l.noHiddenTracks));
+            }
             final next = rows.length > _pageSize;
             final enabled =
                 !_busy && snapshot.connectionState == ConnectionState.done;

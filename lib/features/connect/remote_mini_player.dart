@@ -20,7 +20,7 @@ CoverArt pcCover(RemotePlayback now) =>
 /// 遥控模式下的迷你栏：显示电脑正在播放，播放键和左右滑动都发到电脑。
 ///
 /// 和 [MiniPlayer] 同尺寸同外观，徽标换成电脑名，提示声音从哪里出来。
-class RemoteMiniPlayer extends StatelessWidget {
+class RemoteMiniPlayer extends StatefulWidget {
   const RemoteMiniPlayer({
     super.key,
     required this.remote,
@@ -33,23 +33,31 @@ class RemoteMiniPlayer extends StatelessWidget {
   final VoidCallback? onChooseControls;
   final Widget? trailing;
 
+  @override
+  State<RemoteMiniPlayer> createState() => _RemoteMiniPlayerState();
+}
+
+class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
+  bool _cancelled = false;
+
   void _swipe(DragEndDetails d) {
     final v = d.primaryVelocity ?? 0;
-    if (v.abs() < 300) return;
+    if (_cancelled || v.abs() < 300) return;
     HapticFeedback.lightImpact();
-    remote.skip(v < 0 ? 1 : -1);
+    widget.remote.skip(v < 0 ? 1 : -1);
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: remote,
+    listenable: widget.remote,
     builder: (context, _) {
+      final remote = widget.remote;
       final c = EchoColors.of(context);
       final now = remote.connectedPlayback;
       final device = now?.device ?? context.l10n.computer;
       return Pressable(
         scale: .98,
-        onTap: onOpen,
+        onTap: widget.onOpen,
         semanticLabel: context.l10n.openDeviceRemote(device),
         child: GlassSurface(
           radius: MiniPlayer.height / 2,
@@ -60,73 +68,90 @@ class RemoteMiniPlayer extends StatelessWidget {
               child: Row(
                 children: [
                   Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onHorizontalDragEnd: now == null ? null : _swipe,
-                      child: Row(
-                        children: [
-                          if (now != null)
-                            SpinningDisc(
-                              cover: pcCover(now),
-                              playing: now.playing,
-                            )
-                          else
-                            SizedBox.square(
-                              dimension: 46,
-                              child: Icon(
-                                Icons.desktop_windows_rounded,
-                                color: c.fg2,
-                              ),
-                            ),
-                          const SizedBox(width: 11),
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  now?.title ??
-                                      context.l10n.readingComputerPlayback,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -.15,
-                                    color: now == null ? c.fg2 : c.fg,
-                                  ),
+                    child: Listener(
+                      onPointerDown: (_) => _cancelled = false,
+                      onPointerCancel: (_) => _cancelled = true,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragEnd: now == null ? null : _swipe,
+                        child: Row(
+                          children: [
+                            if (now != null)
+                              SpinningDisc(
+                                cover: pcCover(now),
+                                playing: now.playing,
+                              )
+                            else
+                              SizedBox.square(
+                                dimension: 46,
+                                child: Icon(
+                                  Icons.desktop_windows_rounded,
+                                  color: c.fg2,
                                 ),
-                                const SizedBox(height: 2),
-                                Row(
-                                  children: [
-                                    Flexible(
+                              ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 22,
+                                    ),
+                                    child: Align(
+                                      alignment:
+                                          AlignmentDirectional.centerStart,
+                                      widthFactor: 1,
+                                      heightFactor: 1,
                                       child: Text(
-                                        remote.errorLabel(context.l10n) ??
-                                            now?.artist ??
-                                            '',
+                                        now?.title ??
+                                            context
+                                                .l10n
+                                                .readingComputerPlayback,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          fontSize: 12,
-                                          color: c.fg2,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: -.15,
+                                          color: now == null ? c.fg2 : c.fg,
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: OutputBadge(
-                                        label: device,
-                                        usb: false,
-                                        icon: Icons.desktop_windows_rounded,
-                                        onTap: onChooseControls,
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          remote.errorLabel(context.l10n) ??
+                                              now?.artist ??
+                                              '',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: c.fg2,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: OutputBadge(
+                                          label: device,
+                                          usb: false,
+                                          icon: Icons.desktop_windows_rounded,
+                                          onTap: widget.onChooseControls,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -137,7 +162,7 @@ class RemoteMiniPlayer extends StatelessWidget {
                     color: c.tintInk(now == null ? 232 : pcCover(now).hue),
                     onToggle: remote.toggle,
                   ),
-                  ?trailing,
+                  ?widget.trailing,
                 ],
               ),
             ),

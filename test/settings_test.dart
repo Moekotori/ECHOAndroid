@@ -91,6 +91,13 @@ void main() {
 
     await tester.tap(find.text('声音与输出'));
     await settle(tester);
+    // USB 分组在播放行为之后，短屏上需要滚动才会创建这一行。
+    await tester.scrollUntilVisible(
+      find.text('独占输出'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await settle(tester);
     expect(find.text('独占输出'), findsOneWidget);
     expect(find.text('均衡器'), findsNothing);
     await tester.tap(find.bySemanticsLabel('返回'));

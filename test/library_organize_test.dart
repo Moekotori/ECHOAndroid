@@ -262,10 +262,13 @@ void main() {
       await tester.tap(find.byType(FilledButton));
       await tester.pumpAndSettle();
       expect(writes, [tracks.first.id, tracks.last.id, tracks.last.id]);
-      expect(
-        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
-        isNull,
-      );
+      expect(find.widgetWithText(FilledButton, 'Retry'), findsNothing);
+      final done = find.widgetWithText(FilledButton, 'Done');
+      expect(done, findsOneWidget);
+      await tester.tap(done);
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryTagBatch), findsOneWidget);
+      expect(writes, hasLength(3));
     },
   );
 

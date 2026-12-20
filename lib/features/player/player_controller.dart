@@ -390,8 +390,9 @@ class PlayerController extends ChangeNotifier {
       }
       // Album details supply up to 1,000 ordered IDs. Query-backed pages already
       // include their own window and the cursor for its exact end.
-      final start = tracks.length > 1000 ? math.max(0, selected - 50) : 0;
-      final window = tracks.skip(start).take(1000).toList();
+      final limit = LocalPlayback.localQueueLimit ?? tracks.length;
+      final start = tracks.length > limit ? math.max(0, selected - 50) : 0;
+      final window = tracks.skip(start).take(limit).toList();
       _requestedTracks = {for (final item in window) item.id: item};
       unawaited(
         _run(
@@ -430,6 +431,7 @@ class PlayerController extends ChangeNotifier {
     int index, {
     Duration from = Duration.zero,
     bool entireQueue = false,
+    Map<String, Object?>? continuation,
   }) {
     if (index < 0 || index >= tracks.length) return;
     final playback = _playback;
@@ -455,6 +457,7 @@ class PlayerController extends ChangeNotifier {
           [for (final row in window) row.$2],
           index: index - offset,
           from: from,
+          continuation: continuation,
         ),
       ),
     );
@@ -587,9 +590,22 @@ class PlayerController extends ChangeNotifier {
     await playback.playLinkTrack(track, from: from);
   }
 
+  void rememberLinkCovers(String source, Map<String, CoverArt> covers) {
+    if (_disposed || covers.isEmpty) return;
+    final recent = {..._linkCovers};
+    for (final entry in covers.entries) {
+      recent[(source, entry.key)] = entry.value;
+    }
+    while (recent.length > 128) {
+      recent.remove(recent.keys.first);
+    }
+    _linkCovers = recent;
+  }
+
   Future<void> playLinkQueue(
     List<LocalLinkTrack> tracks, {
     Map<String, CoverArt> covers = const {},
+    Map<String, Object?>? continuation,
   }) async {
     final playback = _playback;
     if (playback == null) throw StateError('Local playback is unavailable');
@@ -605,7 +621,7 @@ class PlayerController extends ChangeNotifier {
         (track.sourceKey, track.trackId): ?covers[track.trackId],
     };
     try {
-      await playback.playLinkQueue(tracks);
+      await playback.playLinkQueue(tracks, continuation: continuation);
     } on Object {
       if (identical(_linkCovers, requested)) _linkCovers = previous;
       rethrow;
@@ -862,6 +878,7 @@ class PlayerController extends ChangeNotifier {
         old.hasPrevious != snapshot.hasPrevious ||
         old.shuffledNext != snapshot.shuffledNext ||
         old.shuffledNextIndex != snapshot.shuffledNextIndex ||
+        old.shuffleRevision != snapshot.shuffleRevision ||
         old.shuffle != snapshot.shuffle ||
         old.nextTitle != snapshot.nextTitle ||
         old.previousTitle != snapshot.previousTitle ||

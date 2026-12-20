@@ -9,6 +9,18 @@ import 'package:material_ui/material_ui.dart';
 Duration ms(int v) => Duration(milliseconds: v);
 
 void main() {
+  test('罗马音按音节对齐，短音节不会提前点亮下一字', () {
+    const line = LyricLine(Duration.zero, '无法，去', romanization: 'mou fa heoi');
+    expect(line.pronunciationOffsets(), [0.0, 4.0, 7.0, 7.0, 11.0]);
+    const joined = LyricLine(Duration.zero, '夏空', romanization: 'natsuzora');
+    expect(joined.pronunciationOffsets(), isNull);
+    final grouped = LyricLine.timed(Duration.zero, [
+      LyricWord(ms(0), '今日'),
+      LyricWord(ms(400), 'は'),
+    ], romanization: 'kyou wa');
+    expect(grouped.pronunciationOffsets(), [0.0, 2.5, 5.0, 7.0]);
+  });
+
   final line = LyricLine.timed(ms(1000), [
     LyricWord(ms(1000), '风', end: ms(1400)),
     LyricWord(ms(1400), '还在'),

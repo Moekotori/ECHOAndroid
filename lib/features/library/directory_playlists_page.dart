@@ -18,7 +18,7 @@ class DirectoryPlaylistsPage extends StatefulWidget {
 class _DirectoryPlaylistsPageState extends State<DirectoryPlaylistsPage> {
   PlaylistDiscovery? result;
   final imported = <String>{};
-  bool busy = false, failed = false;
+  bool busy = false, failed = false, customFolder = false;
   @override
   void initState() {
     super.initState();
@@ -35,6 +35,7 @@ class _DirectoryPlaylistsPageState extends State<DirectoryPlaylistsPage> {
       if (found != null && mounted) {
         setState(() {
           result = found;
+          customFolder = choose;
           imported.clear();
         });
       }
@@ -118,9 +119,17 @@ class _DirectoryPlaylistsPageState extends State<DirectoryPlaylistsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (result?.partial == true)
+                if (result?.hasMore == true)
+                  ListTile(
+                    title: Text(l.scanMorePlaylists),
+                    trailing: TextButton(
+                      onPressed: busy ? null : () => _discover(customFolder),
+                      child: Text(customFolder ? l.chooseFolder : l.loadMore),
+                    ),
+                  )
+                else if (result?.partial == true)
                   ListTile(title: Text(l.scanDiscoveryPartial)),
-                if (result?.items.isEmpty == true)
+                if (result?.items.isEmpty == true && result?.partial != true)
                   ListTile(title: Text(l.scanListEmpty)),
                 for (final item
                     in result?.items ?? const <DiscoveredPlaylist>[])

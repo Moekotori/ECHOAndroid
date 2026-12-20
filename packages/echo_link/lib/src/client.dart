@@ -429,6 +429,34 @@ class CompanionSession implements RemoteSession {
         'startTrackId': ?startTrackId,
       });
 
+  /// One guarded playback command. The PC owns further reads and playback.
+  Future<RemotePlayback> playCatalog({
+    required LinkCatalogEntry track,
+    required LinkCatalogKind kind,
+    required int page,
+    String query = '',
+    String? sort,
+    LinkCatalogParent? parentKind,
+    String? parentId,
+  }) {
+    if (currentDevice?.capabilities['catalogPlayback'] != true ||
+        currentDevice?.canControlPlayback != true) {
+      throw const LinkException('Catalog playback is unavailable');
+    }
+    return _companionCommand({
+      'command': 'playCatalog',
+      'output': 'pc',
+      'trackId': track.id,
+      'playlistItemId': ?track.playlistItemId,
+      'kind': kind.name,
+      'page': page,
+      if (query.isNotEmpty) 'q': query,
+      'sort': ?sort,
+      'parentKind': ?parentKind?.name,
+      'parentId': ?parentId,
+    });
+  }
+
   Future<RemotePlayback> replaceQueue(
     List<String> trackIds, {
     int startIndex = 0,

@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:echo_mobile/design/cover_art.dart';
+import 'package:echo_mobile/design/page_memory.dart';
 import 'package:echo_mobile/app/echo_app.dart';
 import 'package:echo_mobile/features/history/history_page.dart';
 import 'package:echo_mobile/l10n/localization.dart';
@@ -39,6 +43,70 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('恢复百强榜只构建可见封面，离屏通知合并，回到列表后可滚到底收起', (tester) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1170, 2532);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final source = _HundredSource();
+    addTearDown(source.events.close);
+    final memory = PageMemory()
+      ..write('history/tab', 1)
+      ..write('history/expanded', true);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: appLocalizationDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: PageMemoryScope(
+          memory: memory,
+          child: Scaffold(
+            body: HistoryPage(source: source, clock: () => _now),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(source.limits, [100]);
+    expect(source.reports, 0);
+    expect(find.byType(CoverImage).evaluate().length, inInclusiveRange(1, 24));
+    expect(find.text('Track 100'), findsNothing);
+    final nav = Navigator.of(tester.element(find.byType(HistoryPage)));
+    unawaited(
+      nav.push(MaterialPageRoute<void>(builder: (_) => const Scaffold())),
+    );
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      source.events.add(null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+    }
+    expect(source.limits, [100]);
+    expect(source.reports, 0);
+    nav.pop();
+    await tester.pumpAndSettle();
+    expect(source.limits, [100, 100]);
+    expect(source.reports, 0);
+    final list = find
+        .descendant(
+          of: find.byKey(const PageStorageKey('history-ranking')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(find.text('收起'), 560, scrollable: list);
+    await tester.ensureVisible(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(find.text('Track 100'), findsOneWidget);
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(source.limits, [100, 100, 10]);
+    expect(find.text('查看前 100'), findsOneWidget);
+    await tester.tap(find.text('最近播放'));
+    await tester.pumpAndSettle();
+    expect(source.reports, 1);
+    expect(source.limits, hasLength(3));
+  });
+
   testWidgets('听歌记录：时段、排行榜切换与展开', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -126,4 +194,44 @@ void main() {
     expect(find.byType(HistoryPage), findsOneWidget);
     expect(find.text('排行榜'), findsOneWidget);
   });
+}
+
+class _HundredSource extends _RecordingSource {
+  final events = StreamController<void>.broadcast();
+  final limits = <int>[];
+  var reports = 0;
+
+  @override
+  Stream<void> get changes => events.stream;
+
+  @override
+  Future<ListeningReport> report(ListeningRange range) {
+    reports++;
+    return super.report(range);
+  }
+
+  @override
+  Future<ListeningRanking> ranking(
+    ListeningRange range,
+    ListeningRankKind kind, {
+    ListeningRankOrder order = ListeningRankOrder.plays,
+    int limit = 10,
+  }) async {
+    limits.add(limit);
+    return ListeningRanking(
+      compared: true,
+      entries: [
+        for (var i = 1; i <= limit; i++)
+          ListeningRankEntry(
+            key: 'sample-$i',
+            title: 'Track $i',
+            subtitle: 'Artist',
+            coverTrackId: 'sample-$i',
+            plays: 201 - i,
+            listenedMs: 3600000,
+            tracks: 1,
+          ),
+      ],
+    );
+  }
 }

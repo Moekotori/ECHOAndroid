@@ -21,10 +21,11 @@ void main() {
     await step(tester);
     await tester.tap(find.bySemanticsLabel('菜单'));
     await step(tester);
-    await tester.tap(find.text('搜索歌曲、设置和功能'));
+    await tester.tap(find.text('搜索设置和功能'));
     await step(tester);
     expect(find.byType(SideMenu), findsNothing);
     expect(find.byType(GlobalSearchPage), findsOneWidget);
+    expect(find.text('搜索设置和功能'), findsOneWidget);
   }
 
   Future<void> type(WidgetTester tester, String text) async {
@@ -97,7 +98,7 @@ void main() {
 
     await tester.tap(find.bySemanticsLabel('菜单'));
     await step(tester);
-    await tester.tap(find.text('搜索歌曲、设置和功能'));
+    await tester.tap(find.text('搜索设置和功能'));
     await step(tester);
     expect(search, findsOneWidget);
     expect(find.text('均衡'), findsOneWidget);

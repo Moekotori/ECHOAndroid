@@ -2,7 +2,7 @@ package app.echo.platform
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import app.echo.android.playback.EchoPlaybackArtwork
 import android.net.Uri
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -42,6 +42,7 @@ internal class LocalCollections(
 
     val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists")
     private val artworkIo = Dispatchers.IO.limitedParallelism(2)
+    private val localArtwork = LocalArtwork(context)
 
     fun startHistory() = recorder.start()
 
@@ -88,6 +89,7 @@ internal class LocalCollections(
             call.argument<Int>("limit") ?: 10,
         )
         "isFavorite" -> database.playlistDao().isFavorite(requireNotNull(call.argument<String>("trackId")))
+        "playlistQueueTracks" -> members.eligible(requireNotNull(call.argument<List<String>>("trackIds")))
         "playlistTargets" -> members.targets(call.argument<List<String>>("trackIds").orEmpty())
         "playlistContains" -> members.contained(
             requireNotNull(call.argument<String>("id")), call.argument<List<String>>("trackIds").orEmpty(),
@@ -231,6 +233,8 @@ internal class LocalCollections(
                 checkNotNull(local.track(value("trackId")))
                 repository.addTrackToLocalPlaylist(value("id"), value("trackId"))
             }
+            "saveQueue" -> members.saveQueue(call.argument("id"), call.argument("name"),
+                requireNotNull(call.argument<List<String>>("trackIds")))
             "addMany" -> members.add(value("id"), requireNotNull(call.argument<List<String>>("trackIds")))
             "moveMember" -> members.move(value("id"), requireNotNull(call.argument<Number>("memberId")).toLong(),
                 requireNotNull(call.argument<Number>("anchorId")).toLong(), requireNotNull(call.argument<Number>("revision")).toLong())
@@ -303,7 +307,7 @@ internal class LocalCollections(
                 "mqa" to track.mqa, "rating" to track.rating,
                 "clipStartMs" to track.clipStartMs, "clipEndMs" to track.clipEndMs,
                 "trackNumber" to track.trackNumber, "discNumber" to track.discNumber, "year" to track.year,
-                "favorite" to (track.id in favorites), "hasArtwork" to (track.artworkUri != null))
+                "favorite" to (track.id in favorites), "hasArtwork" to (track.artworkUri != null || localArtworkTrack(track.id)))
         }
     }
 
@@ -350,26 +354,15 @@ internal class LocalCollections(
     }
 
     private suspend fun artwork(id: String, size: Int): ByteArray? = withContext(artworkIo) {
-        val uri = if (id.startsWith("playlist-cover:")) {
+        val edge = size.coerceIn(48, 768)
+        val bitmap = if (id.startsWith("playlist-cover:")) {
             val key = id.removePrefix("playlist-cover:")
             val playlistId = key.substringBeforeLast(':')
-            customCover(database.playlistDao().getPlaylist(playlistId)?.artworkUri)
+            val uri = customCover(database.playlistDao().getPlaylist(playlistId)?.artworkUri)
                 ?.takeIf { it.name == key.substringAfterLast(':') }?.let(Uri::fromFile)
-        } else local.track(id)?.artworkUri?.let(Uri::parse)
-        if (uri == null) return@withContext null
-        if (uri.scheme !in setOf("content", "file")) return@withContext null
-        val edge = size.coerceIn(48, 768)
-        val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-        val options = BitmapFactory.Options().apply {
-            while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize.coerceAtLeast(1) > edge * 2) {
-                inSampleSize = inSampleSize.coerceAtLeast(1) * 2
-            }
-        }
-        val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-            ?: return@withContext null
+            EchoPlaybackArtwork.load(context, uri?.toString(), null, edge * 2)
+        } else local.track(id)?.let { localArtwork.load(it, edge * 2) }
+        if (bitmap == null) return@withContext null
         val scale = minOf(1f, edge.toFloat() / maxOf(bitmap.width, bitmap.height))
         val scaled = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
             (bitmap.height * scale).toInt().coerceAtLeast(1), true)

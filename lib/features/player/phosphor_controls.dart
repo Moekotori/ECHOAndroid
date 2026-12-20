@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/page_activity.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
@@ -33,7 +34,7 @@ class PhosphorControls extends StatefulWidget {
 
   final PlayerController player;
 
-  /// 播放时逐帧通知，进度条和时间据此前进。
+  /// 播放时逐帧通知，只重绘进度条的方格。
   final ValueListenable<double> frame;
   final String mode;
 
@@ -48,29 +49,29 @@ class PhosphorControls extends StatefulWidget {
   State<PhosphorControls> createState() => _PhosphorControlsState();
 }
 
-class _PhosphorControlsState extends State<PhosphorControls> {
+class _PhosphorControlsState extends State<PhosphorControls> with PageActivity {
   double? _drag;
 
   /// 进度与时间自己的走表：[PhosphorControls.frame] 是动效时钟，系统关闭动画时
   /// 不走，进度条不能只靠它刷新。
   final _beat = ValueNotifier(0);
   Timer? _timer;
-  late final Listenable _repaint = Listenable.merge([widget.frame, _beat]);
+  late Listenable _repaint = Listenable.merge([widget.frame, _beat]);
 
   @override
-  void initState() {
-    super.initState();
-    _syncTimer();
-  }
+  void onPageActivityChanged(bool active) => _syncTimer();
 
   @override
   void didUpdateWidget(PhosphorControls old) {
     super.didUpdateWidget(old);
+    if (old.frame != widget.frame) {
+      _repaint = Listenable.merge([widget.frame, _beat]);
+    }
     _syncTimer();
   }
 
   void _syncTimer() {
-    final run = widget.player.playing;
+    final run = pageActive && widget.player.playing;
     if (run && _timer == null) {
       _timer = Timer.periodic(
         const Duration(milliseconds: 250),
@@ -79,7 +80,6 @@ class _PhosphorControlsState extends State<PhosphorControls> {
     } else if (!run && _timer != null) {
       _timer!.cancel();
       _timer = null;
-      _beat.value++;
     }
   }
 
@@ -88,12 +88,6 @@ class _PhosphorControlsState extends State<PhosphorControls> {
     _timer?.cancel();
     _beat.dispose();
     super.dispose();
-  }
-
-  double get _fraction {
-    final total = widget.player.duration.inMilliseconds;
-    if (total <= 0) return 0;
-    return (widget.player.position.inMilliseconds / total).clamp(0.0, 1.0);
   }
 
   void _dragTo(double dx, double width) {
@@ -145,13 +139,13 @@ class _PhosphorControlsState extends State<PhosphorControls> {
             onHorizontalDragCancel: () => setState(() => _drag = null),
             child: SizedBox(
               height: 26,
-              child: ListenableBuilder(
-                listenable: _repaint,
-                builder: (context, _) => CustomPaint(
+              child: RepaintBoundary(
+                child: CustomPaint(
                   painter: _BlockBar(
-                    fraction: _drag ?? _fraction,
-                    dragging: _drag != null,
-                    pulse: .5 + .5 * math.sin(widget.frame.value * 5.2),
+                    player: player,
+                    drag: _drag,
+                    frame: widget.frame,
+                    repaint: _repaint,
                   ),
                   child: const SizedBox.expand(),
                 ),
@@ -160,7 +154,7 @@ class _PhosphorControlsState extends State<PhosphorControls> {
           ),
         ),
         ListenableBuilder(
-          listenable: _repaint,
+          listenable: _beat,
           builder: (context, _) {
             final total = player.duration;
             final at = _drag == null ? player.position : total * _drag!;
@@ -320,17 +314,16 @@ class _Key extends StatelessWidget {
 
 /// 一排方块格子组成的进度条，已播放的格子点亮，正在走的那格半亮。
 class _BlockBar extends CustomPainter {
-  const _BlockBar({
-    required this.fraction,
-    required this.dragging,
-    this.pulse = 1,
-  });
+  _BlockBar({
+    required this.player,
+    required this.drag,
+    required this.frame,
+    required Listenable repaint,
+  }) : super(repaint: repaint);
 
-  final double fraction;
-  final bool dragging;
-
-  /// 0–1，播放头那一格随之呼吸。
-  final double pulse;
+  final PlayerController player;
+  final double? drag;
+  final ValueListenable<double> frame;
 
   static const _cell = 6.0, _gap = 2.0;
 
@@ -340,7 +333,13 @@ class _BlockBar extends CustomPainter {
     if (count <= 0) return;
     final pitch = (size.width + _gap) / count;
     final width = pitch - _gap;
-    final h = dragging ? 12.0 : 10.0;
+    final h = drag != null ? 12.0 : 10.0;
+    final total = player.duration.inMilliseconds;
+    final fraction =
+        drag ??
+        (total <= 0
+            ? 0.0
+            : (player.position.inMilliseconds / total).clamp(0.0, 1.0));
     final top = (size.height - h) / 2;
     final lit = fraction * count;
     final on = Paint()..color = PhosphorTone.accent;
@@ -371,6 +370,7 @@ class _BlockBar extends CustomPainter {
     // 播放头：最后一格点亮的格子发白、带一圈呼吸的光晕。
     final head = lit.floor() - 1;
     if (head >= 0) {
+      final pulse = .5 + .5 * math.sin(frame.value * 5.2);
       final r = Rect.fromLTWH(head * pitch, top, width, h);
       canvas.drawRect(
         r.inflate(2),
@@ -383,8 +383,6 @@ class _BlockBar extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BlockBar old) =>
-      old.fraction != fraction ||
-      old.dragging != dragging ||
-      old.pulse != pulse;
+  // 换歌、暂停和跳转仍由外层播放器更新，播放时钟只触发 paint。
+  bool shouldRepaint(_BlockBar old) => true;
 }

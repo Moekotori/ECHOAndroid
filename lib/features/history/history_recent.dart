@@ -24,11 +24,19 @@ class HistoryRecent extends StatelessWidget {
       (groups[d] ??= []).add(e);
     }
     final card = c.isDark ? c.surface : const Color(0xFFFFFFFF);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final MapEntry(key: day, value: list) in groups.entries) ...[
-          Padding(
+    // 一个日期标题与每条记录各占一个惰性列表项，首末行合成同一张圆角卡。
+    final rows = [
+      for (final group in groups.entries)
+        for (var i = -1; i < group.value.length; i++) (group, i),
+    ];
+    return SliverList.builder(
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final (group, i) = rows[index];
+        final day = group.key;
+        final list = group.value;
+        if (i < 0) {
+          return Padding(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
             child: Row(
               children: [
@@ -44,122 +52,120 @@ class HistoryRecent extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: BoxDecoration(
-              color: card,
-              borderRadius: BorderRadius.circular(20),
+          );
+        }
+        final e = list[i];
+        const radius = Radius.circular(20);
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: card,
+            borderRadius: BorderRadius.vertical(
+              top: i == 0 ? radius : Radius.zero,
+              bottom: i == list.length - 1 ? radius : Radius.zero,
             ),
-            child: Column(
-              children: [
-                for (final (i, e) in list.indexed) ...[
-                  if (i > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 70, right: 14),
-                      child: Container(height: 1, color: c.line),
+          ),
+          child: Column(
+            children: [
+              if (i > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 70, right: 14),
+                  child: Container(height: 1, color: c.line),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 44,
+                      child: Text(
+                        historyClock(context, e.playedAt),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.fg3,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
+                    SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: CoverImage(
+                        CoverArt(
+                          e.trackId.hashCode & 0x7fffffff,
+                          localTrackId: e.trackId.startsWith('sample-')
+                              ? null
+                              : e.trackId,
+                        ),
+                        radius: 9,
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 44,
-                          child: Text(
-                            historyClock(context, e.playedAt),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            e.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12,
-                              color: c.fg3,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: c.fg,
                             ),
                           ),
-                        ),
-                        SizedBox(
-                          width: 40,
-                          height: 40,
-                          child: CoverImage(
-                            CoverArt(
-                              e.trackId.hashCode & 0x7fffffff,
-                              localTrackId: e.trackId.startsWith('sample-')
-                                  ? null
-                                  : e.trackId,
-                            ),
-                            radius: 9,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          const SizedBox(height: 2),
+                          Row(
                             children: [
-                              Text(
-                                e.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  color: c.fg,
+                              Flexible(
+                                child: Text(
+                                  e.artist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: c.fg3),
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      e.artist,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: c.fg3,
-                                      ),
+                              if (_network.contains(e.source)) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: c.hair),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    l10n.historyNetworkSource,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      height: 15 / 10,
+                                      color: c.fg2,
                                     ),
                                   ),
-                                  if (_network.contains(e.source)) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        border: Border.all(color: c.hair),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: Text(
-                                        l10n.historyNetworkSource,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          height: 15 / 10,
-                                          color: c.fg2,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
+                                ),
+                              ],
                             ],
                           ),
-                        ),
-                        if (e.partial)
-                          Text(
-                            l10n.historyPartial(_clock(e.listenedMs)),
-                            style: TextStyle(fontSize: 11, color: c.fg3),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ],
-            ),
+                    if (e.partial)
+                      Text(
+                        l10n.historyPartial(_clock(e.listenedMs)),
+                        style: TextStyle(fontSize: 11, color: c.fg3),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
-      ],
+        );
+      },
     );
   }
 

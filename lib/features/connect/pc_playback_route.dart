@@ -23,6 +23,9 @@ void playFromLibrary(
   List<Track> queue, {
   int? startIndex,
   bool albumQueue = false,
+  String? albumId,
+  int? albumCursor,
+  bool shuffled = false,
 }) {
   if (playsOnPc(context, kind)) {
     playOnPcNow(context, track, queue: queue, startIndex: startIndex);
@@ -32,7 +35,19 @@ void playFromLibrary(
     track,
     queue: queue,
     startIndex: startIndex,
-    continuation: albumQueue ? const {'parentKind': 'album'} : null,
+    continuation: !albumQueue
+        ? null
+        : {
+            'parentKind': 'album',
+            if (kind == SourceKind.device &&
+                (albumCursor != null || queue.length == 1000) &&
+                (albumId ?? track.albumId) != null) ...{
+              'search': 'albumTracks',
+              'parentId': albumId ?? track.albumId,
+              'cursor': albumCursor ?? queue.length,
+              if (shuffled) 'shufflePages': true,
+            },
+          },
   );
 }
 

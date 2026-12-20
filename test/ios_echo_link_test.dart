@@ -46,7 +46,9 @@ class _LinkPlayback implements LocalPlayback {
   Stream<LocalPlaybackSnapshot> get state => snapshots.stream;
 
   @override
-  Future<void> playLinkQueue(List<LocalLinkTrack> tracks) async {
+  Future<void> playLinkQueue(List<LocalLinkTrack> tracks, {
+    Map<String, Object?>? continuation,
+  }) async {
     final track = tracks.single;
     snapshots.add(
       LocalPlaybackSnapshot(
@@ -321,8 +323,9 @@ void main() {
         client: MockClient((request) async {
           final path = request.url.path;
           if (path.endsWith('/status') || path.endsWith('/command')) {
-            if (path.endsWith('/command'))
+            if (path.endsWith('/command')) {
               commands.add(jsonDecode(request.body));
+            }
             return http.Response(jsonEncode(status), 200);
           }
           expect(path, '/echo-link/peer/v1/catalog');

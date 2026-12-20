@@ -1,0 +1,185 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+index b942656a..1ffd4ef5 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
+@@ -14,7 +14,18 @@ internal class EchoQueueSessionPlayer(
+     private val enginePolicy: EchoPlaybackEnginePolicy? = null,
+     private val onRepeatChanged: () -> Unit,
+ ) : ForwardingSimpleBasePlayer(player) {
+-    override fun getState(): State = super.getState().buildUpon().setRepeatMode(queue.requestedRepeatMode).build()
++    override fun getState(): State {
++        val state = super.getState()
++        val builder = state.buildUpon().setRepeatMode(queue.requestedRepeatMode)
++        val caption = EchoSystemMediaPresentation.caption(player.currentMediaItem?.mediaId)
++        if (caption != null && !state.timeline.isEmpty) {
++            val display = EchoSystemMediaPresentation.sessionMetadata(state.currentMetadata, caption)
++            builder.setPlaylist(state.timeline, state.currentTracks, display)
++        }
++        return builder.build()
++    }
++
++    fun refreshLyrics() = invalidateState()
+ 
+     override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+         if (repeatMode != queue.requestedRepeatMode) {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
+index 2db79a1a..7c15b39d 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
+@@ -7,6 +7,37 @@ import androidx.media3.session.MediaConstants
+ 
+ /** Shared by system media controls, OEM music islands and legacy media descriptions. */
+ internal object EchoSystemMediaPresentation {
++    data class Caption(val title: String?, val subtitle: String)
++
++    fun caption(mediaId: String?): Caption? {
++        val runtime = EchoPlaybackProcessRuntime
++        val document = runtime.notificationLyrics.value
++        val snapshot = runtime.lyricDisplaySnapshot.value
++        if (mediaId.isNullOrBlank() || document?.trackId != mediaId) return null
++        val line = snapshot.current ?: return null
++        val original = notificationText(null, line.text, runtime.lyricsOptions.value.notificationEnabled,
++            mediaId, snapshot.trackId) ?: return null
++        return caption(original.toString(), line.translation, document.showTranslation)
++    }
++
++    // Android 16 SystemUI uses DISPLAY_TITLE and ARTIST, while legacy clients use
++    // DISPLAY_SUBTITLE. Change only the session's metadata copy, never the queue item.
++    fun sessionMetadata(metadata: MediaMetadata, caption: Caption): MediaMetadata =
++        metadata.buildUpon()
++            .setDisplayTitle(caption.title ?: metadata.displayTitle ?: metadata.title)
++            .setSubtitle(caption.subtitle)
++            .setArtist(caption.subtitle)
++            .build()
++
++    // Preserve the track title for single-language lyrics. System surfaces with
++    // only a title and a subtitle need one field per language in bilingual mode.
++    fun caption(text: String, translation: String?, translated: Boolean): Caption? {
++        val original = EchoNotificationLyricPolicy.clampText(text).ifBlank { return null }
++        val secondary = translation?.let(EchoNotificationLyricPolicy::clampText)
++        return if (translated && !secondary.isNullOrBlank() && secondary != original)
++            Caption(original, secondary) else Caption(null, original)
++    }
++
+     fun notificationText(
+         artist: CharSequence?,
+         lyric: String?,
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt b/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
+index c527435d..034816e5 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
+@@ -17,17 +17,12 @@ internal class EchoMediaNotificationProvider(context: Context) : MediaNotificati
+ 
+     private val delegate = object : DefaultMediaNotificationProvider(context) {
+         override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? =
+-            metadata.radioNowPlayingOrNull()?.title ?: metadata.displayTitle ?: metadata.title
++            EchoSystemMediaPresentation.caption(currentMediaId)?.title
++                ?: metadata.radioNowPlayingOrNull()?.title ?: metadata.displayTitle ?: metadata.title
+ 
+         override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? {
+-            val snapshot = EchoPlaybackProcessRuntime.lyricDisplaySnapshot.value
+-            return EchoSystemMediaPresentation.notificationText(
+-                artist = metadata.radioNowPlayingOrNull()?.artist ?: metadata.artist,
+-                lyric = snapshot.current?.text?.let(EchoNotificationLyricPolicy::clampText),
+-                lyricsEnabled = EchoPlaybackProcessRuntime.lyricsOptions.value.notificationEnabled,
+-                currentMediaId = currentMediaId,
+-                lyricMediaId = snapshot.trackId,
+-            )
++            return EchoSystemMediaPresentation.caption(currentMediaId)?.subtitle
++                ?: metadata.radioNowPlayingOrNull()?.artist ?: metadata.artist
+         }
+     }
+ 
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+index cc8c1b85..8be334b0 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -287,6 +287,12 @@ class EchoPlaybackService : MediaLibraryService() {
+             onSnapshot = { snapshot ->
+                 val previous = EchoPlaybackProcessRuntime.lyricDisplaySnapshot.value
+                 EchoPlaybackProcessRuntime.setLyricDisplaySnapshot(snapshot)
++                if (EchoPlaybackProcessRuntime.lyricsOptions.value.notificationEnabled) {
++                    sessionPlayer.refreshLyrics()
++                    if (previous.current?.text == snapshot.current?.text) {
++                        mediaSession?.let { onUpdateNotification(it, false) }
++                    }
++                }
+                 if (previous.isPlaying != snapshot.isPlaying &&
+                     EchoPlaybackProcessRuntime.lyricsOptions.value.systemStatusBarEnabled) {
+                     mediaSession?.let { onUpdateNotification(it, false) }
+@@ -297,7 +303,10 @@ class EchoPlaybackService : MediaLibraryService() {
+             EchoPlaybackProcessRuntime.lyricsOptions
+                 .map { Triple(it.notificationEnabled, it.systemStatusBarEnabled, it.statusHideTranslation) }
+                 .distinctUntilChanged()
+-                .collect { mediaSession?.let { onUpdateNotification(it, false) } }
++                .collect {
++                    sessionPlayer.refreshLyrics()
++                    mediaSession?.let { onUpdateNotification(it, false) }
++                }
+         }
+         serviceScope.launch {
+             combine(
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
+index 29b0f122..159534fc 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
+@@ -12,6 +12,7 @@ data class EchoNotificationLyricLine(
+ data class EchoNotificationLyricDocument(
+     val trackId: String,
+     val lines: List<EchoNotificationLyricLine>,
++    val showTranslation: Boolean = false,
+ )
+ 
+ object EchoNotificationLyricPolicy {
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
+index 20dddb84..abf1d96c 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
+@@ -139,6 +139,8 @@ internal class EchoNotificationLyricController(
+             snapshot.trackId.orEmpty(),
+             snapshot.currentStartMs.toString(),
+             snapshot.current?.text.orEmpty(),
++            snapshot.current?.translation.orEmpty(),
++            document?.showTranslation.toString(),
+             snapshot.isPlaying.toString(),
+             snapshot.speed.toString(),
+         ).joinToString("\u0000")
+diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
+index 4856e8b7..b1ca9044 100644
+--- a/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
++++ b/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
+@@ -6,6 +6,34 @@ import org.junit.Assert.assertNull
+ import org.junit.Test
+ 
+ class EchoSystemMediaPresentationTest {
++    @Test fun systemCardAndLegacyDescriptionShareTheSecondLineWithoutChangingQueueTags() {
++        val song = MediaMetadata.Builder().setTitle("Song").setArtist("Artist")
++            .setAlbumTitle("Album").build().withSystemMediaDescription()
++        val presentation = EchoSystemMediaPresentation
++        val bilingual = presentation.sessionMetadata(song, EchoSystemMediaPresentation.Caption("Line", "译文"))
++        assertEquals("Line", bilingual.displayTitle)
++        assertEquals("译文", bilingual.subtitle)
++        assertEquals("译文", bilingual.artist)
++        assertEquals("Album", bilingual.albumTitle)
++        assertEquals("Song", bilingual.title)
++        val single = presentation.sessionMetadata(song, EchoSystemMediaPresentation.Caption(null, "Line"))
++        assertEquals("Song", single.displayTitle)
++        assertEquals("Line", single.artist)
++        assertEquals("Artist", song.artist)
++        assertEquals("Artist", song.subtitle)
++    }
++
++    @Test fun translatedLyricsUseSeparateSystemFieldsAndSkipDuplicateOrEmptyText() {
++        val presentation = EchoSystemMediaPresentation
++        assertEquals(EchoSystemMediaPresentation.Caption("First", "第一句"),
++            presentation.caption(" First ", " 第一句 ", true))
++        val single = EchoSystemMediaPresentation.Caption(null, "First")
++        assertEquals(single, presentation.caption("First", "第一句", false))
++        assertEquals(single, presentation.caption("First", "First", true))
++        assertEquals(single, presentation.caption("First", " ", true))
++        assertNull(presentation.caption(" ", "第一句", true))
++    }
++
+     @Test
+     fun explicitDisplayTitleKeepsArtistAndAlbumInLegacyDescriptions() {
+         val metadata = MediaMetadata.Builder()

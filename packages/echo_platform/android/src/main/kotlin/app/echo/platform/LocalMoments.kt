@@ -4,6 +4,7 @@ import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.SavedTrackClipStore
 import app.echo.android.data.hiddenTrackIds
+import app.echo.android.data.migrateLegacyBookmarkRanges
 import app.echo.android.data.searchMoments
 import app.echo.android.data.toEchoTrack
 import app.echo.android.model.library.EchoSavedTrackClip
@@ -28,9 +29,10 @@ internal class LocalMoments(
     private val repository: EchoLibraryRepository,
     private val clips: SavedTrackClipStore,
 ) {
-    private suspend fun bookmarks(query: String) = repository.searchMoments(query).map {
-        LocalMoment(it.bookmark.id, it.track, it.bookmark.label, it.bookmark.positionMs, null)
-    }
+    private suspend fun bookmarks(query: String, offset: Int, count: Int, id: String? = null) =
+        repository.searchMoments(query, offset, count, id).map {
+            LocalMoment(it.bookmark.id, it.track, it.bookmark.label, it.bookmark.positionMs, null)
+        }
 
     private suspend fun ranges(query: String, id: String? = null): List<LocalMoment> {
         // SavedTrackClipStore caps this at 500. Resolve live track metadata in batches, not once per clip.
@@ -46,14 +48,20 @@ internal class LocalMoments(
 
     suspend fun search(query: String, offset: Int, count: Int) = withContext(Dispatchers.IO) {
         val limit = if (count > 0) count.coerceAtMost(101) else 30
-        (ranges(query) + bookmarks(query)).drop(offset.coerceAtLeast(0)).take(limit).map {
+        repository.migrateLegacyBookmarkRanges()
+        val ranges = ranges(query)
+        val start = offset.coerceAtLeast(0)
+        val page = ranges.drop(start).take(limit)
+        val points = if (page.size == limit) emptyList() else
+            bookmarks(query, (start - ranges.size).coerceAtLeast(0), limit - page.size)
+        (page + points).map {
             mapOf("id" to it.id, "title" to it.label, "artist" to it.track.artist,
                 "track" to it.track.title, "position" to it.startMs, "endMs" to it.endMs)
         }
     }
 
     suspend fun resolve(query: String, id: String): LocalMoment = withContext(Dispatchers.IO) {
-        val matches = if (id.startsWith(CLIP_PREFIX)) ranges(query, id) else bookmarks(query)
+        val matches = if (id.startsWith(CLIP_PREFIX)) ranges(query, id) else bookmarks(query, 0, 1, id)
         matches.firstOrNull { it.id == id } ?: throw LibraryFailure("trackMissing", "Saved moment is unavailable")
     }
 }

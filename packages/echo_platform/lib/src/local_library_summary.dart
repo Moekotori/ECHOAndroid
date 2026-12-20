@@ -14,6 +14,7 @@ final class LocalLibrarySummary {
     required this.lossless,
     required this.lossy,
     required this.dsd,
+    this.lastMediaScan,
   });
 
   factory LocalLibrarySummary.fromMap(Map<Object?, Object?> v) =>
@@ -27,10 +28,15 @@ final class LocalLibrarySummary {
         lossless: v['lossless'] as int? ?? 0,
         lossy: v['lossy'] as int? ?? 0,
         dsd: v['dsd'] as int? ?? 0,
+        lastMediaScan: switch (v['lastMediaScanMs']) {
+          final int ms when ms > 0 => DateTime.fromMillisecondsSinceEpoch(ms),
+          _ => null,
+        },
       );
 
   final int tracks, albums, artists, bytes;
   final Duration duration;
+  final DateTime? lastMediaScan;
 
   /// 按格式分的曲目数；[lossless] 不含 [hiRes]。
   final int hiRes, lossless, lossy, dsd;

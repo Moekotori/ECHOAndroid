@@ -6,7 +6,6 @@ import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.backupTrackReferences
 import app.echo.android.data.matchLegacyLyricHashes
 import app.echo.android.data.resolveBackupTrack
-import app.echo.android.lyrics.EchoLyricsJson
 import app.echo.android.model.backup.EchoBackupLyrics
 import app.echo.android.model.backup.EchoBackupTrackRef
 import app.echo.android.model.library.EchoSavedTrackClip
@@ -135,8 +134,8 @@ internal class BackupLibraryExtras(
             val id = match(selection.track) ?: return@mapNotNull null
             if (!seen.add(id)) return@mapNotNull null
             try {
-                selection.documentJson?.let { EchoLyricsJson.decode(it) }
-                BackupSelection(id, selection)
+                if (lyrics.canRestoreSelection(id, selection.documentJson, selection.userOffsetMs)) BackupSelection(id, selection)
+                else null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

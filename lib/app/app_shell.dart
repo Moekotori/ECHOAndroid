@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/duo/duo_session.dart';
-import '../design/action_sheet.dart';
+import '../design/sheet_frame.dart';
 import '../design/adaptive_layout.dart';
 import '../design/colors.dart';
 import '../design/cover_tint.dart';
@@ -467,6 +467,14 @@ class _AppShellState extends State<AppShell> {
     request.value++;
   }
 
+  VoidCallback? _controlPicker(ConnectedDevice device, bool casting) =>
+      !casting &&
+          !widget.remote.pcOutputOnly &&
+          device.name != null &&
+          widget.remote.canUseRemoteMode
+      ? _chooseControls
+      : null;
+
   Future<void> _chooseControls() async {
     final remote = widget.remote;
     final pc = remote.connectedPlayback;
@@ -474,31 +482,78 @@ class _AppShellState extends State<AppShell> {
     final session = remote.companion;
     final player = PlayerScope.read(context);
     final l = context.l10n;
-    String status(String name, String? track, bool playing) => [
-      name,
-      if (track != null && track.isNotEmpty) ...[
-        playing ? l.playing : l.paused,
-        track,
-      ],
-    ].join(' · ');
-    final selected = await showActionSheet<bool>(
+    final selected = await showEchoSheet<bool>(
       context,
-      title: l.controlPlaybackOn,
-      note: l.controlPlaybackHint,
-      rows: [
-        (
-          false,
-          remote.remoteMode ? Icons.smartphone_rounded : Icons.check_rounded,
-          status(l.thisPhone, player.track?.title, player.playing),
-        ),
-        (
-          true,
-          remote.remoteMode
-              ? Icons.check_rounded
-              : Icons.desktop_windows_rounded,
-          status(pc.device, pc.title, pc.playing),
-        ),
-      ],
+      builder: (context) => ListenableBuilder(
+        listenable: Listenable.merge([player, remote]),
+        builder: (context, _) {
+          final current = remote.connectedPlayback;
+          final available =
+              identical(session, remote.companion) &&
+              current != null &&
+              remote.canUseRemoteMode;
+          Widget target(
+            bool computer,
+            String name,
+            String? title,
+            bool playing,
+          ) {
+            final active = computer == remote.remoteMode;
+            return ListTile(
+              enabled: !computer || available,
+              selected: active,
+              leading: Icon(
+                computer
+                    ? Icons.desktop_windows_rounded
+                    : Icons.smartphone_rounded,
+              ),
+              title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(
+                computer && !available
+                    ? l.remoteConnectionInterrupted
+                    : title == null || title.isEmpty
+                    ? l.selectTrackToPlay
+                    : [playing ? l.playing : l.paused, title].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: active ? const Icon(Icons.check_rounded) : null,
+              onTap: () => Navigator.pop(context, computer),
+            );
+          }
+
+          return SheetFrame(
+            title: l.controlPlaybackOn,
+            note: l.controlPlaybackHint,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        target(
+                          false,
+                          l.thisPhone,
+                          player.track?.title,
+                          player.playing,
+                        ),
+                        target(
+                          true,
+                          pc.device,
+                          current?.title,
+                          current?.playing ?? false,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
     if (!mounted ||
         selected == null ||
@@ -576,6 +631,7 @@ class _AppShellState extends State<AppShell> {
           onOpenLink: () => _select(2),
           onOpenSettings: () => _select(3),
           onSearch: _openSearch,
+          searchIncludesMusic: widget.deviceLibrary != null,
           progress: _menuProgress,
         ),
       ),
@@ -705,18 +761,32 @@ class _AppShellState extends State<AppShell> {
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: dockBottom + dockHeight + 48,
                       child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                c.bg.withValues(alpha: 0),
-                                c.bg.withValues(alpha: .62),
-                              ],
-                              stops: const [0, .62],
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _dockCollapsed,
+                          builder: (context, collapsed, child) =>
+                              AnimatedContainer(
+                                duration: Motion.of(context, Motion.medium),
+                                curve: Motion.emphasized,
+                                height:
+                                    dockBottom +
+                                    (collapsed && !horizontalDock
+                                        ? MiniPlayer.height
+                                        : dockHeight) +
+                                    48,
+                                child: child,
+                              ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  c.bg.withValues(alpha: 0),
+                                  c.bg.withValues(alpha: .62),
+                                ],
+                                stops: const [0, .62],
+                              ),
                             ),
                           ),
                         ),
@@ -734,13 +804,10 @@ class _AppShellState extends State<AppShell> {
                           final casting = widget.lanCast?.active != null;
                           final device = ConnectedDevice.of(context);
                           final remote = device.remoteMode && !casting;
-                          final chooseControls =
-                              !casting &&
-                                  !widget.remote.pcOutputOnly &&
-                                  device.name != null &&
-                                  widget.remote.canUseRemoteMode
-                              ? _chooseControls
-                              : null;
+                          final chooseControls = _controlPicker(
+                            device,
+                            casting,
+                          );
                           void open() => unawaited(_openPlayer(context));
                           Widget player(Widget? trailing) => _MiniSwap(
                             remote: remote,
@@ -868,7 +935,10 @@ class _AppShellState extends State<AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final nav = _tabNavigator(0);
       if (!mounted || nav == null) return;
-      nav.popUntil((r) => r.isFirst);
+      if (!popTabToRoot(nav)) {
+        if (_sideRoute == id) setState(() => _sideRoute = null);
+        return;
+      }
       await nav.push(route());
       if (mounted && _sideRoute == id) setState(() => _sideRoute = null);
     });
@@ -881,7 +951,10 @@ class _AppShellState extends State<AppShell> {
     }
     if (_sideRoute != null) {
       setState(() => _sideRoute = null);
-      if (i == 0) _tabNavigator(0)?.popUntil((r) => r.isFirst);
+      if (i == 0) {
+        final nav = _tabNavigator(0);
+        if (nav != null) popTabToRoot(nav);
+      }
     }
     _select(i);
   }
@@ -1033,7 +1106,9 @@ class _AppShellState extends State<AppShell> {
     listenable: Listenable.merge([widget.lanCast]),
     builder: (context, _) {
       final casting = widget.lanCast?.active != null;
-      final remote = ConnectedDevice.of(context).remoteMode && !casting;
+      final device = ConnectedDevice.of(context);
+      final remote = device.remoteMode && !casting;
+      final chooseControls = _controlPicker(device, casting);
       void open() => unawaited(_openPlayer(context));
       void queue() => showQueue(context, PlayerScope.read(context));
       if (!remote && !casting) {
@@ -1041,6 +1116,8 @@ class _AppShellState extends State<AppShell> {
           options: _playerOptions,
           onOpen: open,
           onQueue: queue,
+          onChooseControls: chooseControls,
+          onBrowse: () => _selectFromSidebar(1),
           lyrics: widget.lyrics,
         );
       }
@@ -1053,9 +1130,7 @@ class _AppShellState extends State<AppShell> {
                 ? RemoteMiniPlayer(
                     remote: widget.remote,
                     onOpen: _showDevices,
-                    onChooseControls: widget.remote.pcOutputOnly
-                        ? null
-                        : _chooseControls,
+                    onChooseControls: chooseControls,
                   )
                 : MiniPlayer(
                     onOpen: open,

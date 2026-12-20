@@ -21,7 +21,7 @@ import '../library/playlist_action_sheet.dart';
 import '../library/playlist_name_sheet.dart';
 import '../player/player_controller.dart';
 import 'link_song_actions.dart';
-import 'pc_stream_track.dart';
+import 'pc_catalog_playback.dart';
 import 'pc_playlist_order.dart';
 import 'remote_controller.dart';
 
@@ -61,6 +61,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       'pc/${Uri.encodeComponent(_deviceId ?? '')}/${widget.parentKind?.name ?? 'root'}/${Uri.encodeComponent(widget.parent?.id ?? '')}';
   String _sortKey(LinkCatalogKind kind) => '$_memoryKey/${kind.name}/sort';
   final _rows = <LinkCatalogEntry>[];
+  final _pages = <LinkCatalogPage>[];
 
   /// 读到的新一页（含首屏）错开淡入，往回滚动时旧行不重播。
   final _reveal = AppendReveal();
@@ -183,6 +184,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       _loading = true;
       _failed = false;
       if (page == 1) {
+        _pages.clear();
         _rows.clear();
         _next = null;
       }
@@ -200,6 +202,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       if (!mounted || request != _request) return;
       setState(() {
         _reveal.mark(_rows.length);
+        _pages.add(result);
         _rows.addAll(result.entries);
         _supportsSorting = result.supportsSorting;
         _next =
@@ -264,8 +267,9 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
         .then((_) {
           if (mounted &&
               _canEditPlaylists &&
-              _kind == LinkCatalogKind.playlists)
+              _kind == LinkCatalogKind.playlists) {
             _load();
+          }
         });
   }
 
@@ -325,8 +329,9 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       case 'delete':
         if (!await confirmPlaylistDelete(context, name: current) ||
             !mounted ||
-            !_editablePlaylist)
+            !_editablePlaylist) {
           return;
+        }
         await _run((_) async {
           await catalog.editPlaylist('delete', id: playlist.id);
           if (mounted && _connected) Navigator.pop(context);
@@ -347,51 +352,32 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     LinkCatalogEntry entry, {
     required bool onPc,
     bool selectOutput = false,
-  }) => _run((_) async {
-    if (onPc) {
-      final entries = _rows.where((row) => row.kind == 'track').toList();
-      final index = entries.indexOf(entry);
-      final start = index <= 20 ? 0 : index - 20;
-      final queue = entries.skip(start).take(100).map((row) => row.id).toList();
-      await widget.session.replaceQueue(queue, startIndex: index - start);
-      if (mounted && _connected) {
-        if (selectOutput) widget.remote.setRemoteMode(true);
-        widget.remote.refresh();
-      }
-    } else {
-      final device = widget.session.currentDevice!;
-      final index = _rows.indexOf(entry);
-      final candidates = _rows
-          .skip(index + 1)
-          .where((row) => row.kind == 'track' && row.canPlay)
-          .take(15)
-          .toList();
-      final selected = await grantPcTrack(widget.session, device, entry);
-      if (!mounted || !_connected) return;
-      final queue = [selected];
-      for (var i = 0; i < candidates.length; i += 4) {
-        final batch = await Future.wait(
-          candidates.skip(i).take(4).map((row) async {
-            try {
-              return await grantPcTrack(widget.session, device, row);
-            } on Exception {
-              return null;
-            }
-          }),
-        );
-        if (!mounted || !_connected) return;
-        queue.addAll(batch.nonNulls);
-      }
-      await widget.phone!.playLinkQueue(
-        queue,
-        covers: {
-          for (final row in [entry, ...candidates])
-            if (row.coverId != null) row.id: pcTrackCover(widget.session, row),
-        },
-      );
-      if (!mounted || !_connected) return;
-      if (selectOutput) widget.remote.setRemoteMode(false);
-    }
+  }) => _run((cancel) async {
+    final page = _pages.firstWhere((p) => p.entries.contains(entry));
+    final session = widget.session;
+    bool current() =>
+        mounted &&
+        _connected &&
+        identical(widget.session, session) &&
+        _pages.contains(page);
+    await PcCatalogPlayback(
+      kind: _kind,
+      query: _search.text.trim(),
+      sort: _sort,
+      parentKind: widget.parentKind,
+      parentId: widget.parent?.id,
+    ).play(
+      session: session,
+      page: page,
+      track: entry,
+      current: current,
+      phone: onPc ? null : widget.phone!,
+      loaded: _pages,
+      abort: cancel,
+    );
+    if (!current()) return;
+    if (selectOutput) widget.remote.setRemoteMode(onPc);
+    if (onPc) widget.remote.refresh();
   });
 
   Future<void> _run(Future<void> Function(Future<void> cancel) action) async {
@@ -579,6 +565,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                       _request++;
                       _stopBrowse();
                       setState(() {
+                        _pages.clear();
                         _rows.clear();
                         _next = null;
                         _failed = false;

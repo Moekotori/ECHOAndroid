@@ -18,6 +18,10 @@
   "lyricsDraftDetail": "You can keep these lyrics in the tag editor and save them with the other changes.",
   "lyricsMixedTiming": "Add a timestamp to each line or remove all timestamps.",
   "lyricsEditFailed": "Could not save. Your changes are still here. Try again.",
+  "lyricsReadFailed": "Couldn’t load the original lyrics. Retry before editing.",
+  "searchSettingsAndActions": "Search settings and actions",
+  "smartYearOrder": "The latest year must be at least the earliest year.",
+  "smartDurationOrder": "Maximum duration must be at least the minimum duration.",
   "tagBatchOperationsHint": "Choose which fields to keep, replace, or clear. Review the changes before saving.",
   "tagBatchKeep": "Keep",
   "tagBatchReplace": "Replace",
@@ -1969,7 +1973,7 @@
       }
     }
   },
-  "linkSyncKept": "Existing entries were kept where the target library could not match all tracks.",
+  "linkSyncKept": "Hidden or unmatched entries were kept.",
   "linkSyncResult": "{matched} matched · {missing} skipped",
   "@linkSyncResult": {
     "placeholders": {
@@ -2993,6 +2997,61 @@
   "clearTrackRating": "Clear rating",
   "ratingFromFile": "Read rating from file",
   "trackUnrated": "Unrated",
+  "backupTrackChoices": "Hidden songs · {hidden}   Local ratings · {ratings}",
+  "@backupTrackChoices": {
+    "placeholders": {
+      "hidden": {
+        "type": "int"
+      },
+      "ratings": {
+        "type": "int"
+      }
+    }
+  },
+  "backupRuleConflicts": "Smart playlists with different rules · {count}",
+  "@backupRuleConflicts": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupPointConflicts": "Bookmarks with different labels · {count}",
+  "@backupPointConflicts": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "backupKeepLocal": "Keep local version",
+  "backupUseRule": "Use rules from backup",
+  "backupCopyRule": "Save as separate playlists",
+  "backupUseLabel": "Use bookmark names from backup",
+  "backupLibraryChanged": "The library changed. Preview the backup again.",
+  "queueNoLocalTracks": "This queue has no songs from the local library.",
+  "queueLocalSelection": "Add {count} local tracks? {skipped} tracks outside this library will be skipped.",
+  "@queueLocalSelection": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "queueLocalSaved": "Added {count} · Skipped {skipped}",
+  "@queueLocalSaved": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
   "backupRanges": "Available A–B clips · {count}",
   "@backupRanges": {
     "placeholders": {
@@ -3083,6 +3142,52 @@
       }
     }
   },
+  "scanFindingFiles": "Looking for audio files",
+  "scanReadingFiles": "Reading audio files",
+  "scanFinishing": "Updating the library",
+  "scanImportingPlaylists": "Importing playlists",
+  "scanFilesAndTracks": "{files, plural, one{{files} file} other{{files} files}} · {tracks, plural, one{{tracks} track} other{{tracks} tracks}}",
+  "@scanFilesAndTracks": {
+    "placeholders": {
+      "files": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "tracks": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "scanFolderProgress": "Folder {current}/{total} · {stage}",
+  "@scanFolderProgress": {
+    "placeholders": {
+      "current": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "total": {
+        "type": "int",
+        "format": "decimalPattern"
+      },
+      "stage": {
+        "type": "String"
+      }
+    }
+  },
+  "scanExceptionsCleared": "Blocked extensions, filenames and excluded folders were cleared. Save to apply.",
+  "scanKeepExclusions": "Keep exclusions",
+  "scanFoldersIncomplete": "{count, plural, one{One folder needs attention} other{{count} folders need attention}}",
+  "@scanFoldersIncomplete": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "scanPartial": "Scan incomplete",
+  "scanUnavailableFolder": "Folder no longer registered",
   "scanRulesTitle": "Scan rules",
   "scanFolderRules": "Folder scan rules",
   "scanFolderWatch": "Automatically rescan this folder",
@@ -3114,6 +3219,7 @@
       }
     }
   },
+  "scanMorePlaylists": "Search the same folder again to continue finding playlists.",
   "scanDiscoveryPartial": "Some directories or playlists could not be fully processed.",
   "scanListEmpty": "No playlists found",
   "scanDone": "Scan complete",

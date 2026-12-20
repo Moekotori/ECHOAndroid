@@ -55,6 +55,7 @@ internal class LibraryPlaylistDiscovery(
         val current = result.items.associateBy { UUID.randomUUID().toString() }
         candidates = current
         return mapOf("partial" to (result.truncated || result.unavailableDirectories > 0),
+            "hasMore" to result.truncated,
             "items" to current.map { (id, item) ->
                 mapOf("id" to id, "name" to item.name, "alreadyImported" to item.alreadyImported,
                     "matched" to (item.preview?.trackIds?.size ?: 0), "total" to (item.preview?.totalEntries ?: 0),

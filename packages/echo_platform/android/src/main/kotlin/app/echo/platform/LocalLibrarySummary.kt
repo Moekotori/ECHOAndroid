@@ -10,7 +10,10 @@ import kotlinx.coroutines.withContext
  *
  * 格式按扩展名分（与列表里的格式标签一致），没有文件名时看 MIME；无损里采样率高于 48 kHz 的算 Hi-Res。
  */
-internal class LocalLibrarySummary(private val database: EchoLibraryDatabase) {
+internal class LocalLibrarySummary(
+    private val database: EchoLibraryDatabase,
+    private val lastMediaScanMs: () -> Long,
+) {
     suspend fun read(): Map<String, Any> = withContext(Dispatchers.IO) {
         database.query(SimpleSQLiteQuery(
             """SELECT COUNT(*), COUNT(DISTINCT NULLIF(albumKey, '')), COUNT(DISTINCT NULLIF(artistKey, '')),
@@ -27,6 +30,7 @@ internal class LocalLibrarySummary(private val database: EchoLibraryDatabase) {
             val hiRes = row.getInt(7)
             mapOf(
                 "tracks" to tracks,
+                "lastMediaScanMs" to lastMediaScanMs(),
                 "albums" to row.getInt(1),
                 "artists" to row.getInt(2),
                 "durationMs" to row.getLong(3),

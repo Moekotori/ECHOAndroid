@@ -158,7 +158,7 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
             await _local.call('replace', {
               'expectedRevision': phone['revision'],
               'desired': plan['phone'],
-              if (plan['fromPc'] == true) 'preserveOccurrences': true,
+              if (key != 'favorites') 'preserveOccurrences': true,
             }),
           );
           localCollectionChanges.value++;

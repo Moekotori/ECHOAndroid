@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
 import '../../design/motion.dart';
+import '../../design/page_activity.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
 import '../library/device_playlist_actions.dart';
@@ -62,7 +63,7 @@ class PhosphorPlayer extends StatefulWidget {
 }
 
 class _PhosphorPlayerState extends State<PhosphorPlayer>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, PageActivity {
   /// 动效时钟（秒）：只在播放时逐帧走。
   final _frame = ValueNotifier(0.0);
   late final Ticker _ticker = createTicker(_tick);
@@ -73,18 +74,13 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
   /// 样例模式用样例频谱。
   final _live = LiveCatbotSignal();
   SampleCatbotSignal? _sample;
-  late final AppLifecycleListener _lifecycle;
-  var _foreground = true;
-
   @override
-  void initState() {
-    super.initState();
-    final state = WidgetsBinding.instance.lifecycleState;
-    _foreground = state == null || state == AppLifecycleState.resumed;
-    _lifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          setState(() => _foreground = state == AppLifecycleState.resumed),
-    );
+  void onPageActivityChanged(bool active) {
+    if (!active) _live.listening = false;
+    if (_player != null) {
+      _syncTicker();
+      setState(() {});
+    }
   }
 
   CatbotSignal _signal(PlayerController player, Track track) {
@@ -92,7 +88,7 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
       _live.listening =
           widget.options.target.isLocal &&
           player.playing &&
-          _foreground &&
+          pageActive &&
           (ModalRoute.isCurrentOf(context) ?? true);
       return _live;
     }
@@ -109,7 +105,7 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
   }
 
   void _syncTicker() {
-    final run = _player!.playing && !Motion.reduced(context);
+    final run = pageActive && _player!.playing && !Motion.reduced(context);
     if (run && !_ticker.isActive) {
       _last = Duration.zero;
       _ticker.start();
@@ -127,7 +123,6 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
   void dispose() {
     _ticker.dispose();
     _frame.dispose();
-    _lifecycle.dispose();
     _live.dispose();
     super.dispose();
   }
@@ -157,7 +152,7 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
     if (track == null) return const SizedBox.shrink();
     final settings = SettingsScope.of(context);
     final theme = Theme.of(context);
-    final moving = player.playing && !Motion.reduced(context);
+    final moving = pageActive && player.playing && !Motion.reduced(context);
     final tail = PhosphorTail(
       key: ObjectKey(widget.clock),
       lines: widget.lines,

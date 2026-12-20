@@ -9,6 +9,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import app.echo.android.plugin.*
 import app.echo.android.playback.EchoPluginPlayback
+import app.echo.android.playback.EchoLibraryQueuePage
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -178,7 +179,17 @@ internal class EchoPluginsChannel(
                 "playSource" -> sourceRequest(result) {
                     val id = call.id()
                     val track = requireNotNull(call.arguments<Map<String, Any?>>()).toPluginTrack()
-                    playback.playPluginSource(id, track) {
+                    val rows = call.argument<List<Map<String, Any?>>>("tracks")?.also {
+                        require(it.size in 1..PluginSourcePage.Size)
+                    }?.map { it.toPluginTrack() } ?: listOf(track)
+                    val index = call.argument<Int>("index") ?: 0
+                    require(rows.getOrNull(index)?.id == track.id)
+                    val cursor = call.argument<Map<String, Any?>>("continuation")
+                    val next = cursor?.get("page") as? Int
+                    val loader = if (next == null || next !in 2..PluginSourcePage.MaxPage) null else suspend {
+                        pluginQueuePage(runtime, id, next, cursor["query"] as? String, cursor["collectionId"] as? String)
+                    }
+                    playback.playPluginSource(id, rows, index, loader) {
                         resolvePluginStream(runtime, id, track.id)
                     }
                 }
@@ -287,6 +298,30 @@ internal class EchoPluginsChannel(
                 }
             }.orEmpty().takeIf { engine === owner }.orEmpty()
         }
+
+    private suspend fun pluginQueuePage(
+        owner: PluginEngine, id: String, first: Int, query: String?, collectionId: String?,
+    ): EchoLibraryQueuePage {
+        var page = first
+        while (page <= PluginSourcePage.MaxPage) {
+            check(!closed && engine === owner && owner.hasSource(id))
+            val found = sourceResult<PluginSourcePage> { done ->
+                if (query.isNullOrEmpty()) owner.browseSource(id, collectionId, page, done)
+                else owner.searchSource(id, query, page, done)
+            }
+            check(!closed && engine === owner && owner.hasSource(id))
+            val more = found.hasMore && page < PluginSourcePage.MaxPage
+            if (found.tracks.isNotEmpty() || !more) {
+                val next = page + 1
+                return EchoLibraryQueuePage(
+                    emptyList(), if (!more) null else suspend { pluginQueuePage(owner, id, next, query, collectionId) },
+                    mediaItems = found.tracks.map { it.toQueueItem(id) },
+                )
+            }
+            page++
+        }
+        return EchoLibraryQueuePage(emptyList(), null)
+    }
 
     private suspend fun resolvePluginStream(owner: PluginEngine, pluginId: String, trackId: String): PluginSourceStream {
         val stream = sourceResult<PluginSourceStream> { owner.resolveSource(pluginId, trackId, it) }

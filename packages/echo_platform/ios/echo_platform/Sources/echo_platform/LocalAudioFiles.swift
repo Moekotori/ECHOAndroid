@@ -46,6 +46,10 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     private let transport = Events()
     private let renew: FlutterMethodChannel
     private var queue: [Entry] = []
+    private var linkCursor: [String: Any]?
+    private var pageRequest: UUID?
+    private var advanceFrom: Int?
+    private var failedPageAt: Int?
     private var index = 0
     private var revision = 0
     private var generation = 0
@@ -324,7 +328,12 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             let entries = call.method == "playLinkTrack" ? [args] : args["tracks"] as? [[String: Any]] ?? []
             let rows = entries.compactMap(linkEntry)
             guard !rows.isEmpty && entries.count == rows.count else { return result(error("iosAudioFilesStream")) }
-            replace(rows, at: 0, position: number(args["positionMs"]) / 1_000, play: args["playing"] as? Bool ?? true)
+            let cursor = call.method == "playLinkQueue" ? args["continuation"] as? [String: Any] : nil
+            guard cursor == nil || cursor?["sourceKey"] as? String == rows.first?.source else {
+                return result(error("iosAudioFilesStream"))
+            }
+            replace(rows, at: 0, position: number(args["positionMs"]) / 1_000,
+                    play: args["playing"] as? Bool ?? true, cursor: cursor)
         case "toggle": toggle()
         case "seek": seek(number(args["positionMs"]) / 1_000)
         case "next": move(1)
@@ -400,7 +409,8 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             queue.remove(at: origin)
             if origin < index { index -= 1 }
         case "clear":
-            guard queue.count > 1 else { return nil }
+            guard queue.count > 1 || linkCursor != nil else { return nil }
+            resetPaging()
             queue = [current]
             index = 0
         default:
@@ -438,7 +448,17 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         return url
     }
 
-    private func replace(_ items: [Entry], at offset: Int, position: Double, play: Bool) {
+    private func resetPaging() {
+        pageRequest = nil
+        linkCursor = nil
+        advanceFrom = nil
+        failedPageAt = nil
+    }
+
+    private func replace(_ items: [Entry], at offset: Int, position: Double, play: Bool,
+                         cursor: [String: Any]? = nil) {
+        resetPaging()
+        linkCursor = cursor
         queue = items
         index = offset
         revision += 1
@@ -449,6 +469,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         guard let entry = selected else { return }
         generation += 1
         let version = generation
+        advanceFrom = nil
         issue = nil
         ended = false
         pendingPosition = max(position, 0)
@@ -459,6 +480,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         dsp.clear()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        loadLinkPageIfNeeded()
         if let source = entry.source, let track = entry.linkId {
             publish()
             renew.invokeMethod("resolveStream", arguments: ["sourceKey": source, "trackId": track]) { [weak self] reply in
@@ -530,6 +552,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func pause() {
+        advanceFrom = nil
         playingIntent = false
         waitingForDsp = false
         player.pause()
@@ -538,6 +561,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func seek(_ seconds: Double) {
+        advanceFrom = nil
         guard let entry = selected else { return }
         let limit = duration(entry)
         pendingPosition = max(0, limit > 0 ? min(seconds, limit) : seconds)
@@ -563,8 +587,64 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    // The queue outlives the catalog route. Discard replies after a replacement
+    // or clear, and fulfill a delayed skip only for its original occurrence.
+    private func loadLinkPageIfNeeded() {
+        guard let cursor = linkCursor, pageRequest == nil, queue.count - index <= 5,
+              failedPageAt != generation || advanceFrom != nil else { return }
+        let token = UUID()
+        pageRequest = token
+        renew.invokeMethod("loadQueuePage", arguments: cursor) { [weak self] reply in
+            DispatchQueue.main.async {
+                guard let self, self.pageRequest == token else { return }
+                self.pageRequest = nil
+                let advance = self.advanceFrom == self.generation && self.index + 1 == self.queue.count
+                self.advanceFrom = nil
+                guard let result = reply as? [String: Any], let rows = result["tracks"] as? [[String: Any]],
+                      rows.count <= 16, let source = cursor["sourceKey"] as? String,
+                      rows.allSatisfy({ $0["sourceKey"] as? String == source }) else {
+                    self.failedPageAt = self.generation
+                    if advance { self.fail("iosAudioFilesStream") }
+                    return
+                }
+                let items = rows.compactMap(self.linkEntry)
+                guard items.count == rows.count else {
+                    self.failedPageAt = self.generation
+                    if advance { self.fail("iosAudioFilesStream") }
+                    return
+                }
+                self.failedPageAt = nil
+                self.linkCursor = items.isEmpty ? nil : result["continuation"] as? [String: Any]
+                if !items.isEmpty {
+                    self.queue.append(contentsOf: items)
+                    let excess = max(0, self.queue.count - 1000)
+                    if excess > 0 {
+                        let past = self.queue.indices.prefix(self.index).filter { self.queue[$0].source == source }
+                        for i in past.prefix(excess).reversed() {
+                            self.queue.remove(at: i)
+                            self.index -= 1
+                        }
+                    }
+                    self.revision += 1
+                }
+                if advance {
+                    if self.index + 1 < self.queue.count || self.repeatMode == "all" { self.move(1) }
+                    else { self.ended = true; self.pause() }
+                } else {
+                    self.emitPlayback()
+                    self.loadLinkPageIfNeeded()
+                }
+            }
+        }
+    }
+
     private func move(_ delta: Int) {
         guard !queue.isEmpty else { return }
+        if delta > 0 && index + 1 == queue.count && linkCursor != nil {
+            advanceFrom = generation
+            loadLinkPageIfNeeded()
+            return
+        }
         let next = index + (delta < 0 ? -1 : 1)
         if queue.indices.contains(next) {
             index = next
@@ -586,7 +666,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             let next = (0..<queue.count).filter { $0 != index }.randomElement() ?? index
             index = next
             select(at: 0, play: true)
-        } else if index + 1 < queue.count || repeatMode == "all" { move(1) }
+        } else if index + 1 < queue.count || linkCursor != nil || repeatMode == "all" { move(1) }
         else { ended = true; pause() }
     }
 
@@ -665,7 +745,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             "queueRevision": revision, "queueIndex": index, "repeat": repeatMode, "shuffle": shuffle,
             "playing": player.timeControlStatus == .playing, "buffering": playingIntent && player.timeControlStatus != .playing && !ended,
             "ended": ended, "positionMs": entry.map { ms(position($0)) } ?? 0, "durationMs": entry.map { ms(duration($0)) } ?? 0,
-            "speed": Double(speed), "hasNext": index + 1 < queue.count || wraps, "hasPrevious": index > 0 || wraps,
+            "speed": Double(speed), "hasNext": index + 1 < queue.count || linkCursor != nil || wraps, "hasPrevious": index > 0 || wraps,
             "exclusive": false, "output": "system", "sleepTimerMinutes": sleepMinutes,
         ]
         if let entry {
@@ -674,7 +754,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             data["hasArtwork"] = entry.hasArtwork
         }
         if entry != nil, !shuffle, repeatMode != "one" {
-            let remaining = repeatMode == "all" ? queue.count - 1 : queue.count - index - 1
+            let remaining = repeatMode == "all" && linkCursor == nil ? queue.count - 1 : queue.count - index - 1
             data["upcoming"] = (0..<min(8, remaining)).map { offset in
                 let item = queue[(index + offset + 1) % queue.count]
                 return ["id": item.id, "title": item.title, "artist": item.artist]

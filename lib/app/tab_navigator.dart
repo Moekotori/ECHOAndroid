@@ -65,11 +65,15 @@ class _TabNavigatorState extends State<TabNavigator> {
   );
 
   @override
-  Widget build(BuildContext context) => NavigatorPopHandler<Object?>(
-    enabled: TickerMode.valuesOf(context).enabled,
-    onPopWithResult: (_) => _nav.currentState?.maybePop(),
-    child: _navigator ??= _buildNavigator(),
-  );
+  Widget build(BuildContext context) {
+    final active = TickerMode.valuesOf(context).enabled;
+    return NavigatorPopHandler<Object?>(
+      enabled: active,
+      // 同一路由上的其他 PopScope 拦截返回时，隐藏标签也会收到通知。
+      onPopWithResult: active ? (_) => _nav.currentState?.maybePop() : null,
+      child: _navigator ??= _buildNavigator(),
+    );
+  }
 
   Route<void> _root(RouteSettings settings) => PageRouteBuilder<void>(
     settings: settings,

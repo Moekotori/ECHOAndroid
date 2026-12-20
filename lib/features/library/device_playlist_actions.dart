@@ -3,6 +3,8 @@ import 'playlist_action_sheet.dart';
 import 'playlist_name_sheet.dart';
 import 'playlist_picker.dart';
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
@@ -113,8 +115,9 @@ Future<String?> changeDevicePlaylistCover(
     if (cover != null) localCollectionChanges.value++;
     return cover;
   } on Exception {
-    if (context.mounted)
+    if (context.mounted) {
       showEchoToast(context, context.l10n.libraryActionFailed);
+    }
     return null;
   }
 }
@@ -141,9 +144,43 @@ Future<bool> removeDevicePlaylistTracks(
 /// Returns true when at least one track was added.
 Future<bool> chooseDevicePlaylist(
   BuildContext context,
-  List<String> trackIds,
-) async {
+  List<String> trackIds, {
+  bool fromQueue = false,
+}) async {
   if (trackIds.isEmpty) return false;
+  final savingQueue =
+      fromQueue && defaultTargetPlatform == TargetPlatform.android;
+  if (savingQueue) {
+    final local = await _collections.playlistQueueTracks(trackIds);
+    if (!context.mounted) return false;
+    if (local.isEmpty) {
+      showEchoToast(context, context.l10n.queueNoLocalTracks);
+      return false;
+    }
+    final skipped = trackIds.length - local.length;
+    if (skipped > 0) {
+      final l = context.l10n;
+      final confirmed = await showEchoDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(l.addToPlaylist),
+          content: Text(l.queueLocalSelection(local.length, skipped)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(l.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(l.addToPlaylist),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !context.mounted) return false;
+    }
+    trackIds = local;
+  }
   final selection = await showEchoSheet<String>(
     context,
     builder: (context) => PlaylistPicker(
@@ -154,7 +191,7 @@ Future<bool> chooseDevicePlaylist(
             id: row.id,
             title: row.title,
             count: row.count,
-            contains: row.contains,
+            contains: savingQueue ? null : row.contains,
             covers: [_coverOf(row.id, row.coverId)],
           ),
       ],
@@ -163,7 +200,29 @@ Future<bool> chooseDevicePlaylist(
   );
   if (!context.mounted || selection == null) return false;
   if (selection == PlaylistPicker.likedId) {
-    return addTracksToDeviceLiked(context, trackIds);
+    return addTracksToDeviceLiked(context, trackIds.toSet().toList());
+  }
+  if (savingQueue) {
+    final name = selection.isEmpty ? await askPlaylistName(context) : null;
+    if (!context.mounted || selection.isEmpty && name == null) return false;
+    final result = await _collections.saveQueue(
+      trackIds,
+      id: selection.isEmpty ? null : selection,
+      name: name,
+    );
+    if (result.added > 0) localCollectionChanges.value++;
+    if (context.mounted) {
+      final l = context.l10n;
+      showEchoToast(
+        context,
+        result.added == 0
+            ? l.queueNoLocalTracks
+            : result.skipped > 0
+            ? l.queueLocalSaved(result.added, result.skipped)
+            : l.playlistAddedCount(result.added),
+      );
+    }
+    return result.added > 0;
   }
   final id = selection.isEmpty
       ? (await editDevicePlaylist(context))?.$1

@@ -94,9 +94,12 @@ class _SettingsTabState extends State<SettingsTab> {
   );
 
   @override
-  Widget build(BuildContext context) => NavigatorPopHandler<Object?>(
-    enabled: TickerMode.valuesOf(context).enabled,
-    onPopWithResult: (_) => _nav.currentState?.maybePop(),
-    child: SettingsNav(open: _open, child: _navigator ??= _buildNavigator()),
-  );
+  Widget build(BuildContext context) {
+    final active = TickerMode.valuesOf(context).enabled;
+    return NavigatorPopHandler<Object?>(
+      enabled: active,
+      onPopWithResult: active ? (_) => _nav.currentState?.maybePop() : null,
+      child: SettingsNav(open: _open, child: _navigator ??= _buildNavigator()),
+    );
+  }
 }

@@ -52,6 +52,7 @@ class _DeviceScanRulesPageState extends State<DeviceScanRulesPage> {
   late final block = _field(widget.initial.blockedExtensions, ', ');
   late final paths = _field(widget.initial.excludedRelativePaths, '\n');
   late final names = _field(widget.initial.excludedNameKeywords, '\n');
+  ({String block, String names, String paths})? _cleared;
   bool busy = false;
   TextEditingController _field(List<String> items, String separator) =>
       TextEditingController(text: items.join(separator));
@@ -107,6 +108,43 @@ class _DeviceScanRulesPageState extends State<DeviceScanRulesPage> {
     }
   }
 
+  void _selectPreset(int preset) {
+    setState(() {
+      final all = preset == 1;
+      duration = all ? 0 : 30000;
+      size = all ? 0 : 102400;
+      hidden = nonMusic = !all;
+      allow.text = preset == 2
+          ? 'flac, ape, wv, tta, tak, wav, w64, aiff, aif, aifc, dsf, dff, dsd, alac'
+          : '';
+      if (all && [block, names, paths].any((c) => c.text.trim().isNotEmpty)) {
+        _cleared = (block: block.text, names: names.text, paths: paths.text);
+        block.clear();
+        names.clear();
+        paths.clear();
+      }
+    });
+  }
+
+  void _restoreExclusions() {
+    final old = _cleared;
+    if (old == null) return;
+    setState(() {
+      // Keep any changes made after applying the preset.
+      for (final (field, previous, separator) in [
+        (block, old.block, ', '),
+        (names, old.names, '\n'),
+        (paths, old.paths, '\n'),
+      ]) {
+        field.text = [
+          previous,
+          field.text,
+        ].where((s) => s.isNotEmpty).join(separator);
+      }
+      _cleared = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -152,15 +190,7 @@ class _DeviceScanRulesPageState extends State<DeviceScanRulesPage> {
           children: [
             Text(l.scanRuleHint),
             PopupMenuButton<int>(
-              onSelected: (preset) => setState(() {
-                duration = preset == 1 ? 0 : 30000;
-                size = preset == 1 ? 0 : 102400;
-                hidden = nonMusic = preset != 1;
-                names.clear();
-                allow.text = preset == 2
-                    ? 'flac, ape, wv, tta, tak, wav, w64, aiff, aif, aifc, dsf, dff, dsd, alac'
-                    : '';
-              }),
+              onSelected: _selectPreset,
               itemBuilder: (_) => [
                 for (final e in [
                   l.scanDefault,
@@ -174,6 +204,16 @@ class _DeviceScanRulesPageState extends State<DeviceScanRulesPage> {
                 trailing: const Icon(Icons.expand_more),
               ),
             ),
+            if (_cleared != null) ...[
+              Text(l.scanExceptionsCleared),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: _restoreExclusions,
+                  child: Text(l.scanKeepExclusions),
+                ),
+              ),
+            ],
             number(l.ignoreShorterThan, duration, {
               duration: '$duration ms',
               0: l.scanAllSizes,

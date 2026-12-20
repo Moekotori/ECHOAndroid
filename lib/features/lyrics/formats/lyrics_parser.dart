@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show mergeSort;
+
 import '../lyric_line.dart';
 import 'ass_parser.dart';
 import 'awlrc_parser.dart';
@@ -85,14 +89,66 @@ abstract final class LyricsParser {
     if (raw.length > maxLength) {
       throw const LyricsFormatException(null, 'Lyrics exceed 2 MB of text');
     }
-    final name = fileName?.toLowerCase() ?? '';
-    bool ext(List<String> e) => e.any(name.endsWith);
     final normalized = raw
         .replaceAll('\uFEFF', '')
         .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
         .trim();
     if (normalized.isEmpty) return const ParsedLyrics.empty();
 
+    if (normalized.startsWith('{') && normalized.contains('"tx"')) {
+      final rows = const LineSplitter().convert(normalized);
+      final credits = rows
+          .map((r) => JsonLyricsParser.credit(r.trim()))
+          .takeWhile((line) => line != null)
+          .nonNulls
+          .toList();
+      if (credits.isNotEmpty) {
+        final rest = rows.skip(credits.length).join('\n').trim();
+        final doc = rest.isEmpty
+            ? const ParsedLyrics.empty()
+            : _body(rest, fileName);
+        if (!doc.synced) {
+          return ParsedLyrics(
+            format: LyricsFormat.plain,
+            metadata: doc.metadata,
+            lines: [
+              for (final line in credits) line.copyWith(at: LyricLine.untimed),
+              ...doc.lines,
+            ],
+          );
+        }
+        // 仅在前奏内显示署名，和正文同时开始时以正文为准。
+        final offset = (int.tryParse(doc.metadata['offset'] ?? '') ?? 0).clamp(
+          -600000,
+          600000,
+        );
+        final delta = switch (doc.format) {
+          LyricsFormat.lrc ||
+          LyricsFormat.enhancedLrc ||
+          LyricsFormat.lrcx => -offset,
+          LyricsFormat.spl => offset,
+          _ => 0,
+        };
+        final prefix = [
+          for (final line in credits)
+            if (!line.at.isNegative)
+              line.copyWith(at: ms(line.at.inMilliseconds + delta)),
+        ]..removeWhere((line) => line.at >= doc.lines.first.at);
+        mergeSort(prefix, compare: (a, b) => a.at.compareTo(b.at));
+        return ParsedLyrics(
+          format: doc.format,
+          metadata: doc.metadata,
+          lines: [...prefix, ...doc.lines],
+        );
+      }
+    }
+    return _body(normalized, fileName);
+  }
+
+  static ParsedLyrics _body(String normalized, String? fileName) {
+    final name = fileName?.toLowerCase() ?? '';
+    bool ext(List<String> e) => e.any(name.endsWith);
     if (ext(['.json']) || JsonLyricsParser.looksLike(normalized)) {
       return JsonLyricsParser.parse(
         normalized,

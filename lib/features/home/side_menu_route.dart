@@ -61,6 +61,8 @@ class SideMenuRoute extends PopupRoute<void> {
     reverseCurve: _exit,
   );
   var _disposed = false;
+  bool _cancelled = false;
+  bool _userDragging = false;
 
   double get _shown => _dragging.value ? animation!.value : _curved.value;
 
@@ -116,13 +118,18 @@ class SideMenuRoute extends PopupRoute<void> {
     return SideMenuFrame(
       animation: Listenable.merge([animation, _dragging]),
       shown: () => _shown,
-      panel: (panel) => GestureDetector(
-        onHorizontalDragStart: (_) => _startDrag(),
-        onHorizontalDragUpdate: (d) =>
-            controller!.value += d.primaryDelta! / width,
-        onHorizontalDragEnd: (d) => _endDrag((d.primaryVelocity ?? 0) / width),
-        onHorizontalDragCancel: () => _endDrag(0),
-        child: panel,
+      panel: (panel) => Listener(
+        onPointerDown: (_) => _cancelled = false,
+        onPointerCancel: (_) => _cancelled = true,
+        child: GestureDetector(
+          onHorizontalDragStart: (_) => _startDrag(),
+          onHorizontalDragUpdate: (d) =>
+              controller!.value += d.primaryDelta! / width,
+          onHorizontalDragEnd: (d) =>
+              _endDrag((d.primaryVelocity ?? 0) / width),
+          onHorizontalDragCancel: () => _endDrag(0, cancelled: true),
+          child: panel,
+        ),
       ),
       child: child,
     );
@@ -130,17 +137,19 @@ class SideMenuRoute extends PopupRoute<void> {
 
   void _startDrag() {
     // 从曲线上的位置接手，手指按下时面板不跳。
-    controller!.value = _curved.value;
+    controller!.value = _shown;
+    _userDragging = true;
     _dragging.value = true;
     navigator?.didStartUserGesture();
   }
 
   /// [velocity] 以面板宽度每秒计，向右为正。
-  void _endDrag(double velocity) {
-    if (!_dragging.value) return;
+  void _endDrag(double velocity, {bool cancelled = false}) {
+    if (!_userDragging) return;
+    _userDragging = false;
     final value = controller!.value;
     navigator?.didStopUserGesture();
-    if (shouldClose(value, velocity)) {
+    if (!cancelled && !_cancelled && shouldClose(value, velocity)) {
       navigator?.pop();
       controller!.animateBack(
         0,
@@ -149,7 +158,7 @@ class SideMenuRoute extends PopupRoute<void> {
       );
       return;
     }
-    _open(velocity);
+    _open(cancelled || _cancelled ? 0 : velocity);
   }
 
   /// 从当前位置滑到全开，滑完回到按曲线显示。

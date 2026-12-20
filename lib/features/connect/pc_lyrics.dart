@@ -53,7 +53,7 @@ List<LyricLine> pcLyricsFromResponse(Map<String, Object?>? response) {
           },
           background: background,
           speaker: (line['agentId'] ?? line['agentName']) as String?,
-          words: words.map((word) => word.text).join() == text ? words : [],
+          words: LyricWord.alignToText(text, words),
           translation: line['translation'] as String?,
           romanization: line['romanization'] as String?,
           alternates: [

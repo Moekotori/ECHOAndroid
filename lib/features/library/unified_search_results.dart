@@ -13,6 +13,20 @@ class _SearchSection {
   final _LoadWindow load;
   final rows = <_SearchRow>[];
   final ids = <Object>{};
+  final ends = <int, int?>{};
+
+  ({List<_SearchRow> rows, int index, int? next})? queueAt(Track track) {
+    final index = rows.indexWhere((row) => identical(row.track, track));
+    if (index < 0) return null;
+    final start = rows.length <= 200 ? 0 : (index - 50).clamp(0, index);
+    final end = ends.keys.lastWhere((end) => end <= start + 200);
+    return (
+      rows: rows.sublist(start, end),
+      index: index - start,
+      next: ends[end],
+    );
+  }
+
   int? next;
   int restoreCount = 0;
   bool loading = true;
@@ -33,6 +47,8 @@ class _SearchRow {
     this.title, {
     this.subtitle = '',
     this.cover,
+    this.track,
+    this.cloud,
     required this.icon,
     this.onTap,
   });
@@ -40,6 +56,8 @@ class _SearchRow {
   final Object id;
   final String title, subtitle;
   final CoverArt? cover;
+  final Track? track;
+  final CloudEntry? cloud;
   final IconData icon;
   final void Function(BuildContext)? onTap;
 }
@@ -76,7 +94,11 @@ extension _SearchResults on _SearchState {
     ];
   }
 
-  Widget _groupSliver(BuildContext context, _SearchGroup group) {
+  Widget _groupSliver(
+    BuildContext context,
+    _SearchGroup group, {
+    required bool standalone,
+  }) {
     final l = context.l10n;
     final section = group.section;
     final rows = section.rows;
@@ -101,6 +123,13 @@ extension _SearchResults on _SearchState {
                 child: Text(l.retry),
               ),
             ),
+          )
+        else if (!section.loading &&
+            (count < rows.length || section.next != null) &&
+            (standalone || section.expanded))
+          SliverPageLoader(
+            key: ValueKey((section, section.next, section.expanded)),
+            load: () => _more(section),
           )
         else if (!section.loading &&
             (count < rows.length || section.next != null))

@@ -27,16 +27,50 @@ internal class LibraryQueuePages(
             val tracks = library.tools.versions.resolvePreferredTrackVersions(page.tracks) { false }
             return page(tracks, page.next?.nextOffset, page.next?.lastTrackId)
         }
-        val result = library.collections.call(MethodCall("collection", source + ("page" to cursor))) as Map<*, *>
-        val ids = (result["entries"] as List<Map<String, Any?>>).map { it["id"] as String }
-        val more = ids.isNotEmpty() && cursor * 50 < (result["total"] as Int)
-        val resolved = library.queueTrackMap(ids)
-        val queue = ids.mapNotNull { id -> resolved[id]?.let { id to it } }
-        val next = if (more) LibraryQueuePages(library, source + ("cursor" to cursor + 1), ids.last()) else null
-        // A concurrently deleted page must not strand a still-valid following page.
-        if (queue.isEmpty() && next != null) return next.load()
-        val sourceTrackIds = if (source["parentKind"] == "folder") queue.map { it.first } else null
-        return withNext(queue.map { it.second }, next, sourceTrackIds)
+        var offset = cursor
+        val query = source["query"] as? String ?: ""
+        // Search ranking is different from the alphabetical library browser.
+        // Use the same query as the rows, including the lyric index.
+        while (true) {
+            val (ids, following) = when (source["search"]) {
+                "albumTracks" -> {
+                    val rows = library.albums.trackWindow(requireNotNull(source["parentId"] as? String), offset, 101)
+                    rows.take(100).map { it.id } to (offset + 100).takeIf { rows.size > 100 }
+                }
+                "tracks" -> {
+                    val rows = library.searchTracks(query, offset, 50)
+                    (rows["tracks"] as List<Map<String, Any?>>).map { it["id"] as String } to
+                        (rows["nextOffset"] as? Number)?.toInt()
+                }
+                "lyrics" -> {
+                    val rows = library.lyricSearch.search(query, offset, 50)
+                    (rows["rows"] as List<Map<String, Any?>>).map { (it["track"] as Map<*, *>)["id"] as String } to
+                        (rows["next"] as? Int)
+                }
+                else -> {
+                    val result = library.collections.call(MethodCall("collection", source + ("page" to offset))) as Map<*, *>
+                    val entries = result["entries"] as List<Map<String, Any?>>
+                    val revision = (source["playlistRevision"] as? Number)?.toLong()
+                    if (revision != null && entries.any { (it["playlistRevision"] as? Number)?.toLong() != revision }) {
+                        return withNext(emptyList(), null)
+                    }
+                    val skip = if (offset == cursor) source["skip"] as? Int ?: 0 else 0
+                    val ids = entries.drop(skip).map { it["id"] as String }
+                    ids to (offset + 1).takeIf { entries.isNotEmpty() && offset * 50 < (result["total"] as Int) }
+                }
+            }
+            val next = following?.takeIf { it > offset }
+            val resolved = library.queueTrackMap(ids)
+            val queue = ids.mapNotNull { id -> resolved[id]?.let { id to it } }
+                .let { if (source["shufflePages"] == true) it.shuffled() else it }
+            if (queue.isNotEmpty() || next == null) {
+                val pages = next?.let { LibraryQueuePages(library, source - "skip" + ("cursor" to it), ids.last()) }
+                val sourceTrackIds = if (source["parentKind"] == "folder") queue.map { it.first } else null
+                return withNext(queue.map { it.second }, pages, sourceTrackIds)
+            }
+            // A concurrently deleted page must not strand a valid following page.
+            offset = next
+        }
     }
 
     private fun page(tracks: List<EchoTrack>, offset: Int?, id: String?): EchoLibraryQueuePage {

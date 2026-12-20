@@ -77,7 +77,9 @@ Future<void> showTrackMenu(
   final local = catalog is DeviceAlbumCatalog && !track.id.startsWith('file:');
   // The artist page keeps a snapshot, so refresh the heart when its menu opens.
   final readFavorite = local && onFavorite == null
-      ? const LocalCollections().isFavorite(track.id)
+      ? const LocalCollections()
+            .isFavorite(track.id)
+            .onError<Exception>((_, _) => track.favorite)
       : null;
   final action = await showModalBottomSheet<_Action>(
     context: context,

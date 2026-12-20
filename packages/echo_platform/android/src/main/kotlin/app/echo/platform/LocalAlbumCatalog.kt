@@ -125,17 +125,41 @@ internal class LocalAlbumCatalog(
         )
     }
 
-    /** Tracks by disc and track number. Untagged albums can be large, so the list is capped. */
-    suspend fun tracks(albumKey: String): List<Map<String, Any?>> {
-        val rows = withContext(Dispatchers.IO) {
+    /** The first read supplies the full heading, independent of the bounded row window. */
+    suspend fun trackPage(albumKey: String, offset: Int, limit: Int): Map<String, Any?> = withContext(Dispatchers.IO) {
+        require(offset >= 0 && limit in 1..200)
+        val (rows, count, duration) = database.withTransaction {
+            val (count, duration) = readStats(albumKey)
+            Triple(trackWindow(albumKey, offset, limit), count, duration)
+        }
+        val next = offset + rows.size
+        mapOf("tracks" to describe(rows), "totalCount" to count, "durationMs" to duration,
+            "nextOffset" to next.takeIf { it < count && rows.isNotEmpty() })
+    }
+
+    suspend fun trackStats(albumKey: String) = withContext(Dispatchers.IO) { readStats(albumKey) }
+
+    private fun readStats(albumKey: String): Pair<Int, Long> =
+        database.query(SimpleSQLiteQuery(
+            "SELECT COUNT(*), COALESCE(SUM(t.durationMs), 0) FROM visible_library_tracks t WHERE t.albumKey = ? AND $local",
+            arrayOf(albumKey),
+        )).use { cursor ->
+            check(cursor.moveToFirst())
+            cursor.getInt(0) to cursor.getLong(1)
+        }
+
+    /** Bounded initial playback queue. Larger albums continue via LibraryQueuePages. */
+    suspend fun tracks(albumKey: String): List<Map<String, Any?>> =
+        describe(trackWindow(albumKey, 0, maxAlbumTracks))
+
+    suspend fun trackWindow(albumKey: String, offset: Int, limit: Int): List<LibraryTrackEntity> =
+        withContext(Dispatchers.IO) {
             database.trackDao().queryTracks(SimpleSQLiteQuery(
                 """SELECT t.* FROM visible_library_tracks t WHERE t.albumKey = ? AND $local
-                    ORDER BY $trackOrder, t.id LIMIT $maxAlbumTracks""",
-                arrayOf(albumKey),
+                    ORDER BY $trackOrder, t.id LIMIT ? OFFSET ?""",
+                arrayOf<Any>(albumKey, limit, offset),
             ))
         }
-        return describe(rows)
-    }
 
     suspend fun isFavorite(albumKey: String): Boolean =
         repository.observeLikedAlbum(albumKey).first()

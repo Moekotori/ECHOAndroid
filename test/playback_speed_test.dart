@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:echo_mobile/design/echo_switch.dart';
 import 'package:echo_mobile/features/balance/channel_slider.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
@@ -104,6 +106,31 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     final slider = tester.getRect(find.byType(ChannelSlider));
+    final interrupted = await tester.startGesture(slider.center);
+    await interrupted.moveBy(const Offset(60, 0));
+    await interrupted.moveBy(const Offset(80, 0));
+    await tester.pump();
+    expect(
+      tester.widget<ChannelSlider>(find.byType(ChannelSlider)).value,
+      greaterThan(1),
+    );
+    await interrupted.cancel();
+    await tester.pump();
+    expect(calls, isEmpty);
+    expect(tester.widget<ChannelSlider>(find.byType(ChannelSlider)).value, 1);
+
+    final owner = tester.binding.renderViews.single.owner!.semanticsOwner!;
+    final node = tester.getSemantics(find.byType(ChannelSlider));
+    owner.performAction(node.id, SemanticsAction.increase);
+    await tester.pump();
+    expect(calls.single.arguments, {'speed': 1.05, 'nightcore': false});
+    calls.clear();
+    owner.performAction(node.id, SemanticsAction.decrease);
+    await tester.pump();
+    // 两次动作间模拟服务没有回执，均基于实际的 1.00× 调节。
+    expect(calls.single.arguments, {'speed': .95, 'nightcore': false});
+    calls.clear();
+
     final gesture = await tester.startGesture(slider.center);
     for (var i = 0; i < 12; i++) {
       await gesture.moveBy(const Offset(12, 0));

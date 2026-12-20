@@ -60,6 +60,20 @@ class CoverImage extends StatelessWidget {
   /// 已经读到的封面字节。新建的封面直接用它出图，不先闪一帧生成图。
   static final _ready = <(Object, int), Uint8List>{};
   static final _localChanges = ValueNotifier<int>(0);
+  static String? _lastScan;
+
+  /// A rescan can discover a sibling image without changing the song ID.
+  /// Drop negative hits and invalidate any reads started before the scan finished.
+  static void retryAfterScan(String? scanId) {
+    if (scanId != null && _lastScan == scanId) return;
+    _lastScan = scanId;
+    final pending = _pending.length, cached = _covers.length;
+    _pending.removeWhere((key, _) => key.$1 is String);
+    _covers.removeWhere((key, _) => key.$1 is String && !_ready.containsKey(key));
+    if (pending != _pending.length || cached != _covers.length) {
+      _localChanges.value++;
+    }
+  }
 
   static void invalidateLocal(String trackId) {
     _pending.removeWhere((key, _) => key.$1 == trackId);

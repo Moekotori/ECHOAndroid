@@ -1,31 +1,17 @@
-import 'dart:async';
-
 import 'package:echo_link/echo_link.dart';
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../settings/settings_controller.dart';
+import 'link_collection_download.dart';
 import 'remote_controller.dart';
 import '../../design/echo_dialog.dart';
 
 Future<void> refreshAfterLinkDownload(LocalMusicLibrary library) async {
   try {
-    if (!await library.hasAudioAccess() &&
-        !await library.requestAudioAccess()) {
-      return;
-    }
-    try {
-      await library.startScan();
-    } on PlatformException catch (error) {
-      if (error.code != 'scanBusy') rethrow;
-      await library.scanProgress
-          .firstWhere((scan) => scan.isFinished)
-          .timeout(const Duration(minutes: 5));
-      await library.startScan();
-    }
+    await indexCollectionDownloads(library, waitForCompletion: false);
   } on Exception {
     // A successful transfer is already published even if the library refresh fails.
   }

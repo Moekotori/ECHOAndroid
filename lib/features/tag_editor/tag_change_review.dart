@@ -12,12 +12,13 @@ import 'tag_write_plan.dart';
 
 typedef ProposedTags = ({Track track, DeviceTagPatch patch});
 
-Future<void> reviewDeviceTagChanges(
+/// 点击「完成」返回 true，返回键仅回到编辑页。
+Future<bool?> reviewDeviceTagChanges(
   BuildContext context,
   LocalMusicLibrary library,
   List<ProposedTags> proposals, {
   ValueChanged<Set<String>>? onApplied,
-}) => Navigator.of(context).push<void>(
+}) => Navigator.of(context).push<bool>(
   MaterialPageRoute(
     builder: (_) => TagChangeReview(
       library: library,
@@ -103,7 +104,7 @@ class _TagChangeReviewState extends State<TagChangeReview> {
       _saving = true;
       _attempted = true;
     });
-    final countBefore = _saved.length;
+    final applied = <String>{};
     try {
       for (final change in _changes.where((row) => _pending(row.track.id))) {
         if (!mounted) return;
@@ -124,19 +125,15 @@ class _TagChangeReviewState extends State<TagChangeReview> {
           }
           _errors.remove(id);
           _saved.add(id);
+          applied.add(id);
         } on Exception catch (error) {
           _errors[id] = error;
         }
         if (mounted) setState(() {});
       }
     } finally {
-      if (_saved.length > countBefore) {
-        widget.onApplied?.call({
-          for (final row in widget.proposals)
-            if (!_errors.containsKey(row.track.id) &&
-                !_skipped.contains(row.track.id))
-              row.track.id,
-        });
+      if (applied.isNotEmpty) {
+        widget.onApplied?.call(applied);
         localCollectionChanges.value++;
       }
       if (mounted) setState(() => _saving = false);
@@ -169,6 +166,8 @@ class _TagChangeReviewState extends State<TagChangeReview> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final changedIds = _changes.map((row) => row.track.id).toSet();
+    final pending = _changes.any((row) => _pending(row.track.id));
+    final finished = _attempted && !_saving && !pending;
     final failedReads = widget.proposals
         .where(
           (row) =>
@@ -179,7 +178,10 @@ class _TagChangeReviewState extends State<TagChangeReview> {
     return PopScope(
       canPop: !_saving,
       child: Scaffold(
-        appBar: AppBar(title: Text(l.tagReviewTitle)),
+        appBar: AppBar(
+          automaticallyImplyLeading: !_saving,
+          title: Text(l.tagReviewTitle),
+        ),
         // 读取差异时的转圈与核对列表之间淡入淡出。
         body: Swap(
           child: _loading
@@ -190,7 +192,7 @@ class _TagChangeReviewState extends State<TagChangeReview> {
               : Column(
                   key: const ValueKey('review'),
                   children: [
-                    if (_attempted)
+                    if (_attempted && !_saving)
                       Presence(
                         appear: true,
                         child: ListTile(
@@ -272,12 +274,20 @@ class _TagChangeReviewState extends State<TagChangeReview> {
                       child: SizedBox(
                         width: double.infinity,
                         child: FilledButton(
-                          onPressed:
-                              !_saving &&
-                                  _changes.any((row) => _pending(row.track.id))
+                          onPressed: finished
+                              ? () => Navigator.of(context).pop(true)
+                              : !_saving && pending
                               ? _save
                               : null,
-                          child: Text(_attempted ? l.retry : l.save),
+                          child: Text(
+                            _saving
+                                ? l.tagSaving
+                                : finished
+                                ? l.done
+                                : _attempted
+                                ? l.retry
+                                : l.save,
+                          ),
                         ),
                       ),
                     ),

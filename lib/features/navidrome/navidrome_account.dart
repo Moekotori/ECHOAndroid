@@ -4,6 +4,7 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/swap.dart';
+import '../../design/page_loader.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../broadcast/broadcast_widgets.dart';
@@ -85,7 +86,12 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
     }
   }
 
-  void _play(List<NavidromeRow> rows, int index, Duration position) {
+  void _play(
+    List<NavidromeRow> rows,
+    int index,
+    Duration position, {
+    int? next,
+  }) {
     if (rows.isEmpty || index < 0 || index >= rows.length) return;
     const limit = NavidromeLibrary.playbackQueueLimit;
     var start = 0;
@@ -109,6 +115,12 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
       index - start,
       from: position,
       entireQueue: true,
+      continuation: start + limit < rows.length || next != null
+          ? {
+              'view': widget.view.name,
+              'cursor': start + limit < rows.length ? start + limit : next,
+            }
+          : null,
     );
   }
 
@@ -369,6 +381,15 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
           );
         }
         if (index > _rows.length) {
+          if (_bookmarks &&
+              data.next != null &&
+              data.next! > _offset &&
+              snapshot.connectionState == ConnectionState.done) {
+            return PageLoader(
+              key: ValueKey(data.next),
+              load: () => _reload(data.next!),
+            );
+          }
           return data.next == null ||
                   snapshot.connectionState == ConnectionState.waiting
               ? const SizedBox.shrink()
@@ -393,7 +414,12 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
             if (_radio) {
               _playRadio(row);
             } else if (_bookmarks) {
-              _play([row], 0, Duration(milliseconds: row.position));
+              _play(
+                _rows,
+                index - 1,
+                Duration(milliseconds: row.position),
+                next: data.next,
+              );
             } else {
               _play(
                 _rows,

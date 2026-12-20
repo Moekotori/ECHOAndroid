@@ -114,6 +114,7 @@ class PluginController extends ChangeNotifier {
   final Map<String, String> _sentPreferences = {};
   Future<void> _writes = Future.value();
   Timer? _saveTimer, _progress;
+  bool _dirty = false;
   bool _disposed = false, _foreground = true;
   bool loaded = false;
   String? failure;
@@ -294,12 +295,26 @@ class PluginController extends ChangeNotifier {
     return runtime.browseSource(id, collection, page);
   }
 
-  Future<void> playSource(String id, PluginSourceTrack track) {
+  Future<void> playSource(
+    String id,
+    PluginSourceTrack track, {
+    PluginSourcePage? page,
+    int? next,
+    String? query,
+    String? collectionId,
+  }) {
     final runtime = this.runtime;
     if (runtime == null || find(id)?.providesSource != true) {
       throw StateError('Plugin source is unavailable');
     }
-    return runtime.playSource(id, track);
+    return runtime.playSource(
+      id,
+      track,
+      page: page,
+      next: next,
+      query: query,
+      collectionId: collectionId,
+    );
   }
 
   Future<void> submitSourceQueue(
@@ -436,6 +451,7 @@ class PluginController extends ChangeNotifier {
   bool componentHidden(String key) => _saved['hidden:$key'] == true;
 
   void setComponentHidden(String key, bool hidden) {
+    if (componentHidden(key) == hidden) return;
     _saved['hidden:$key'] = hidden;
     _scheduleSave();
     notifyListeners();
@@ -681,6 +697,7 @@ class PluginController extends ChangeNotifier {
   }
 
   void _scheduleSave() {
+    _dirty = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(
       const Duration(milliseconds: 300),
@@ -690,16 +707,27 @@ class PluginController extends ChangeNotifier {
 
   Future<void> flush() {
     _saveTimer?.cancel();
+    _saveTimer = null;
+    if (!_dirty) return _writes;
+    _dirty = false;
     final values = Map<String, Object>.of(_saved);
-    return _writes = _writes
-        .catchError((Object _) {})
-        .then((_) => _store.save(values))
-        .catchError((Object _) {
-          if (!_disposed) {
-            failure = 'save';
-            notifyListeners();
-          }
-        });
+    late final Future<void> write;
+    write = _writes.then((_) async {
+      try {
+        await _store.save(values);
+        if (!_disposed && failure == 'save' && identical(write, _writes)) {
+          failure = null;
+          notifyListeners();
+        }
+      } on Object {
+        if (identical(write, _writes)) _dirty = true;
+        if (!_disposed) {
+          failure = 'save';
+          notifyListeners();
+        }
+      }
+    });
+    return _writes = write;
   }
 
   @override

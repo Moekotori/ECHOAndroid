@@ -27,6 +27,7 @@ class _SideMenuSwipeState extends State<SideMenuSwipe>
   OverlayEntry? _preview;
   GlobalKey? _menu;
   double _width = 300;
+  bool _cancelled = false;
 
   void _report() {
     if (_preview != null) widget.services?.progress?.value = _shown.value;
@@ -63,10 +64,13 @@ class _SideMenuSwipeState extends State<SideMenuSwipe>
   }
 
   /// [velocity] 以面板宽度每秒计，向右为正。
-  void _release(double velocity) {
+  void _release(double velocity, {bool cancelled = false}) {
     if (_preview == null) return;
     final value = _shown.value;
-    if (SideMenuRoute.shouldClose(value, velocity)) {
+    if (cancelled ||
+        _cancelled ||
+        widget.services == null ||
+        SideMenuRoute.shouldClose(value, velocity)) {
       _shown
           .animateBack(
             0,
@@ -112,14 +116,18 @@ class _SideMenuSwipeState extends State<SideMenuSwipe>
   Widget build(BuildContext context) {
     // 关掉时只撤手势、留着这一层，旋转屏幕不会重建下面的滚动列表。
     final on = widget.services != null;
-    return GestureDetector(
-      onHorizontalDragStart: on ? _start : null,
-      onHorizontalDragUpdate: on ? _update : null,
-      onHorizontalDragEnd: on
-          ? (d) => _release((d.primaryVelocity ?? 0) / _width)
-          : null,
-      onHorizontalDragCancel: on ? () => _release(0) : null,
-      child: widget.child,
+    return Listener(
+      onPointerDown: (_) => _cancelled = false,
+      onPointerCancel: (_) => _cancelled = true,
+      child: GestureDetector(
+        onHorizontalDragStart: on ? _start : null,
+        onHorizontalDragUpdate: on ? _update : null,
+        onHorizontalDragEnd: on
+            ? (d) => _release((d.primaryVelocity ?? 0) / _width)
+            : null,
+        onHorizontalDragCancel: on ? () => _release(0, cancelled: true) : null,
+        child: widget.child,
+      ),
     );
   }
 }

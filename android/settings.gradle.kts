@@ -89,6 +89,7 @@ val mediaPatches = listOf(
     file("patches/mixed-lrc-spans.patch"),
     file("patches/word-timed-lyric-files.patch"),
     file("patches/spl-lyric-recovery.patch"),
+    file("patches/lyrics-vocal-timing.patch"),
     file("patches/precise-release-date.patch"),
     file("patches/shared-media-compatibility.patch"),
     file("patches/album-tag-workflows.patch"),
@@ -112,6 +113,10 @@ val mediaPatches = listOf(
     file("patches/android-fts-terms.patch"),
     file("patches/media-button-slots.patch"),
     file("patches/transition-codec-windows.patch"),
+    file("patches/notification-lyrics-lines.patch"),
+    file("patches/paged-playback.patch"),
+    file("patches/local-scan-integrity.patch"),
+    file("patches/library-recovery-sync.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

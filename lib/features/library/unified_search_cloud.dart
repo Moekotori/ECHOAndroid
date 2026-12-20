@@ -18,10 +18,7 @@ extension _CloudSearch on _SearchState {
         }),
       );
       if (!mounted) return;
-      setState(() {
-        _cloudSources = available.whereType<CloudSource>().toList();
-        _restoreSource();
-      });
+      _updateCloudSources(available.whereType<CloudSource>().toList());
     } on Exception {
       // Cloud discovery is independent of local and Echo Link search.
     }
@@ -184,11 +181,30 @@ extension _CloudSearch on _SearchState {
     ]),
     cover: track.cover,
     icon: Icons.music_note_rounded,
+    track: track,
+    cloud: entry,
     onTap: (context) {
+      final window = _sections[(source, NavidromeView.tracks)]?.queueAt(track);
+      if (window == null) return;
       _remote?.setRemoteMode(false);
-      PlayerScope.read(
-        context,
-      ).playCloudEntries(source.id, [(track, entry)], 0);
+      final indexed = source.provider != CloudProvider.navidrome;
+      PlayerScope.read(context).playCloudEntries(
+        source.id,
+        [for (final row in window.rows) (row.track!, row.cloud!)],
+        window.index,
+        entireQueue: true,
+        continuation: window.next == null
+            ? null
+            : {
+                'view': indexed
+                    ? 'index'
+                    : offline
+                    ? 'offline'
+                    : 'tracks',
+                'query': _query,
+                'cursor': indexed ? window.next.toString() : window.next,
+              },
+      );
     },
   );
 }

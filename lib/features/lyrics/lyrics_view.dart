@@ -90,6 +90,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   /// 当前行已唱字符数，见 [LyricLine.sungChars]。
   final _sung = <int, ValueNotifier<double>>{};
   final _pronounced = <int, ValueNotifier<double>>{};
+  final _pronunciationOffsets = <int, List<double>?>{};
   bool _allowEstimates = false;
   late final Ticker _ticker = createTicker((_) => _measure());
 
@@ -139,7 +140,9 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                     widget.highlightRomanization &&
                     line.pronunciation != null &&
                     state != null &&
-                    state.sweep != null &&
+                    state.highlighted == true &&
+                    widget.wordHighlight &&
+                    _canPronounce(state.index) &&
                     _pronounced.containsKey(state.index)
                 ? DefaultTextStyle.merge(
                     textAlign: widget.style.alternateAlign,
@@ -154,6 +157,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                         sweep: _pronounced[state.index],
                         effect: state.effect,
                       ),
+                      restOpacity: .24,
                     ),
                   )
                 : Text(
@@ -301,6 +305,9 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(LyricsView old) {
     super.didUpdateWidget(old);
+    if (old.lines != widget.lines || old.clock != widget.clock) {
+      _pronunciationOffsets.clear();
+    }
     if (old.clock != widget.clock) {
       old.clock.removeListener(_onLine);
       old.clock.activeRows.removeListener(_onActiveRows);
@@ -398,13 +405,33 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     return end != null && end > line.at;
   }
 
+  bool _canPronounce(int i) {
+    if (!widget.showPronunciation || !widget.highlightRomanization) {
+      return false;
+    }
+    final line = widget.lines[i];
+    if (line.pronunciation?.trim().isNotEmpty != true || line.text.isEmpty) {
+      return false;
+    }
+    if (line.hasWords) return true;
+    final end = widget.clock.endOf(i);
+    // With no word timestamps the pronunciation switch controls its own
+    // estimate. Do not force an estimate onto the original or translation.
+    return _allowEstimates &&
+        !line.at.isNegative &&
+        end != null &&
+        end > line.at;
+  }
+
   /// Only visible, active lines share the playback clock. Estimated timing is display-only.
   void _syncTicker() {
     final want =
         _visible &&
         widget.wordHighlight &&
         widget.clock.running.value &&
-        widget.clock.activeRows.value.any(_canSweep);
+        widget.clock.activeRows.value.any(
+          (i) => _canSweep(i) || _canPronounce(i),
+        );
     _measure();
     if (want && !_ticker.isActive) _ticker.start();
     if (!want && _ticker.isActive) _ticker.stop();
@@ -415,7 +442,8 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     final clock = widget.clock;
     final now = clock.now;
     for (final i in clock.activeRows.value) {
-      if (!_canSweep(i)) continue;
+      final pronounce = _canPronounce(i);
+      if (!_canSweep(i) && !pronounce) continue;
       final line = widget.lines[i];
       final end = clock.endOf(i);
       final value = _sung.putIfAbsent(i, () => ValueNotifier(0.0));
@@ -425,13 +453,21 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                 ((now - line.at).inMicroseconds /
                         (end! - line.at).inMicroseconds)
                     .clamp(0.0, 1.0);
-      if (widget.showPronunciation &&
-          widget.highlightRomanization &&
-          line.text.isNotEmpty) {
+      if (pronounce) {
         final text = line.pronunciation;
         if (text == null || text.isEmpty) continue;
         final progress = _pronounced.putIfAbsent(i, () => ValueNotifier(0.0));
-        progress.value = value.value * text.length / line.text.length;
+        final offsets = _pronunciationOffsets.putIfAbsent(
+          i,
+          line.pronunciationOffsets,
+        );
+        final chars = value.value.clamp(0.0, line.text.length.toDouble());
+        final at = chars.floor();
+        progress.value = offsets == null
+            ? chars * text.length / line.text.length
+            : at == line.text.length
+            ? offsets.last
+            : offsets[at] + (offsets[at + 1] - offsets[at]) * (chars - at);
       }
     }
   }

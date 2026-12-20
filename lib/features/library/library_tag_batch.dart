@@ -1,6 +1,7 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/edit_scaffold.dart';
 import '../../l10n/localization.dart';
 import '../tag_editor/tag_change_review.dart';
 import 'track.dart';
@@ -26,6 +27,7 @@ class LibraryTagBatch extends StatefulWidget {
 class _BatchState extends State<LibraryTagBatch> {
   final _operations = <String, _TagOperation>{};
   final _values = <String, String>{};
+  bool _applied = false;
 
   _TagOperation _operation(String key) =>
       _operations[key] ?? _TagOperation.keep;
@@ -43,7 +45,7 @@ class _BatchState extends State<LibraryTagBatch> {
     return null;
   }
 
-  void _review() {
+  Future<void> _review() async {
     if (_operations.keys.any((key) => _problem(context.l10n, key) != null)) {
       return;
     }
@@ -58,9 +60,21 @@ class _BatchState extends State<LibraryTagBatch> {
             _ => _values[entry.key]!.trim(),
           },
     };
-    reviewDeviceTagChanges(context, widget.library, [
-      for (final track in widget.tracks) (track: track, patch: patch),
-    ], onApplied: widget.onApplied);
+    final done = await reviewDeviceTagChanges(
+      context,
+      widget.library,
+      [for (final track in widget.tracks) (track: track, patch: patch)],
+      onApplied: (ids) {
+        widget.onApplied?.call(ids);
+        if (mounted) setState(() => _applied = true);
+      },
+    );
+    if (mounted &&
+        done == true &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        Navigator.canPop(context)) {
+      Navigator.pop(context);
+    }
   }
 
   @override
@@ -78,68 +92,74 @@ class _BatchState extends State<LibraryTagBatch> {
         widget.tracks.isNotEmpty &&
         _operations.values.any((value) => value != _TagOperation.keep) &&
         labels.keys.every((key) => _problem(l, key) == null);
-    return Scaffold(
-      appBar: AppBar(title: Text(l.libraryBatchTags)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(l.trackCount(widget.tracks.length)),
-          Text(l.tagBatchOperationsHint),
-          for (final field in labels.entries)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: TextField(
-                    enabled: _operation(field.key) != _TagOperation.clear,
-                    keyboardType: field.key == 'year'
-                        ? TextInputType.number
-                        : TextInputType.text,
-                    decoration: InputDecoration(
-                      labelText: field.value,
-                      errorText: _problem(l, field.key),
-                    ),
-                    onChanged: (value) => setState(() {
-                      _values[field.key] = value;
-                      _operations[field.key] = _TagOperation.replace;
-                    }),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                DropdownButton<_TagOperation>(
-                  key: ValueKey('tag-operation-${field.key}'),
-                  value: _operation(field.key),
-                  items: [
-                    DropdownMenuItem(
-                      value: _TagOperation.keep,
-                      child: Text(l.tagBatchKeep),
-                    ),
-                    DropdownMenuItem(
-                      value: _TagOperation.replace,
-                      child: Text(l.tagBatchReplace),
-                    ),
-                    if (field.key != 'artist')
-                      DropdownMenuItem(
-                        value: _TagOperation.clear,
-                        child: Text(l.tagBatchClear),
-                      ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() => _operations[field.key] = value);
-                    }
-                  },
-                ),
-              ],
-            ),
-        ],
+    return EditScaffold(
+      dirty:
+          !_applied && _operations.values.any((op) => op != _TagOperation.keep),
+      title: l.libraryBatchTags,
+      action: FilledButton(
+        onPressed: valid ? _review : null,
+        child: Text(l.tagReviewTitle),
       ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: FilledButton(
-          onPressed: valid ? _review : null,
-          child: Text(l.tagReviewTitle),
+      body: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(l.trackCount(widget.tracks.length)),
+            Text(l.tagBatchOperationsHint),
+            for (final field in labels.entries)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      enabled: _operation(field.key) != _TagOperation.clear,
+                      keyboardType: field.key == 'year'
+                          ? TextInputType.number
+                          : TextInputType.text,
+                      decoration: InputDecoration(
+                        labelText: field.value,
+                        errorText: _problem(l, field.key),
+                      ),
+                      onChanged: (value) => setState(() {
+                        _applied = false;
+                        _values[field.key] = value;
+                        _operations[field.key] = _TagOperation.replace;
+                      }),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  DropdownButton<_TagOperation>(
+                    key: ValueKey('tag-operation-${field.key}'),
+                    value: _operation(field.key),
+                    items: [
+                      DropdownMenuItem(
+                        value: _TagOperation.keep,
+                        child: Text(l.tagBatchKeep),
+                      ),
+                      DropdownMenuItem(
+                        value: _TagOperation.replace,
+                        child: Text(l.tagBatchReplace),
+                      ),
+                      if (field.key != 'artist')
+                        DropdownMenuItem(
+                          value: _TagOperation.clear,
+                          child: Text(l.tagBatchClear),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() {
+                          _applied = false;
+                          _operations[field.key] = value;
+                        });
+                      }
+                    },
+                  ),
+                ],
+              ),
+          ],
         ),
       ),
     );

@@ -1,0 +1,604 @@
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+@@ -8,13 +8,27 @@
+ 
+ /** File import for ECHO exports, timestamped line arrays, and supported provider response envelopes. */
+ internal object EchoJsonLyricsParser {
++    fun credit(row: String): EchoLyricLine? {
++        if (!row.startsWith('{') || "\"tx\"" !in row) return null
++        val parsed = runCatching { JSONObject(row) }.getOrNull() ?: return null
++        val start = parsed.milliseconds("t") ?: return null
++        val parts = parsed.optJSONArray("c") ?: return null
++        val value = buildString {
++            for (i in 0 until parts.length()) {
++                val text = parts.optJSONObject(i)?.opt("tx") as? String ?: continue
++                append(text)
++            }
++        }.trim()
++        return if (value.isEmpty()) null else EchoLyricLine(start.coerceIn(-1L, 360_000_000L), text = value)
++    }
++
+     fun parse(text: String, source: String?): EchoLyrics {
+         val root = if (text.trimStart().startsWith('[')) JSONObject().put("lines", JSONArray(text)) else JSONObject(text)
+         if (root.optInt("version") == 1 && root.has("format") && root.has("metadata") && root.has("lines")) {
+             return EchoLyricsJson.decode(text).copy(sourceLabel = source)
+         }
+         val payload = root.optJSONObject("lyrics") ?: root
+-        val rows = payload.optJSONArray("lines")
++        val rows = payload.optJSONArray("lines") ?: payload.optJSONArray("lyrics")
+         if (rows != null) {
+             val lyrics = parseLines(rows, source)
+             val offset = payload.milliseconds("offsetMs") ?: 0L
+@@ -25,23 +39,30 @@
+             val raw = payload.optJSONObject(key)?.string("lyric") ?: payload.string(key)
+                 ?: root.optJSONObject(key)?.string("lyric") ?: root.string(key)
+             if (raw.isNullOrBlank()) return null
+-            if (key != "plainLyrics" && raw.trimStart().startsWith('{')) return null
++            if (key != "plainLyrics") {
++                val first = raw.trimStart()
++                if (first.startsWith('{') && credit(first.lineSequence().first()) == null) return null
++                if (first.startsWith('[') && first.drop(1).trimStart().startsWith('{')) return null
++            }
+             val lyrics = runCatching {
+-                if (key == "plainLyrics") EchoLyricsParser.parsePlainText(raw, "lyrics.txt")
+-                else EchoLyricsParser.parse(raw, if (key == "yrc") "lyrics.yrc" else "lyrics.lrc")
++                when (key) {
++                    "plainLyrics" -> EchoLyricsParser.parsePlainText(raw, "lyrics.txt")
++                    "yrc", "qrc" -> EchoLyricsParser.parse(raw, "lyrics.$key")
++                    else -> EchoLyricsParser.parse(raw, "lyrics.lrc")
++                }
+             }.getOrNull()
+             return lyrics?.takeIf { it.lines.any { line -> line.text.isNotBlank() } }
+         }
+         var untimed: EchoLyrics? = null
+-        val synced = listOf("yrc", "lrc", "syncedLyrics").firstNotNullOfOrNull { key ->
++        val synced = listOf("yrc", "qrc", "lrc", "syncedLyrics", "lyrics").firstNotNullOfOrNull { key ->
+             val lyrics = embedded(key) ?: return@firstNotNullOfOrNull null
+             if (lyrics.isSynced) lyrics
+             else { if (untimed == null) untimed = lyrics; null }
+         }
+         val primary = synced ?: embedded("plainLyrics") ?: untimed
+             ?: throw IllegalArgumentException("Unrecognized JSON lyric structure")
+-        val translated = LyricsSidecarDiscovery.align(primary.lines, embedded("ytlrc") ?: embedded("tlyric"), 500)
+-        val romanized = LyricsSidecarDiscovery.align(primary.lines, embedded("yromalrc") ?: embedded("romalrc"), 500)
++        val translated = LyricsSidecarDiscovery.align(primary.lines, embedded("ytlrc") ?: embedded("tlyric") ?: embedded("translationLyrics"), 500)
++        val romanized = LyricsSidecarDiscovery.align(primary.lines, embedded("yromalrc") ?: embedded("romalrc") ?: embedded("romanizationLyrics"), 500)
+         return primary.copy(sourceLabel = source, lines = primary.lines.mapIndexed { index, line ->
+             line.copy(
+                 translation = translated[index] ?: line.translation,
+@@ -55,11 +76,12 @@
+         val lines = buildList<EchoLyricLine> {
+             for (index in 0 until rows.length()) {
+                 val row = rows.optJSONObject(index) ?: continue
+-                parseLine(row)?.let { require(size < 10_000) { "Too many JSON lyric lines" }; add(it) }
++                val lead = parseLine(row)
++                lead?.let { require(size < 10_000) { "Too many JSON lyric lines" }; add(it) }
+                 val background = row.optJSONArray("backgroundVocals") ?: continue
+                 require(background.length() <= 8) { "Too many background vocals in a JSON lyric line" }
+                 for (i in 0 until background.length()) {
+-                    background.optJSONObject(i)?.let(::parseLine)?.copy(isBackground = true)?.let {
++                    background.optJSONObject(i)?.let { parseLine(it, lead) }?.copy(isBackground = true)?.let {
+                         require(size < 10_000) { "Too many JSON lyric lines" }; add(it)
+                     }
+                 }
+@@ -68,31 +90,44 @@
+         return EchoLyrics(lines, sourceLabel = source, format = EchoLyricsFormat.Json)
+     }
+ 
+-    private fun parseLine(row: JSONObject): EchoLyricLine? {
++    private fun parseLine(row: JSONObject, parent: EchoLyricLine? = null): EchoLyricLine? {
+         val wordRows = row.optJSONArray("words")
+         require(wordRows == null || wordRows.length() <= 1024) { "Too many words in a JSON lyric line" }
+         val words = if (wordRows == null) emptyList() else (0 until wordRows.length()).mapNotNull { i ->
+             val word = wordRows.optJSONObject(i) ?: return@mapNotNull null
+-            val start = word.milliseconds("startMs", "start", "startTimeMs")?.takeIf { it >= 0 } ?: return@mapNotNull null
++            val start = word.milliseconds("startMs", "start", "startTimeMs", "start_ms")?.takeIf { it >= 0 } ?: return@mapNotNull null
+             val text = word.string("text") ?: word.string("word") ?: return@mapNotNull null
+-            EchoLyricWord(start, word.milliseconds("endMs", "end", "endTimeMs")?.takeIf { it >= start }, text)
++            EchoLyricWord(start, word.milliseconds("endMs", "end", "endTimeMs", "end_ms")?.takeIf { it >= start }, text)
+         }
+         val text = row.string("text") ?: row.string("words") ?: words.joinToString("") { it.text }
+         if (text.isBlank()) return null
+-        val start = row.milliseconds("timeMs", "startMs", "start", "startTimeMs") ?: words.firstOrNull()?.startMs ?: -1L
+-        val end = row.milliseconds("endMs", "end", "endTimeMs")?.takeIf { it > start }
++        val start = row.milliseconds("timeMs", "startMs", "start", "startTimeMs", "start_ms")?.takeIf { it >= 0 }
++            ?: words.firstOrNull()?.startMs ?: parent?.startMs ?: -1L
++        val end = row.milliseconds("endMs", "end", "endTimeMs", "end_ms")?.takeIf { it > start }
++            ?: parent?.let { (words.lastOrNull()?.endMs ?: it.endMs)?.takeIf { at -> at > start } }
++        val versions = row.optJSONArray("alternateTexts") ?: row.optJSONArray("alternates")
++        val alternates = if (versions == null) emptyList() else (0 until minOf(versions.length(), 8)).mapNotNull { i ->
++            val alternate = versions.optJSONObject(i) ?: return@mapNotNull null
++            val role = alternate.string("role") ?: return@mapNotNull null
++            val value = alternate.string("text") ?: return@mapNotNull null
++            EchoLyricAlternateText(role, value, alternate.string("language"))
++        }
++        val speakerId = row.string("speakerId") ?: row.string("agentId")
++        val speaker = row.string("speaker") ?: row.string("agentName") ?: speakerId
+         return EchoLyricLine(start, end, text, row.string("translation"), row.string("romanization"), words,
+-            row.string("speaker") ?: row.string("agentName") ?: row.string("agentId"),
+-            row.optBoolean("background", row.optBoolean("isBackground")))
++            speaker = speaker ?: parent?.speaker, isBackground = row.optBoolean("background", row.optBoolean("isBackground")),
++            alternateTexts = alternates, speakerId = speakerId ?: parent?.speakerId?.takeIf { speaker == null },
++            kana = row.string("kana"))
+     }
+ 
+     private fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
+     private fun JSONObject.milliseconds(vararg keys: String): Long? = keys.firstNotNullOfOrNull { key ->
+         // ECHO peer timings may contain fractional milliseconds; integer strings remain supported.
+-        when (val value = opt(key)) {
++        val millis = when (val value = opt(key)) {
+             is Number -> value.toDouble().takeIf { it.isFinite() }?.roundToLong()
+-            is String -> value.toLongOrNull()
++            is String -> value.toDoubleOrNull()?.takeIf { it.isFinite() }?.roundToLong()
+             else -> null
+         }
++        millis?.coerceIn(-360_000_000L, 360_000_000L)
+     }
+ }
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+@@ -16,9 +16,29 @@
+ 
+     fun parse(rawText: String, sourceLabel: String? = null): EchoLyrics {
+         require(rawText.length <= 2 * 1024 * 1024) { "Lyrics exceed 2 MB of text" }
+-        val normalized = rawText.replace("\uFEFF", "").trim()
++        val normalized = rawText.replace("\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n').trim()
++        if (normalized.startsWith('{') && "\"tx\"" in normalized) {
++            val rows = normalized.lineSequence()
++            val credits = rows.map { EchoJsonLyricsParser.credit(it.trim()) }.takeWhile { it != null }
++                .filterNotNull().toList()
++            if (credits.isNotEmpty()) {
++                val body = parseBody(rows.drop(credits.size).joinToString("\n").trim(), sourceLabel)
++                if (!body.isSynced) return body.copy(format = EchoLyricsFormat.PlainText,
++                    lines = credits.map { it.copy(startMs = -1L) } + body.lines)
++                val first = body.lines.first().startMs
++                val prefix = credits.filter { it.startMs >= 0 }.map {
++                    it.copy(startMs = (it.startMs + body.offsetMs).coerceAtLeast(0))
++                }.filter { it.startMs < first }
++                return body.copy(lines = (prefix + body.lines).withLineEnds())
++            }
++        }
++        return parseBody(normalized, sourceLabel)
++    }
++
++    private fun parseBody(normalized: String, sourceLabel: String?): EchoLyrics {
+         if (sourceLabel?.endsWith(".json", true) == true ||
+-            normalized.startsWith('{') && JsonLyricsKeyRegex.containsMatchIn(normalized)) {
++            normalized.startsWith('{') && JsonLyricsKeyRegex.containsMatchIn(normalized) ||
++            JsonRowsRegex.containsMatchIn(normalized)) {
+             return EchoJsonLyricsParser.parse(normalized, sourceLabel)
+         }
+         val text = LyricContentRegex.find(normalized)?.groupValues?.get(2)?.let(::decodeEntities) ?: normalized
+@@ -216,13 +236,21 @@
+ 
+     internal fun List<EchoLyricLine>.withLineEnds(): List<EchoLyricLine> {
+         val sorted = sortedBy { it.startMs }
+-        var nextDistinctStart: Long? = null
+-        return sorted.indices.reversed().map { index ->
+-            val line = sorted[index]
+-            if (index < sorted.lastIndex && sorted[index + 1].startMs > line.startMs) {
+-                nextDistinctStart = sorted[index + 1].startMs
+-            }
+-            line.copy(endMs = line.endMs ?: nextDistinctStart)
++        val onlyBackground = sorted.all { it.isBackground }
++        var nextLead: Long? = null
++        var groupStart: Long? = null
++        var hasLead = false
++        return sorted.asReversed().map { line ->
++            if (groupStart != line.startMs) {
++                if (hasLead) nextLead = groupStart
++                groupStart = line.startMs
++                hasLead = false
++            }
++            if (!line.isBackground || onlyBackground) hasLead = true
++            val wordEnd = line.words.lastOrNull()?.endMs?.takeIf {
++                it > line.startMs && (line.isBackground || it > (nextLead ?: Long.MIN_VALUE))
++            }
++            line.copy(endMs = line.endMs ?: wordEnd ?: nextLead)
+         }.reversed()
+     }
+ 
+@@ -252,7 +280,7 @@
+     private fun looksLikeTtml(text: String, sourceLabel: String?): Boolean =
+         sourceLabel?.endsWith(".ttml", ignoreCase = true) == true ||
+             sourceLabel?.endsWith(".dfxp", ignoreCase = true) == true ||
+-            text.contains("<tt", ignoreCase = true) ||
++            TtmlRootRegex.containsMatchIn(text) ||
+             text.contains("<p ", ignoreCase = true)
+ 
+     private fun looksLikeVtt(text: String, sourceLabel: String?): Boolean =
+@@ -276,7 +304,9 @@
+             text.lineSequence().any { LineDurationRegex.matches(it.trim()) }
+ 
+     private val LrcTimeRegex = Regex("""^[ \t]*\[\d{1,3}:\d{1,2}(?:[\.:]\d{1,3})?]""", RegexOption.MULTILINE)
+-    private val JsonLyricsKeyRegex = Regex(""""(?:lines|lyrics|lrc|yrc|syncedLyrics|plainLyrics)"\s*:""")
++    private val TtmlRootRegex = Regex("""<(?:[\w.-]+:)?tt(?:\s|>)""", RegexOption.IGNORE_CASE)
++    private val JsonRowsRegex = Regex("""^\[\s*\{""")
++    private val JsonLyricsKeyRegex = Regex(""""(?:lines|lyrics|lrc|yrc|qrc|syncedLyrics|plainLyrics)"\s*:""")
+     private val LyricContentRegex = Regex("""LyricContent\s*=\s*(["'])(.*?)\1""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+     private val EntityRegex = Regex("""&(#x[0-9a-fA-F]+|#\d+|[A-Za-z]+);""")
+     private val LrcMetadataRegex = Regex("""^\[([A-Za-z][\w-]*):(.*)\]$""")
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlMetadata.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlMetadata.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlMetadata.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlMetadata.kt
+@@ -3,6 +3,7 @@
+ import app.echo.android.model.lyrics.EchoLyricAlternateText
+ import app.echo.android.model.lyrics.EchoLyricLine
+ import org.w3c.dom.Element
++import org.w3c.dom.Node
+ 
+ /** Head annotations refer to body lines by xml:id / for, rather than by timestamp. */
+ internal class EchoTtmlMetadata(root: Element) {
+@@ -22,8 +23,12 @@
+             var parent: Element? = element
+             var target: String? = null
+             var role: String? = null
++            var language: String? = null
+             while (parent != null) {
+                 val current = parent
++                if (language == null && current.ttmlTag() != "tt") {
++                    language = current.ttmlAttr("lang").takeIf { it.length in 1..64 }
++                }
+                 if (target == null) target = listOf("for", "target", "key").firstNotNullOfOrNull {
+                     current.ttmlAttr(it).takeIf(String::isNotBlank)
+                 }
+@@ -38,20 +43,21 @@
+                 parent = current.parentNode as? Element
+             }
+             val id = target?.removePrefix("#")?.takeIf { it.length in 1..128 } ?: continue
+-            val value = element.textContent.replace(Regex("\\s+"), " ").trim().takeIf { it.length in 1..2000 } ?: continue
++            val value = element.annotationText().takeIf { it.length in 1..2000 } ?: continue
+             if (id !in alternates && alternates.size >= 2000) continue
+             val rows = alternates.getOrPut(id) { ArrayList() }
+-            val alternate = EchoLyricAlternateText(role ?: "translation", value, element.ttmlAttr("lang").takeIf { it.length in 1..64 })
++            val alternate = EchoLyricAlternateText(role ?: "translation", value, language)
+             if (rows.size < 8 && alternate !in rows) rows += alternate
+         }
+     }
+ 
+     fun enrich(element: Element, line: EchoLyricLine): EchoLyricLine {
+-        val texts = (alternates[element.ttmlAttr("id")].orEmpty() + line.alternateTexts).distinct().take(8)
++        val texts = (line.alternateTexts + alternates[element.ttmlAttr("key")].orEmpty() +
++            alternates[element.ttmlAttr("id")].orEmpty()).distinct().take(8)
+         val agentId = line.speaker
+         return line.copy(
+-            translation = texts.firstOrNull { it.role == "translation" }?.text ?: line.translation,
+-            romanization = texts.firstOrNull { it.role == "romanization" }?.text ?: line.romanization,
++            translation = line.translation ?: texts.firstOrNull { it.role == "translation" }?.text,
++            romanization = line.romanization ?: texts.firstOrNull { it.role == "romanization" }?.text,
+             alternateTexts = texts,
+             speakerId = agentId,
+             speaker = agents[agentId]?.name ?: agentId,
+@@ -65,6 +71,26 @@
+         }
+     }
+ }
++
++private val whitespace = Regex("""\s+""")
++internal fun Element.ttmlRoles() = ttmlAttr("role").split(whitespace)
++
++internal fun Element.annotationText(): String = buildString {
++    fun appendChildren(parent: Element) {
++        for (i in 0 until parent.childNodes.length) {
++            val child = parent.childNodes.item(i)
++            if (child is Element) {
++                if (child.ttmlTag() == "br") append('\n')
++                else if ("x-bg" !in child.ttmlRoles()) appendChildren(child)
++            } else if (child.nodeType == Node.TEXT_NODE || child.nodeType == Node.CDATA_SECTION_NODE) {
++                val value = child.nodeValue.orEmpty()
++                if (value.isBlank() && '\n' in value) continue
++                append(value.replace(whitespace, " "))
++            }
++        }
++    }
++    appendChildren(this@annotationText)
++}.trim()
+ 
+ internal fun Element.ttmlTag(): String = localName ?: tagName.substringAfter(':')
+ internal fun Element.ttmlAttr(name: String): String {
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
+@@ -1,5 +1,6 @@
+ package app.echo.android.lyrics
+ 
++import app.echo.android.lyrics.EchoLyricsParser.withLineEnds
+ import app.echo.android.model.lyrics.*
+ import java.io.StringReader
+ import javax.xml.parsers.DocumentBuilderFactory
+@@ -27,35 +28,61 @@
+             if (it.attr("key").isNotBlank()) metadata[it.attr("key")] = it.attr("value")
+         }
+         val lines = mutableListOf<EchoLyricLine>()
+-        document.documentElement.descendants().filter { it.tag() == "p" }.forEach { p ->
+-            parseLine(p, inheritedStart = null, inheritedEnd = null, background = false)?.let { lines += rich.enrich(p, it) }
+-            p.descendants().filter { "x-bg" in it.attr("role").split(' ') }.forEach { bg ->
+-                parseLine(bg, clock(p.attr("begin")), end(p, clock(p.attr("begin")) ?: 0L), true,
+-                    p.attr("agent").ifBlank { null })?.let { lines += rich.enrich(bg, it) }
++        val paragraphs = sequenceOf(document.documentElement) + document.documentElement.descendants()
++        paragraphs.filter { it.tag() == "p" }.forEach { p ->
++            val start = clock(p.attr("begin")) ?: firstSungStart(p)
++            val finish = end(p, start)
++            parseLine(p, start, finish, "x-bg" in p.ttmlRoles())?.let { lines += rich.enrich(p, it) }
++            backingVoices(p).forEach { bg ->
++                val begin = clock(bg.attr("begin")) ?: firstSungStart(bg) ?: start
++                parseLine(bg, begin, end(bg, begin), true,
++                    p.attr("agent").ifBlank { null }, finish)?.let { lines += rich.enrich(bg, it) }
+             }
+         }
+-        val sorted = lines.sortedBy { it.startMs }
++        val synced = lines.any { it.startMs >= 0 }
++        val sorted = if (synced) lines.filter { it.startMs >= 0 }.withLineEnds() else lines
+         return EchoLyrics(
+-            lines = sorted.mapIndexed { index, line ->
+-                val lineEnd = line.endMs ?: sorted.asSequence().drop(index + 1)
+-                    .firstOrNull { it.startMs > line.startMs }?.startMs
+-                line.copy(endMs = lineEnd, words = line.words.mapIndexed { i, word ->
+-                    word.copy(endMs = word.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: lineEnd)
++            lines = sorted.map { line ->
++                line.copy(words = line.words.mapIndexed { i, word ->
++                    word.copy(endMs = word.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs)
+                 })
+             },
+             metadata = metadata + rich.entries(),
+             sourceLabel = sourceLabel,
+-            format = EchoLyricsFormat.Ttml,
++            format = if (synced || lines.isEmpty()) EchoLyricsFormat.Ttml else EchoLyricsFormat.PlainText,
+         )
+     }
+ 
++    private val annotations = setOf("x-translation", "x-roman", "x-romanization")
++
++    private fun backingVoices(parent: Element): Sequence<Element> = sequence {
++        for (i in 0 until parent.childNodes.length) {
++            val child = parent.childNodes.item(i) as? Element ?: continue
++            val roles = child.ttmlRoles()
++            if ("x-bg" in roles) yield(child)
++            if (roles.none { it in annotations }) yieldAll(backingVoices(child))
++        }
++    }
++
++    private fun firstSungStart(parent: Element, inherited: Long? = null): Long? {
++        var first: Long? = null
++        for (i in 0 until parent.childNodes.length) {
++            val child = parent.childNodes.item(i)
++            val time = if (child is Element) {
++                if (child.ttmlRoles().any { it == "x-bg" || it in annotations }) continue
++                firstSungStart(child, clock(child.attr("begin")) ?: inherited)
++            } else if ((child.nodeType == Node.TEXT_NODE || child.nodeType == Node.CDATA_SECTION_NODE) &&
++                !child.nodeValue.isNullOrBlank()) inherited else null
++            if (time != null && (first == null || time < first)) first = time
++        }
++        return first
++    }
++
+     private fun parseLine(
+-        element: Element, inheritedStart: Long?, inheritedEnd: Long?, background: Boolean,
+-        inheritedSpeaker: String? = null,
++        element: Element, begin: Long?, finish: Long?, background: Boolean,
++        inheritedSpeaker: String? = null, parentEnd: Long? = null,
+     ): EchoLyricLine? {
+-        val start = clock(element.attr("begin")) ?: inheritedStart
+-            ?: element.descendants().mapNotNull { clock(it.attr("begin")) }.minOrNull() ?: return null
+-        val finish = end(element, start) ?: inheritedEnd
++        val start = begin ?: -1L
+         val words = mutableListOf<EchoLyricWord>()
+         var hasTimedWords = false
+         val fullText = StringBuilder()
+@@ -64,11 +91,12 @@
+         val alternates = ArrayList<EchoLyricAlternateText>()
+         fun visit(node: Node, wordStart: Long?, wordEnd: Long?) {
+             if (node is Element) {
+-                val roles = node.attr("role").split(' ')
++                val roles = node.ttmlRoles()
+                 when {
+                     "x-bg" in roles -> if (node !== element) return
+-                    "x-translation" in roles || "x-roman" in roles -> {
+-                        val value = node.textContent.trim()
++                    roles.any { it in annotations } -> {
++                        val value = node.annotationText()
++                        if (value.isEmpty()) return
+                         val role = if ("x-translation" in roles) "translation" else "romanization"
+                         if (value.length in 1..2000 && alternates.size < 8) alternates += EchoLyricAlternateText(role, value, node.attr("lang").takeIf(String::isNotBlank))
+                         if (role == "translation" && translation == null) translation = value
+@@ -79,9 +107,10 @@
+                 if (node.tag() == "br") { fullText.append('\n'); if (words.isNotEmpty()) {
+                     val last = words.last(); words[words.lastIndex] = last.copy(text = last.text + "\n")
+                 }; return }
+-                val begin = clock(node.attr("begin")) ?: wordStart
+-                val stop = end(node, begin ?: start) ?: wordEnd
+-                for (i in 0 until node.childNodes.length) visit(node.childNodes.item(i), begin, stop)
++                val ownStart = clock(node.attr("begin"))
++                val at = ownStart ?: wordStart
++                val stop = end(node, at ?: begin) ?: wordEnd?.takeIf { ownStart == null }
++                for (i in 0 until node.childNodes.length) visit(node.childNodes.item(i), at, stop)
+             } else if (node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) {
+                 val raw = node.nodeValue.orEmpty()
+                 // Formatting indentation is not a sung space. Explicit inline spaces are preserved.
+@@ -106,23 +135,34 @@
+         if (fullText.isBlank()) return null
+         // Only sung text in this vocal owns word timing; annotations and backing
+         // vocals are handled separately, and empty timed spans are not words.
+-        return EchoLyricLine(start, finish, fullText.toString(), translation, romanization,
+-            if (hasTimedWords) words else emptyList(),
++        val until = finish ?: if (background) words.lastOrNull()?.endMs ?: parentEnd else null
++        if (hasTimedWords) {
++            words[0] = words.first().copy(text = words.first().text.trimStart())
++            words[words.lastIndex] = words.last().copy(text = words.last().text.trimEnd())
++            words.removeAll { it.text.isEmpty() }
++        }
++        return EchoLyricLine(start, until?.takeIf { it > start }, fullText.toString().trim(), translation, romanization,
++            if (hasTimedWords && begin != null) words else emptyList(),
+             speaker = element.attr("agent").ifBlank { inheritedSpeaker }, isBackground = background,
+             alternateTexts = alternates)
+     }
+ 
+-    private fun end(element: Element, start: Long): Long? =
+-        clock(element.attr("end")) ?: clock(element.attr("dur"))?.let { start + it }
++    private fun end(element: Element, start: Long?): Long? {
++        val end = clock(element.attr("end"))
++        if (end != null && (start == null || end > start)) return end
++        val duration = clock(element.attr("dur")) ?: return null
++        return if (start != null && duration > 0L) start + duration else null
++    }
+ 
++    private val time = Regex("""(?:(?:(\d{1,3}):)?(\d{1,3}):)?(\d{1,9})(?:\.(\d+))?s?""")
+     private fun clock(raw: String): Long? {
+-        if (raw.isBlank()) return null
+         val value = raw.trim()
+-        if (value.endsWith("ms")) return value.dropLast(2).toDoubleOrNull()?.toLong()
+-        if (value.endsWith("s")) return value.dropLast(1).toDoubleOrNull()?.times(1000)?.toLong()
+-        val parts = value.split(':').map { it.toDoubleOrNull() ?: return null }
+-        if (parts.size !in 1..3) return null
+-        return (parts.fold(0.0) { sum, n -> sum * 60 + n } * 1000).toLong()
++        if (value.isEmpty()) return null
++        if (value.endsWith("ms")) return value.dropLast(2).toDoubleOrNull()
++            ?.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(360_000_000.0)?.toLong()
++        val parts = time.matchEntire(if (value.startsWith('.')) "0" + value else value)?.groupValues ?: return null
++        return ((parts[1].toLongOrNull() ?: 0L) * 3_600_000L + (parts[2].toLongOrNull() ?: 0L) * 60_000L +
++            parts[3].toLong() * 1000L + parts[4].take(3).padEnd(3, '0').toLong()).coerceAtMost(360_000_000L)
+     }
+ 
+     private fun Element.tag(): String = localName ?: tagName.substringAfter(':')
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+@@ -92,6 +92,11 @@
+         return emptyList()
+     }
+ 
++    private val credit = Regex(
++        """^\s*(作词|作詞|作曲|编曲|編曲|词|詞|曲|制作人|製作人|监制|混音|母带|和声|lyrics?|lyricist|composer|arranger|producer|music|written by)\s*[:：]""",
++        RegexOption.IGNORE_CASE,
++    )
++
+     internal fun align(
+         lead: List<EchoLyricLine>,
+         companion: EchoLyrics?,
+@@ -101,7 +106,9 @@
+         if (companion == null) return result
+         val indices = lead.indices.filter { !lead[it].isBackground && lead[it].text.isNotBlank() }
+         if (!companion.isSynced) {
+-            indices.forEachIndexed { row, index ->
++            val vocals = indices.dropWhile { credit.containsMatchIn(lead[it].text) }
++            val target = if (vocals.size == companion.lines.size) vocals else indices
++            target.forEachIndexed { row, index ->
+                 result[index] = companion.lines.getOrNull(row)?.text?.takeIf(String::isNotBlank)
+             }
+             return result
+@@ -117,7 +124,7 @@
+         val timed = indices.filter { lead[it].startMs >= 0 }
+         for (index in timed) result[index] = take(lead[index].startMs)
+         for (index in timed) {
+-            if (result[index] != null) continue
++            if (result[index] != null || credit.containsMatchIn(lead[index].text)) continue
+             val time = lead[index].startMs
+             val closest = listOfNotNull(available.lowerKey(time), available.higherKey(time))
+                 .minByOrNull { kotlin.math.abs(it - time) }
+diff --git a/core/lyrics/src/test/java/app/echo/android/lyrics/VocalTimingTest.kt b/core/lyrics/src/test/java/app/echo/android/lyrics/VocalTimingTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/lyrics/src/test/java/app/echo/android/lyrics/VocalTimingTest.kt
+@@ -0,0 +1,100 @@
++package app.echo.android.lyrics
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class VocalTimingTest {
++    @Test fun keysReferencesAndLanguageFollowTheCorrectVoice() {
++        val doc = EchoLyricsParser.parse("""
++            <t:tt xmlns:t="urn:ttml" xmlns:itunes="urn:itunes"><t:head><metadata>
++              <translations xml:lang="en"><text for="#K2">Moon<br/>rise</text><text for="L1">Sun</text></translations>
++              <romanizations><text target="L2"><span>tsu</span><span>ki</span></text></romanizations>
++              <translation xml:lang="fr"><text for="#B">Chœur</text></translation>
++            </metadata></t:head><t:body>
++              <t:p xml:id="L1" begin="1.001s">日<span role="x-translation">太阳</span></t:p>
++              <t:p itunes:key="K2" xml:id="L2" end="5s" agent="singer">
++                <span begin="0s"/><span role="x-romanization" begin="0.1s">つき</span>
++                <span begin="2.001s">月</span><span xml:id="B" role="x-bg"><span begin="3s" end="4s">哦</span></span>
++                <span role="x-bg">和</span>
++              </t:p>
++            </t:body></t:tt>
++        """.trimIndent())
++        val lines = doc.lines
++        assertEquals(listOf(1001L, 2001L, 2001L, 3000L), lines.map { it.startMs })
++        assertEquals(listOf("日", "月", "和", "哦"), lines.map { it.text })
++        assertEquals("太阳", lines.first().translation)
++        assertEquals("Sun", lines.first().alternateTexts.last().text)
++        assertEquals("Moon\nrise", lines[1].translation)
++        assertEquals("en", lines[1].alternateTexts.first { it.role == "translation" }.language)
++        assertEquals("つき", lines[1].romanization)
++        assertTrue(lines[1].alternateTexts.any { it.text == "tsuki" })
++        assertEquals("singer", lines[2].speakerId)
++        assertEquals(5000L, lines[2].endMs)
++        assertEquals(4000L, lines[3].endMs)
++        assertEquals("Chœur", lines[3].translation)
++        assertEquals(doc, EchoLyricsJson.decode(EchoLyricsJson.encode(doc)))
++    }
++
++    @Test fun timedBackingNeverTruncatesLead() {
++        val doc = EchoLyricsParser.parse("""
++            <tt><body>
++              <p><span role="x-bg" begin="1s" end="1.5s">A</span><span begin="2s">B</span>
++                <span role="x-bg"><span begin="3s" dur=".5s">C</span></span></p>
++              <p begin="5s">D</p>
++            </body></tt>
++        """.trimIndent())
++        assertEquals(listOf(1000L, 2000L, 3000L, 5000L), doc.lines.map { it.startMs })
++        assertEquals(5000L, doc.lines[1].words.single().endMs)
++        assertEquals(3500L, doc.lines[2].endMs)
++        val plain = EchoLyricsParser.parse("<tt><body><p>无轴</p><p>下句</p></body></tt>")
++        assertFalse(plain.isSynced)
++        assertEquals(listOf("无轴", "下句"), plain.lines.map { it.text })
++    }
++
++    @Test fun leadingCreditsKeepTheirTextAndDoNotTakeTheFirstTranslation() {
++        val credit = """{"t":250,"c":[{"tx":"作曲："},{"tx":"小云"}]}"""
++        val plain = EchoLyricsParser.parse(credit.replace("250", "-1"), "Song.lrc")
++        assertFalse(plain.isSynced)
++        assertEquals("作曲：小云", plain.lines.single().text)
++        val lrc = EchoLyricsParser.parse("$credit\r[offset:100]\r[00:01.00]月")
++        assertEquals(listOf(150L, 900L), lrc.lines.map { it.startMs })
++        val data = org.json.JSONObject().put("yrc", "$credit\n[1000,500](1000,500,0)月")
++            .put("tlyric", "Moon")
++        val lines = EchoLyricsParser.parse(data.toString()).lines
++        assertEquals(listOf("作曲：小云", "月"), lines.map { it.text })
++        assertEquals(listOf(null, "Moon"), lines.map { it.translation })
++        assertEquals(1000L, lines.last().words.single().startMs)
++        assertEquals("月", EchoLyricsParser.parse("$credit\n[00:00.25]月").lines.single().text)
++    }
++
++    @Test fun qrcEnvelopeAndArrayWithUnderscores() {
++        val doc = EchoLyricsParser.parse("""{"qrc":"[1000,600]月(1000,600)",
++            "translationLyrics":"[00:01]Moon","romanizationLyrics":"[00:01]tsuki"}""")
++        assertEquals("Moon", doc.lines.single().translation)
++        assertEquals("tsuki", doc.lines.single().romanization)
++        val parsed = EchoLyricsParser.parse("""{"lyrics":[{"start_ms":1100,"end_ms":2000,
++          "words":[{"start_ms":1200,"end_ms":1900,"text":"月"}]}]}""")
++        assertEquals(1100L, parsed.lines.single().startMs)
++        assertEquals(1900L, parsed.lines.single().words.single().endMs)
++    }
++
++    @Test fun portableJsonKeepsAlternatesKanaAndNestedTiming() {
++        val doc = EchoLyricsParser.parse("""{"offsetMs":-100,"lines":[
++            {"timeMs":1000,"text":"月","kana":"つき","agentId":"v1","agentName":"Singer",
++             "alternateTexts":[{"role":"translation","text":"Moon","language":"en"}],
++             "words":[{"startMs":1000,"endMs":2200,"text":"月"}],
++             "backgroundVocals":[{"text":"和"},{"text":"哦","timeMs":1300,"endMs":1800}]},
++            {"timeMs":3000,"text":"夜"}
++        ]}""")
++        assertEquals(listOf(900L, 900L, 1200L, 2900L), doc.lines.map { it.startMs })
++        assertEquals(2900L, doc.lines.first().endMs)
++        assertEquals(2100L, doc.lines.first().words.single().endMs)
++        assertEquals("つき", doc.lines.first().kana)
++        assertEquals("en", doc.lines.first().alternateTexts.single().language)
++        assertEquals("v1", doc.lines[1].speakerId)
++        assertEquals("Singer", doc.lines[1].speaker)
++        assertEquals(doc, EchoLyricsJson.decode(EchoLyricsJson.encode(doc)))
++        val pasted = EchoLyricsParser.parse("""[ {"timeMs":1200,"text":"A"} ]""")
++        assertEquals(1200L, pasted.lines.single().startMs)
++    }
++}

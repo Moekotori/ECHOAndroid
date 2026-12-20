@@ -41,12 +41,7 @@ internal class LocalLibraryTools(
                 skipped++
                 continue
             }
-            try {
-                clips.save(clip.trackId, clip.label, clip.startMs, clip.endMs, song.durationMs, song.title)
-                existing[key] = clip
-            } catch (_: IllegalArgumentException) {
-                skipped++ // Includes the store's UTF-8 byte limit.
-            }
+            if (clips.importRange(clip, song.durationMs)) existing[key] = clip else skipped++
         }
         skipped
     }
@@ -78,8 +73,11 @@ internal class LocalLibraryTools(
             "restoreAllHiddenTracks" -> repository.restoreAllHiddenTracks()
             "trackRating" -> database.trackDao().getTrackById(text("id"))?.rating
             "setTrackRating" -> repository.setLocalTrackRating(text("id"), call.argument<Int>("rating"))
-            "trackClips" -> clips.observe(text("id")).first().map {
-                mapOf("id" to it.id, "label" to it.label, "startMs" to it.startMs, "endMs" to it.endMs)
+            "trackClips" -> {
+                repository.migrateLegacyBookmarkRanges()
+                clips.observe(text("id")).first().map {
+                    mapOf("id" to it.id, "label" to it.label, "startMs" to it.startMs, "endMs" to it.endMs)
+                }
             }
             "saveTrackClip" -> clipWrites.withLock {
                 val song = track(text("id"))

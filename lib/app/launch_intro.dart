@@ -87,21 +87,30 @@ class _LaunchIntroState extends State<LaunchIntro>
     final settings = SettingsScope.maybeOf(context);
     final background = BackgroundScope.maybeOf(context);
     final name = settings?.text('bgIntroImage') ?? '';
-    if (name.isNotEmpty && settings!.flag('showIntroImage') && background != null) {
+    if (name.isNotEmpty &&
+        settings!.flag('showIntroImage') &&
+        background != null) {
       _restoredImage = FutureBuilder(
         future: background.files.read(name),
         builder: (context, snapshot) {
           final bytes = snapshot.data;
           if (bytes == null) return const SizedBox.shrink();
-          return Image.memory(bytes, fit: BoxFit.cover, excludeFromSemantics: true,
-              errorBuilder: (_, _, _) => const SizedBox.shrink());
+          return Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          );
         },
       );
     }
     _c
       ..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
-          setState(() => _showing = false);
+          setState(() {
+            _showing = false;
+            _restoredImage = null;
+          });
         }
       })
       ..forward();
@@ -204,7 +213,9 @@ class _LaunchIntroState extends State<LaunchIntro>
                       child: Stack(
                         children: [
                           if (_restoredImage case final image?)
-                            Positioned.fill(child: Opacity(opacity: .45, child: image)),
+                            Positioned.fill(
+                              child: Opacity(opacity: .45, child: image),
+                            ),
                           Positioned(
                             left: origin.dx,
                             top: origin.dy,

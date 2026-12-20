@@ -6,14 +6,11 @@ import androidx.room.withTransaction
 import app.echo.android.data.EchoBackupCodec
 import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
-import app.echo.android.data.backupPreview
+import app.echo.android.data.migrateLegacyBookmarkRanges
 import app.echo.android.data.exportBackupBookmarks
 import app.echo.android.data.exportListeningHistory
-import app.echo.android.data.restoreBackupBookmarks
 import app.echo.android.data.restoreListeningHistory
 import app.echo.android.model.backup.EchoBackupDocument
-import app.echo.android.model.backup.EchoBackupPreview
-import app.echo.android.model.backup.EchoBackupSettings
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +30,7 @@ internal class LocalBackup(
     font: LocalLyricsFont,
 ) {
     private val resolver = context.contentResolver
+    private val catalog = BackupCatalog(database, repository)
     private val lists = BackupFileLists(resolver, database, tools.files)
     private val extras = BackupLibraryExtras(database, repository, tools, lyrics)
     private val appearance = BackupAppearance(context, files, font)
@@ -41,33 +39,37 @@ internal class LocalBackup(
 
     private data class Plan(
         val session: String, val document: EchoBackupDocument, val settings: Map<String, Any>,
-        val catalog: EchoBackupPreview, val files: FilePreview, val personal: MatchedExtras,
+        val catalog: CatalogPlan, val choices: List<TrackChoice>, val files: FilePreview, val personal: MatchedExtras,
         val appearance: PreparedAppearance,
     ) {
         fun counts() = mapOf(
             "session" to session,
-            "playlists" to catalog.incomingPlaylists + files.restorable,
-            "favorites" to catalog.incomingFavorites, "history" to catalog.incomingHistory,
-            "matched" to catalog.matchedTracks, "missing" to catalog.missingTracks,
+            "playlists" to document.playlists.size + files.restorable,
+            "favorites" to document.favorites.size, "history" to document.history.size,
+            "matched" to catalog.matches.values.count { it != null }, "missing" to catalog.missing,
+            "hidden" to catalog.hidden.size, "ratings" to catalog.ratings.size,
+            "ruleConflicts" to catalog.ruleConflicts.size, "pointConflicts" to catalog.pointConflicts.size,
             "settings" to settings.size, "clips" to personal.clips.size, "albums" to personal.albums.size,
-            "lyrics" to personal.lyrics.size, "unavailableFiles" to files.missing, "skipped" to personal.skipped,
+            "lyrics" to personal.lyrics.size, "unavailableFiles" to files.missing, "skipped" to personal.skipped + catalog.skipped,
             "appearance" to appearance.count, "skippedAssets" to appearance.skipped,
         )
     }
 
     suspend fun export(uri: Uri, prefs: Map<String, Any>) = withContext(Dispatchers.IO) {
         writes.withLock {
+            repository.migrateLegacyBookmarkRanges()
             val assets = appearance.export(prefs)
             val (personal, lyrics) = extras.export()
-            val (document, fileLists) = database.withTransaction {
-                EchoBackupDocument(
+            val (document, fileLists, choices) = database.withTransaction {
+                val document = EchoBackupDocument(
                     exportedAtEpochMs = System.currentTimeMillis(),
                     playlists = repository.exportBackupPlaylists(), favorites = repository.exportBackupFavorites(),
                     bookmarks = repository.exportBackupBookmarks(), history = repository.exportListeningHistory(),
                     lyrics = lyrics, assets = assets.keys.toList(),
-                ) to lists.export()
+                )
+                Triple(document, lists.export(), catalog.exportChoices())
             }
-            val metadata = encodeBackupPayload(document, prefs, fileLists, personal.encodeClips(), personal.encodeAlbums())
+            val metadata = encodeBackupPayload(document, prefs, fileLists, personal.encodeClips(), personal.encodeAlbums(), choices)
             val output = resolver.openOutputStream(uri, "wt")
                 ?: throw LibraryFailure("documentUnavailable", "Cannot create backup")
             output.use { writeBackupArchive(it, metadata, assets.mapKeys { entry -> entry.key.entry }) }
@@ -82,9 +84,9 @@ internal class LocalBackup(
                     ?: throw LibraryFailure("documentUnavailable", "Cannot open backup")
                 val (document, payload) = decodeBackupPayload(archive.metadata)
                 val personal = extras.match(BackupExtras.decode(payload), document.lyrics)
-                // Lyrics are counted by their own match pass, independently from playlist references.
-                val summary = repository.backupPreview(document.copy(lyrics = emptyList()), EchoBackupSettings())
-                val plan = Plan(UUID.randomUUID().toString(), document, preferences(payload), summary,
+                val choices = decodeTrackChoices(payload)
+                val summary = catalog.preview(document, choices)
+                val plan = Plan(UUID.randomUUID().toString(), document, preferences(payload), summary, choices,
                     lists.preview(payload), personal, appearance.prepare(document.assets, archive.assets))
                 pending = plan
                 plan.counts()
@@ -119,7 +121,7 @@ internal class LocalBackup(
         }
     }
 
-    suspend fun restore(session: String?): Map<String, Any> = withContext(Dispatchers.IO) {
+    suspend fun restore(session: String?, ruleAction: String = "keep", replaceLabels: Boolean = false): Map<String, Any> = withContext(Dispatchers.IO) {
         writes.withLock {
             val plan = selected(session)
             val document = plan.document
@@ -127,18 +129,17 @@ internal class LocalBackup(
             val restored = ready.filter { it.total == 0 || it.tracks.isNotEmpty() }
             val result = lists.withGrants(plan.files, ready) {
                 database.withTransaction {
-                    val catalog = repository.restoreBackupCatalog(document.playlists, document.favorites)
-                    val bookmarksMissing = repository.restoreBackupBookmarks(document.bookmarks)
+                    val applied = catalog.apply(document, plan.choices, plan.catalog, ruleAction, replaceLabels)
                     val history = repository.restoreListeningHistory(document.history)
                     for (list in restored) tools.files.restore(list.name, list.tracks)
                     for (album in plan.personal.albums) repository.setLikedAlbum(album, true)
-                    mapOf("playlists" to catalog.playlistsRestored + restored.size, "favorites" to catalog.favoritesRestored,
-                        "history" to history, "missing" to catalog.tracksMissing + bookmarksMissing)
+                    mapOf("playlists" to applied.playlists + restored.size, "favorites" to applied.favorites,
+                        "history" to history, "missing" to plan.catalog.missing, "skipped" to applied.skipped)
                 }
             }
             pending = null
             val prefs = plan.settings.toMutableMap()
-            val skipped = ready.sumOf { it.total - it.tracks.size } + plan.personal.skipped +
+            val skipped = result.getValue("skipped") + ready.sumOf { it.total - it.tracks.size } + plan.personal.skipped +
                 extras.restoreSelections(plan.personal) + appearance.restore(plan.appearance, prefs)
             result + mapOf("settings" to prefs, "skipped" to skipped, "font" to (plan.appearance.font != null))
         }

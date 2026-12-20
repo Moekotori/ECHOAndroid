@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:echo_mobile/design/press_highlight.dart';
 import 'package:echo_mobile/features/player/native_queue_list.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
@@ -203,6 +205,132 @@ void main() {
     expect(find.textContaining('Real next'), findsOneWidget);
     expect(find.text(l10n.upNext), findsNothing);
     expect(player.previewTitle(forward: true), 'Real next');
+  });
+
+  testWidgets('随机切歌旋转已验证的下标，重新洗牌仅请求排列，隐藏期间不取队列', (tester) async {
+    const methods = MethodChannel('app.echo.platform/playback');
+    const events = EventChannel('app.echo.platform/playback/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink sink;
+    final reads = <int?>[];
+    var order = [0, 1, 2, 3];
+    var revision = 1;
+    final gate = Completer<void>();
+    final visible = ValueNotifier(true);
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method != 'queueSnapshot') return null;
+      final known = (call.arguments as Map?)?['knownRevision'] as int?;
+      reads.add(known);
+      if (known != null) await gate.future;
+      return {
+        'revision': 9,
+        'shuffleRevision': revision,
+        'shuffleOrder': order,
+        if (known == null)
+          'items': [
+            for (final i in [0, 1, 2, 3])
+              {'id': 'duplicate', 'title': 'Occurrence $i', 'durationMs': 1000},
+          ],
+      };
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    addTearDown(() {
+      visible.dispose();
+      player.dispose();
+      messenger.setMockStreamHandler(events, null);
+      messenger.setMockMethodCallHandler(methods, null);
+    });
+    Future<void> change(int current, int next, {int sleep = 0}) async {
+      sink.success({
+        'trackId': 'duplicate',
+        'queueRevision': 9,
+        'queueIndex': current,
+        'repeat': 'all',
+        'playing': false,
+        'buffering': false,
+        'positionMs': 0,
+        'durationMs': 1000,
+        'speed': 1.0,
+        'hasNext': true,
+        'hasPrevious': true,
+        'exclusive': false,
+        'output': 'system',
+        'shuffle': true,
+        'sleepTimerMinutes': sleep,
+        'shuffleRevision': revision,
+        'shuffledNextIndex': next,
+        'shuffledNext': {'id': 'duplicate', 'durationMs': 1000},
+      });
+      await tester.pump();
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pump();
+    await change(0, 1);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (_, on, child) => TickerMode(enabled: on, child: child!),
+            child: NativeQueueList(player: player),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    List<String> titles() => tester
+        .widgetList<QueueRow>(find.byType(QueueRow))
+        .map((row) => row.title)
+        .toList();
+    await change(1, 2);
+    expect(titles(), [
+      'Occurrence 1',
+      'Occurrence 2',
+      'Occurrence 3',
+      'Occurrence 0',
+    ]);
+    expect(reads, [null]);
+    // 相同当前、下一首，只有后面的顺序改变。
+    order = [1, 2, 0, 3];
+    revision++;
+    await change(1, 2);
+    await change(1, 2, sleep: 10);
+    expect(reads, [null, 9]);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(titles(), [
+      'Occurrence 1',
+      'Occurrence 2',
+      'Occurrence 0',
+      'Occurrence 3',
+    ]);
+    visible.value = false;
+    await tester.pump();
+    revision++;
+    order = [3, 0, 1, 2];
+    await change(3, 0);
+    expect(reads, [null, 9]);
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(reads, [null, 9, 9]);
+    expect(titles().first, 'Occurrence 3');
+    // 同版本的下一首不符合缓存时仍向宿主核对。
+    order = [3, 2, 1, 0];
+    await change(3, 2);
+    expect(reads, [null, 9, 9, 9]);
+    expect(titles()[1], 'Occurrence 2');
+    await change(0, 3);
+    expect(titles().first, 'Occurrence 0');
+    expect(reads, hasLength(4));
   });
 
   testWidgets('随机顺序跟随原生下一首，重复曲目按原队列下标点播和移除', (tester) async {

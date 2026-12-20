@@ -12,6 +12,7 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val lastFmKey = providers.gradleProperty("ECHO_LASTFM_API_KEY")
             .orElse(providers.environmentVariable("ECHO_LASTFM_API_KEY")).orNull.orEmpty().trim()
         val lastFmSecret = providers.gradleProperty("ECHO_LASTFM_API_SECRET")
@@ -50,6 +51,9 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     testImplementation(libs.junit)
     testImplementation(libs.json)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation(libs.androidx.media3.exoplayer)
 }
 
 // Build the phone HTTP protocol sources with the same patches as the catalog model and data.

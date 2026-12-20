@@ -9,6 +9,7 @@ import '../../design/motion.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../library/library_overview_source.dart';
+import '../library/scan_status.dart';
 import 'settings_rows.dart';
 import 'settings_section.dart';
 
@@ -27,6 +28,7 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
   LibraryOverview? _data;
   LocalScanSnapshot? _scan;
   bool _starting = false;
+  int _request = 0;
 
   @override
   void didChangeDependencies() {
@@ -35,12 +37,14 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
     if (identical(source, _source)) return;
     _source?.removeListener(_read);
     _source = source;
+    _scan = null;
+    _data = null;
     _progress?.cancel();
     _progress = null;
     if (source == null) return;
     source.addListener(_read);
     _progress = source.scanProgress.listen((scan) {
-      if (!mounted) return;
+      if (!mounted || !identical(source, _source)) return;
       setState(() => _scan = scan);
       if (scan.isFinished) unawaited(_read());
     }, onError: (Object _) {});
@@ -51,9 +55,12 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
   Future<void> _read() async {
     final source = _source;
     if (source == null) return;
+    final request = ++_request;
     try {
       final data = await source.read();
-      if (mounted && identical(source, _source)) setState(() => _data = data);
+      if (mounted && request == _request && identical(source, _source)) {
+        setState(() => _data = data);
+      }
     } on Exception {
       // 读不到就保持占位，不打断设置页。
     }
@@ -70,14 +77,26 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
     }
   }
 
+  Future<void> _cancel(String id) async {
+    final source = _source;
+    if (source == null || _scan?.id != id || _scan?.isScanning != true) return;
+    try {
+      await source.cancelScan(id);
+    } on Exception {
+      if (mounted && identical(source, _source)) {
+        showEchoToast(context, context.l10n.libraryActionFailed);
+      }
+    }
+  }
+
   Future<void> _rescan() async {
     final source = _source;
     if (source == null || _starting) return;
     setState(() => _starting = true);
     final l10n = context.l10n;
     try {
-      if (!await source.rescan() && mounted) {
-        showEchoToast(context, l10n.scanFailed);
+      if (!await source.rescan() && mounted && identical(source, _source)) {
+        showEchoToast(context, l10n.scanPermissionNeeded);
       }
     } on Exception {
       if (mounted) showEchoToast(context, l10n.scanFailed);
@@ -111,15 +130,26 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
                 ? l10n.durationHours(hours)
                 : l10n.durationMinutes(data.duration.inMinutes),
           ].join(' · ');
-    final status = scanning
-        ? l10n.scanningTrackCount(_scan!.scannedCount)
-        : switch (data?.lastScan) {
-            final at? => l10n.libraryLastScanAt(
-              DateFormat.MMMd(l10n.intlLocale).add_Hm().format(at),
-            ),
-            null when data != null => l10n.libraryNeverScanned,
-            null => '',
-          };
+    final scan = _scan;
+    final cancelId = scanning && scan?.automatic != true ? scan?.id : null;
+    final status = switch (scan) {
+      final value? when value.isScanning => scanProgressLabel(l10n, value),
+      LocalScanSnapshot(phase: LocalScanPhase.cancelled) => l10n.scanCancelled,
+      final value? when value.folderErrors.isNotEmpty =>
+        l10n.scanFoldersIncomplete(value.folderErrors.length),
+      final value?
+          when value.errorCode != null || value.phase == LocalScanPhase.error =>
+        scanFailureLabel(l10n, value.errorCode),
+      LocalScanSnapshot(partialPlaylists: true) => l10n.scanDiscoveryPartial,
+      _ => switch (data?.lastScan) {
+        final at? => l10n.libraryLastScanAt(
+          DateFormat.MMMd(l10n.intlLocale).add_Hm().format(at),
+        ),
+        null when scan?.phase == LocalScanPhase.completed => l10n.scanDone,
+        null when data != null => l10n.libraryNeverScanned,
+        null => '',
+      },
+    };
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -130,34 +160,52 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.end,
+                  spacing: 12,
+                  runSpacing: 4,
                   children: [
-                    Text(
-                      data == null ? '—' : numbers.format(data.tracks),
-                      style: TextStyle(
-                        fontSize: 40,
-                        height: 1.1,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -1,
-                        color: c.fg,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              data == null ? '—' : numbers.format(data.tracks),
+                              style: TextStyle(
+                                fontSize: 40,
+                                height: 1.1,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -1,
+                                color: c.fg,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          l10n.libraryOverviewTracks,
+                          style: TextStyle(fontSize: 15, color: c.fg2),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      l10n.libraryOverviewTracks,
-                      style: TextStyle(fontSize: 15, color: c.fg2),
-                    ),
-                    const Spacer(),
                     if (data != null && data.bytes > 0)
-                      Text(
-                        _formatBytes(data.bytes, numbers),
-                        style: TextStyle(
-                          fontSize: 15,
-                          color: c.fg2,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          _formatBytes(data.bytes, numbers),
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: c.fg2,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                   ],
@@ -191,7 +239,7 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
                       child: Text(
                         status,
                         key: ValueKey(scanning),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 13,
@@ -205,31 +253,18 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
                   const SizedBox(width: 12),
                   SizedBox(
                     height: 32,
-                    child: scanning
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Center(
-                              child: SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: c.fg3,
-                                  value: switch (_scan) {
-                                    LocalScanSnapshot(
-                                      :final totalCount?,
-                                      :final scannedCount,
-                                    )
-                                        when totalCount > 0 =>
-                                      scannedCount / totalCount,
-                                    _ => null,
-                                  },
-                                ),
-                              ),
-                            ),
+                    child: cancelId != null
+                        ? SettingsSmallButton(
+                            label: l10n.cancel,
+                            onTap: () => _cancel(cancelId),
                           )
                         : SettingsSmallButton(
                             label: _starting ? l10n.loading : l10n.rescan,
-                            onTap: _rescan,
+                            onTap:
+                                _starting ||
+                                    (scanning && scan?.automatic != true)
+                                ? null
+                                : _rescan,
                           ),
                   ),
                 ],

@@ -370,7 +370,9 @@ class _SourceResultsState extends State<_SourceResults> {
         ],
         if (data.tracks.isNotEmpty) ...[
           const SizedBox(height: 12),
-          PluginCard(children: [for (final track in data.tracks) _row(track)]),
+          PluginCard(
+            children: [for (final track in data.tracks) _row(track, data)],
+          ),
         ],
         if (page > 1 || data.hasMore)
           Padding(
@@ -433,7 +435,7 @@ class _SourceResultsState extends State<_SourceResults> {
     if (mode != null && mounted) await queue([track], mode);
   }
 
-  Widget _row(PluginSourceTrack track) {
+  Widget _row(PluginSourceTrack track, PluginSourcePage data) {
     final c = EchoColors.of(context);
     final detail = [track.artist, track.album].where((s) => s.isNotEmpty);
     return PluginRow(
@@ -462,7 +464,14 @@ class _SourceResultsState extends State<_SourceResults> {
       onTap: submitting
           ? () {}
           : () => submit(
-              () => widget.controller.playSource(widget.pluginId, track),
+              () => widget.controller.playSource(
+                widget.pluginId,
+                track,
+                page: data,
+                next: page + 1,
+                query: query.isEmpty ? null : query,
+                collectionId: widget.collectionId,
+              ),
               trackId: track.id,
             ),
     );

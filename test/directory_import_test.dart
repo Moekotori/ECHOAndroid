@@ -3,6 +3,7 @@ import 'package:echo_mobile/features/library/device_scan_rules.dart';
 import 'package:echo_mobile/features/library/directory_playlists_page.dart';
 import 'package:echo_mobile/features/library/library_overview_source.dart';
 import 'package:echo_mobile/features/settings/library_folder_list.dart';
+import 'package:echo_mobile/features/settings/library_overview_card.dart';
 import 'package:echo_mobile/l10n/localization.dart';
 import 'package:echo_mobile/preview/sample_library.dart';
 import 'package:echo_mobile/preview/sample_library_overview.dart';
@@ -241,6 +242,158 @@ void main() {
       expect(library.force, true);
     },
   );
+  for (final undo in [false, true]) {
+    testWidgets('All supported files clears exclusions, undo = $undo', (
+      t,
+    ) async {
+      Map? saved;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'saveScanRules');
+        saved = call.arguments['rules'] as Map;
+        return null;
+      });
+      await show(
+        t,
+        const DeviceScanRulesPage(
+          settings: settings,
+          initial: ScanRules(
+            minDurationMs: 30000,
+            minSizeBytes: 102400,
+            allowedExtensions: ['wav'],
+            blockedExtensions: ['mp3'],
+            excludedNameKeywords: ['sample'],
+            excludedRelativePaths: ['Music/Demos'],
+          ),
+        ),
+      );
+      await t.tap(find.text('Scan presets'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('All supported files'));
+      await t.pumpAndSettle();
+      expect(saved, isNull);
+      expect(find.text('Keep exclusions'), findsOneWidget);
+      if (undo) await t.tap(find.text('Keep exclusions'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Save'));
+      await t.pumpAndSettle();
+      expect(saved?['minDurationMs'], 0);
+      expect(saved?['minSizeBytes'], 0);
+      expect(saved?['allowedExtensions'], isEmpty);
+      expect(saved?['blockedExtensions'], undo ? ['mp3'] : isEmpty);
+      expect(saved?['excludedNameKeywords'], undo ? ['sample'] : isEmpty);
+      expect(saved?['excludedRelativePaths'], undo ? ['Music/Demos'] : isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Partial multi-folder result retries or reauthorizes only the selected folder',
+    (t) async {
+      final library = _Library()
+        ..registered = const [
+          LocalMusicFolder(
+            id: 'card',
+            name: 'Music',
+            hasAccess: true,
+            storageAvailable: false,
+            location: 'SD card / Music',
+          ),
+          LocalMusicFolder(
+            id: 'internal',
+            name: 'Music',
+            hasAccess: false,
+            location: 'Phone / Music',
+          ),
+        ]
+        ..last = const LocalScanSnapshot(
+          id: 'folders',
+          phase: LocalScanPhase.completed,
+          scannedFiles: 1,
+          scannedCount: 2,
+          insertedCount: 2,
+          folderCount: 3,
+          errorCode: 'partialScan',
+          folderErrors: {
+            'card': 'storageOffline',
+            'internal': 'folderPermission',
+          },
+        );
+      String? requested;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'selectFolder');
+        requested = call.arguments['expected'] as String;
+        return null;
+      });
+      await show(t, DeviceFoldersPage(library: library));
+      expect(find.textContaining('1 file · 2 tracks'), findsOneWidget);
+      await t.tap(find.text('Retry'));
+      await t.pumpAndSettle();
+      expect(library.scans, ['card']);
+      expect(requested, isNull);
+      await t.tap(find.text('Grant access again'));
+      await t.pumpAndSettle();
+      expect(requested, 'internal');
+      expect(library.scans, ['card']);
+    },
+  );
+
+  testWidgets(
+    'Overview can cancel a manual scan without stopping a later run',
+    (t) async {
+      final source = SampleLibraryOverview(SampleLibrary());
+      await show(
+        t,
+        LibraryOverviewScope(
+          source: source,
+          child: const Scaffold(body: LibraryOverviewCard()),
+        ),
+      );
+      await source.rescan();
+      await t.pump();
+      await t.pump();
+      final id = (await source.latestScan()).id!;
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(find.text('Scan cancelled'), findsOneWidget);
+      await source.rescan();
+      expect(await source.cancelScan(id), isFalse);
+      await t.pump(const Duration(seconds: 2));
+      expect((await source.latestScan()).phase, LocalScanPhase.completed);
+    },
+  );
+
+  testWidgets(
+    'A truncated playlist search can continue even when the first page was empty',
+    (t) async {
+      var page = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'discoverPlaylists');
+        page++;
+        return {
+          'partial': page == 1,
+          'hasMore': page == 1,
+          'items': [
+            if (page == 2)
+              {
+                'id': 'next',
+                'name': 'Road',
+                'matched': 1,
+                'total': 1,
+                'error': false,
+                'alreadyImported': false,
+              },
+          ],
+        };
+      });
+      await show(t, const DirectoryPlaylistsPage(settings: settings));
+      final l = t.element(find.byType(DirectoryPlaylistsPage)).l10n;
+      expect(find.text(l.scanListEmpty), findsNothing);
+      await t.tap(find.text(l.loadMore));
+      await t.pumpAndSettle();
+      expect(find.text('Road'), findsOneWidget);
+      expect(find.text(l.loadMore), findsNothing);
+    },
+  );
+
   testWidgets(
     'A duration change preserves saved exclusions and byte thresholds',
     (t) async {

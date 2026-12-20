@@ -1,3 +1,11 @@
+import 'dart:async';
+
+import 'package:echo_mobile/features/library/artist_page.dart';
+import 'package:echo_mobile/features/library/track_tile.dart';
+import 'package:echo_mobile/features/player/player_controller.dart';
+import 'package:echo_mobile/features/connect/connected_device.dart';
+import 'package:echo_mobile/l10n/localization.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/device_album_catalog.dart';
 import 'package:echo_mobile/features/library/device_artist.dart';
@@ -58,6 +66,141 @@ class _Library implements LocalMusicLibrary {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final close in [false, true]) {
+    testWidgets(close ? '艺人页关闭后不再追页' : '艺人首页可点播，后页失败只重试未完成批次，搜索覆盖末页', (
+      tester,
+    ) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('app.echo.platform/library');
+      final player = _ArtistPlayer();
+      final gate = Completer<void>();
+      final calls = <int>[];
+      var fail = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'collection') return null;
+        final n = call.arguments['page'] as int;
+        calls.add(n);
+        if (n > 1) await gate.future;
+        if (!close && n == 3 && fail) {
+          fail = false;
+          throw PlatformException(code: 'unavailable');
+        }
+        return {
+          'total': 250,
+          'entries': [
+            for (var i = (n - 1) * 50; i < n * 50; i++)
+              {
+                'id': '$i',
+                'title': 'Song $i',
+                'subtitle': '',
+                'count': 1,
+                'track': {..._track('$i', 'Album $n'), 'albumId': 'album-$n'},
+              },
+          ],
+        };
+      });
+      addTearDown(() {
+        player.dispose();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final entry = LocalCollectionEntry.fromMap({
+        'id': 'artist:aimer',
+        'title': '',
+        'subtitle': '',
+        'count': 250,
+      });
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = const Size(1170, 2532);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: appLocalizationDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => ConnectedDevice(
+            name: null,
+            sample: false,
+            child: PlayerScope(player: player, child: child!),
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openDeviceArtist(
+                  context,
+                  library: _Library(),
+                  entry: entry,
+                  settings: const RouteSettings(name: 'artist-test'),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 650));
+      await tester.pump();
+      final page = find.byType(ArtistPage);
+      final context = tester.element(page);
+      expect(ModalRoute.of(context)?.settings.name, 'artist-test');
+      expect(calls, [1, 2, 3]);
+      expect(tester.widget<ArtistPage>(page).artist.tracks, hasLength(50));
+      expect(find.text('250'), findsOneWidget);
+      if (close) {
+        Navigator.pop(context);
+        await tester.pumpAndSettle();
+        gate.complete();
+        await tester.pump();
+        expect(calls, [1, 2, 3]);
+        expect(page, findsNothing);
+        return;
+      }
+      await tester.tap(find.text('Song 0'));
+      await tester.pump();
+      expect(player.selected, '0');
+      expect(player.ids, hasLength(50));
+      expect(player.cursor, {
+        'kind': 'songs',
+        'query': '',
+        'parentKind': 'artist',
+        'parentId': 'artist:aimer',
+        'cursor': 2,
+      });
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      scroll.jumpTo(90);
+      await tester.pump();
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(tester.widget<ArtistPage>(page).artist.tracks, hasLength(50));
+      expect(find.text('重试'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(calls, [1, 2, 3, 2, 3, 4, 5]);
+      final full = tester.widget<ArtistPage>(page);
+      expect(full.artist.tracks, hasLength(250));
+      expect(full.artist.albums, hasLength(5));
+      expect(full.artist.tracks.last.id, '249');
+      expect(full.loading, isFalse);
+      expect(scroll.offset, 90);
+      full.onPlayTrack!(23);
+      expect(player.ids, hasLength(200));
+      expect(player.cursor?['cursor'], 5);
+      full.onPlayTrack!(244);
+      expect(player.selected, '244');
+      expect(player.cursor, isNull);
+      await tester.tap(find.byIcon(Icons.search_rounded));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Song 249');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TrackTile, 'Song 249'), findsOneWidget);
+    });
+  }
 
   test('本机艺人读完全部分页，专辑对上 Room 专辑键', () async {
     final pages = <int>[];
@@ -137,5 +280,23 @@ class _AlbumLibrary extends _Library {
   Future<List<LocalMusicTrack>> albumTracks(String albumId) async {
     opened.add(albumId);
     return [LocalMusicTrack.fromMap(_track('3', 'Duet', owner: 'Various'))];
+  }
+}
+
+class _ArtistPlayer extends PlayerController {
+  List<String>? ids;
+  String? selected;
+  Map<String, Object?>? cursor;
+  @override
+  void play(
+    Track track, {
+    List<Track>? queue,
+    int? startIndex,
+    Duration from = Duration.zero,
+    Map<String, Object?>? continuation,
+  }) {
+    ids = queue?.map((row) => row.id).toList();
+    selected = ids![startIndex!];
+    cursor = continuation;
   }
 }
