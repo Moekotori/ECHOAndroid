@@ -17,7 +17,11 @@ void main() {
   final search = find.byType(EditableText);
   Finder row(String name) => find.widgetWithText(QueueRow, name);
 
-  Future<List<MethodCall>> open(WidgetTester t, {int more = 0}) async {
+  Future<List<MethodCall>> open(
+    WidgetTester t, {
+    int more = 0,
+    bool duplicates = false,
+  }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     final m = t.binding.defaultBinaryMessenger;
@@ -26,8 +30,10 @@ void main() {
       'Alpha',
       'Beta',
       'Gamma',
+      if (duplicates) ...['Beta reprise', 'Alpha'],
       for (var i = 0; i < more; i++) 'Song $i',
     ];
+    final shuffleOrder = duplicates ? [0, 3, 1, 4, 2] : null;
     m.setMockStreamHandler(
       events,
       MockStreamHandler.inline(
@@ -38,6 +44,14 @@ void main() {
             'queueRevision': 4,
             'queueIndex': 0,
             'repeat': 'all',
+            if (shuffleOrder != null) ...{
+              'shuffle': true,
+              'shuffledNextIndex': shuffleOrder[1],
+              'shuffledNext': {
+                'id': tracks[shuffleOrder[1]],
+                'durationMs': 210000,
+              },
+            },
             'playing': false,
             'buffering': false,
             'positionMs': 0,
@@ -55,6 +69,7 @@ void main() {
       if (call.method == 'queueSnapshot') {
         return {
           'revision': 4,
+          'shuffleOrder': ?shuffleOrder,
           'items': [
             for (final title in tracks)
               {
@@ -117,6 +132,92 @@ void main() {
     await t.pump(const Duration(milliseconds: 150));
     return g;
   }
+
+  testWidgets('按搜索结果或整个队列加入歌单，保留重复位置，无结果不显示空操作', (t) async {
+    final edits = await open(t, duplicates: true);
+    const library = MethodChannel('app.echo.platform/library');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final saved = <List<Object?>>[];
+    messenger.setMockMethodCallHandler(library, (call) async {
+      switch (call.method) {
+        case 'playlistQueueTracks':
+          return call.arguments['trackIds'];
+        case 'playlistTargets':
+          return [
+            {'id': 'p', 'title': '通勤', 'count': 1, 'contains': 0},
+          ];
+        case 'collection':
+          return {'total': 0, 'entries': []};
+        case 'isFavorite':
+          return false;
+        case 'collectionChange':
+          expect(call.arguments['action'], 'saveQueue');
+          saved.add(call.arguments['trackIds'] as List<Object?>);
+          return {'added': saved.last.length, 'skipped': 0};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(library, null));
+    Future<void> menu(String term) async {
+      await t.enterText(search, term);
+      await t.pumpAndSettle();
+      await t.tap(find.bySemanticsLabel('更多操作').last);
+      await t.pumpAndSettle();
+    }
+
+    for (final filtered in [true, false]) {
+      await menu('Alpha');
+      final subset = find.text('搜索结果加入歌单（2 首）');
+      final all = find.text('整个队列加入歌单（5 首）');
+      expect(subset, findsOneWidget);
+      expect(all, findsOneWidget);
+      await t.tap(filtered ? subset : all);
+      await t.pumpAndSettle();
+      await t.tap(find.text('通勤'));
+      await t.pumpAndSettle();
+    }
+    await menu('Beta');
+    await t.tap(find.text('搜索结果加入歌单（2 首）'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('通勤'));
+    await t.pumpAndSettle();
+    expect(saved, [
+      ['Alpha', 'Alpha'],
+      ['Alpha', 'Beta', 'Gamma', 'Beta reprise', 'Alpha'],
+      ['Beta reprise', 'Beta'],
+    ]);
+    await menu('nothing matches');
+    expect(find.textContaining('搜索结果加入'), findsNothing);
+    expect(find.text('整个队列加入歌单（5 首）'), findsOneWidget);
+    expect(edits, isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('左滑已过删除阈值时第二指按住同一行，不误移除', (t) async {
+    final edits = await open(t);
+    final swipe = await move(t, 'Beta', const Offset(-240, 0));
+    final rect = t.getRect(row('Beta'));
+    final second = await t.startGesture(
+      Offset(rect.right - 32, rect.center.dy),
+    );
+    await second.up();
+    await swipe.up();
+    await t.pumpAndSettle();
+    expect(edits, isEmpty);
+    expect(row('Beta').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('下拉过半程再按第二指，不关闭队列', (t) async {
+    await open(t);
+    final first = await move(t, 'Alpha', const Offset(0, 170));
+    final second = await t.startGesture(t.getCenter(row('Alpha')));
+    await second.up();
+    await first.up();
+    await t.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+    expect(row('Alpha').hitTestable(), findsOneWidget);
+  });
 
   testWidgets('取消左滑不会移除，取消下拉不会关闭队列，正常下拉仍能关闭', (t) async {
     final edits = await open(t);

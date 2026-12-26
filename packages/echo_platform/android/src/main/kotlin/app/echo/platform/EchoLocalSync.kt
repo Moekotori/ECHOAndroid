@@ -10,9 +10,11 @@ import app.echo.android.connect.syncState
 import app.echo.android.connect.syncTracks
 import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.applyPersonalStateRecords
+import app.echo.android.data.hiddenTrackIds
 import app.echo.android.data.matchPersonalStateTrack
 import app.echo.android.data.missingSyncTrackIndices
 import app.echo.android.data.personalStateRecords
+import app.echo.android.data.protectHiddenSyncMembers
 import app.echo.android.data.replaceSyncState
 import app.echo.android.data.syncCollections
 import app.echo.android.data.syncExportBatch
@@ -38,8 +40,13 @@ internal class EchoLocalSync(context: Context, private val repository: EchoLibra
         this@EchoLocalSync.operation.withLock {
             val body = JSONObject(payload)
             when (operation) {
-                "list" -> JSONObject().put("version", 1).put("collections",
-                    JSONArray(repository.syncCollections().map { it.syncJson() }))
+                "list" -> {
+                    val offset = body.optInt("offset", 0)
+                    val limit = body.optInt("limit", 200).coerceIn(1, 500)
+                    val rows = repository.syncCollections(offset, limit + 1)
+                    JSONObject().put("version", 1).put("collections", JSONArray(rows.take(limit).map { it.syncJson() }))
+                        .apply { if (rows.size > limit) put("nextOffset", offset + limit) }
+                }
                 "snapshot" -> repository.syncSnapshot(body.getString("key")).stateJson()
                 "tracks" -> repository.syncExportBatch(
                     body.getJSONObject("collection").syncCollection(),
@@ -56,20 +63,23 @@ internal class EchoLocalSync(context: Context, private val repository: EchoLibra
                     preserveOccurrences = body.optBoolean("preserveOccurrences", true),
                 ).let {
                     JSONObject().put("matched", it.matched).put("missing", it.missing)
-                        .put("keptExisting", it.keptExisting)
+                        .put("keptExisting", it.keptExisting).put("revision", it.revision)
                 }
                 "missingTracks" -> JSONObject().put("indices", JSONArray(repository.missingSyncTrackIndices(body.syncTracks())))
                 "plan" -> {
                     val phone = body.getJSONObject("phone").syncState()
                     val pc = body.getJSONObject("pc").syncState()
-                    require(phone.key == pc.key && phone.tracks.size + pc.tracks.size <= 10000)
+                    require(phone.key == pc.key) // syncState validates each input independently.
                     val remembered = readLedger(body.getString("peer")).optJSONObject(phone.key)?.let {
                         EchoSyncBaseline(it.getJSONObject("phone").syncState(), it.getJSONObject("pc").syncState())
                     }
                     val draft = EchoSyncReconcile.draft(phone, pc, remembered)
                     val choice = body.optString("choice").takeUnless(String::isEmpty)?.let(EchoSyncChoice::valueOf)
-                    val (wantedPhone, wantedPc) = EchoSyncReconcile.resolve(draft, choice)
+                    val (wantedPhone, proposedPc) = EchoSyncReconcile.resolve(draft, choice)
+                    val wantedPc = repository.protectHiddenSyncMembers(pc, proposedPc)
                     JSONObject().put("conflict", draft.conflict)
+                        .put("tooLarge", wantedPhone.tracks.size > 10000 || wantedPc.tracks.size > 10000)
+                        .put("keptExisting", wantedPc != proposedPc)
                         .put("phoneChanged", !EchoSyncReconcile.same(phone, wantedPhone))
                         .put("pcChanged", !EchoSyncReconcile.same(pc, wantedPc))
                         .put("phone", wantedPhone.stateJson()).put("pc", wantedPc.stateJson())
@@ -112,11 +122,14 @@ internal class EchoLocalSync(context: Context, private val repository: EchoLibra
         val pc = body.getJSONObject("pc")
         val key = phone.getString("key")
         require(key == pc.getString("key"))
+        // A late snapshot must never supersede a reviewed state or a write receipt.
+        require(phone.getString("revision") == body.getString("expectedPhoneRevision"))
+        require(pc.getString("revision") == body.getString("expectedPcRevision"))
         val all = readLedger(peer)
         all.remove(key)
         all.put(key, JSONObject().put("phone", phone).put("pc", pc))
         var encoded = all.toString().toByteArray()
-        while (all.length() > 500 || encoded.size > 8 * 1024 * 1024) {
+        while (encoded.size > 8 * 1024 * 1024) {
             all.remove(all.keys().next())
             encoded = all.toString().toByteArray()
         }
@@ -136,7 +149,9 @@ internal class EchoLocalSync(context: Context, private val repository: EchoLibra
     private suspend fun personalSnapshot(): EchoPersonalState {
         val records = repository.personalStateRecords()
         val offsets = lyrics.offsetsForSync()
-        val tracks = repository.tracksByIds(offsets.keys.toList()).associateBy { it.id }
+        val hidden = repository.hiddenTrackIds(offsets.keys.toList())
+        val tracks = offsets.keys.filterNot(hidden::contains).chunked(256)
+            .flatMap { repository.tracksByIds(it) }.associateBy { it.id }
         var state = EchoPersonalStatePolicy.portable(records.copy(lyricsOffsets = offsets.mapNotNull { (id, value) ->
             tracks[id]?.let { EchoPersonalLyricsOffset(EchoSyncTrackRef(it.title, it.artist, it.album, it.durationMs), value) }
         }))

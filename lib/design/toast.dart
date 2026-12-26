@@ -129,9 +129,14 @@ class _ToastHostState extends State<ToastHost>
                   child: Semantics(
                     key: ValueKey(_epoch),
                     liveRegion: true,
-                    child: _toast.rich
-                        ? _RichSurface(toast: _toast)
-                        : _PlainToast(message: _toast.message),
+                    // Full-screen player routes can put the toast above the
+                    // nearest Material. Use the app's system-font text theme.
+                    child: DefaultTextStyle(
+                      style: Theme.of(context).textTheme.bodyMedium!,
+                      child: _toast.rich
+                          ? _RichSurface(toast: _toast)
+                          : _PlainToast(message: _toast.message),
+                    ),
                   ),
                 ),
               ),

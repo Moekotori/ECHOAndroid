@@ -1,8 +1,8 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/sheet_frame.dart';
@@ -55,7 +55,7 @@ class _PresetSheetState extends State<_PresetSheet>
   }
 
   void _apply(SettingsController s, HeadphonePreset preset) {
-    if (s.flag('haptics')) HapticFeedback.mediumImpact();
+    if (s.flag('haptics')) EchoHaptics.mediumImpact(context);
     applyHeadphonePick(s, HeadphonePick.of(widget.product, preset));
     Navigator.of(context).pop(true);
   }
@@ -138,7 +138,7 @@ class _PresetSheetState extends State<_PresetSheet>
                         onTap: () {
                           if (i == sel) return;
                           if (s.flag('haptics')) {
-                            HapticFeedback.selectionClick();
+                            EchoHaptics.selectionClick(context);
                           }
                           setState(() => _sel = i);
                         },

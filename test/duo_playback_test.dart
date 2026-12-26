@@ -527,7 +527,16 @@ void main() {
       'toggle',
       'next',
     ]);
-    await tester.drag(find.byType(Slider), const Offset(72, 0));
+    final slider = find.byType(Slider);
+    final before = tester.widget<Slider>(slider).value;
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    await gesture.moveBy(const Offset(48, 0));
+    await tester.pump();
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(messages.where((m) => m['action'] == 'seek'), isEmpty);
+    expect(tester.widget<Slider>(slider).value, before);
+    await tester.drag(slider, const Offset(72, 0));
     await tester.pumpAndSettle();
     expect(messages.last['action'], 'seek');
     expect(messages.where((m) => m['action'] == 'seek'), hasLength(1));

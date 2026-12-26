@@ -66,32 +66,10 @@ class DeviceLyrics {
       return value.isNegative ? Duration.zero : value;
     }
 
-    return [
-      for (final line in lines)
-        if (line.at.isNegative)
-          line
-        else
-          LyricLine(
-            shift(line.at),
-            line.text,
-            sourceAt: line.sourceAt ?? line.at,
-            alternates: line.alternates,
-            end: line.end == null ? null : shift(line.end!),
-            speaker: line.speaker,
-            background: line.background,
-            translation: line.translation,
-            romanization: line.romanization,
-            words: [
-              for (final word in line.words)
-                LyricWord(
-                  shift(word.start),
-                  word.text,
-                  end: word.end == null ? null : shift(word.end!),
-                ),
-            ],
-          ),
-    ];
+    return [for (final line in lines) line.retimed(shift)];
   }
+
+  void invalidateAll() => _cache.clear();
 
   Future<List<LyricLine>> _unshifted(Track track) {
     final pref = priority();
@@ -166,6 +144,7 @@ class DeviceLyrics {
     ];
     List<LyricLine>? plain;
     LocalLyricsFile? plainFile;
+    List<LyricLine>? embeddedTimed;
     (String, List<LyricLine>, LocalLyricsFile)? lineTimedFile;
     for (final file in candidates) {
       if (lineTimedFile case (final stem, _, _)) {
@@ -179,17 +158,24 @@ class DeviceLyrics {
       final lines = file == null ? _restoreEmbeddedWordTimes(parsed) : parsed;
       if (lines.isEmpty) continue;
       if (!lines.first.at.isNegative) {
-        if (file == null ||
-            lines.any((line) => !line.background && line.hasWords)) {
-          return _withSidecars(trackId, sources, lines, file);
+        if (lines.any((line) => !line.background && line.hasWords)) {
+          if (embeddedTimed == null || _sameLyrics(embeddedTimed, lines)) {
+            return _withSidecars(trackId, sources, lines, file);
+          }
+        } else if (file == null) {
+          embeddedTimed = lines;
+        } else if (embeddedTimed == null) {
+          lineTimedFile ??= (_fileStem(file.path), lines, file);
         }
-        lineTimedFile ??= (_fileStem(file.path), lines, file);
         continue;
       }
       if (plain == null) {
         plain = lines;
         plainFile = file;
       }
+    }
+    if (embeddedTimed != null) {
+      return _withSidecars(trackId, sources, embeddedTimed, null);
     }
     if (lineTimedFile case (_, final lines, final file)) {
       return _withSidecars(trackId, sources, lines, file);
@@ -199,10 +185,25 @@ class DeviceLyrics {
     return _withSidecars(trackId, sources, plain, plainFile);
   }
 
+  static bool _sameLyrics(List<LyricLine> left, List<LyricLine> right) {
+    String words(List<LyricLine> lines) => lines
+        .where((l) => !l.background)
+        .map((l) => l.text)
+        .join()
+        .replaceAll(RegExp(r'\s+'), '');
+    return words(left) == words(right);
+  }
+
   static String _fileStem(String path) {
     final name = path.split('/').last.toLowerCase();
-    const portableSuffix = '.echo-lyrics.json';
-    final dot = name.endsWith(portableSuffix)
+    final portableSuffix = const [
+      '.echo-lyrics.json',
+      '.lyrics.json',
+      '.lyrics.xml',
+      '.lyricsfile.yaml',
+      '.lyricsfile.yml',
+    ].where(name.endsWith).firstOrNull;
+    final dot = portableSuffix != null
         ? name.length - portableSuffix.length
         : name.lastIndexOf('.');
     return (dot < 0 ? name : name.substring(0, dot)).replaceAll(
@@ -298,6 +299,9 @@ class DeviceLyrics {
     List<LyricLine> lines,
     LocalLyricsFile? primary,
   ) async {
+    final files = <String, List<LyricLine>>{};
+    Future<List<LyricLine>> loadFile(String path) async =>
+        files[path] ??= displayLines(await _readFile(trackId, path));
     Future<List<LyricLine>> read(
       LocalLyricsFileRole role,
       String? associated,
@@ -306,23 +310,51 @@ class DeviceLyrics {
           ? [?associated]
           : sources.files.where((f) => f.role == role).map((f) => f.path);
       for (final path in paths) {
-        final lines = displayLines(await _readFile(trackId, path));
-        if (lines.isNotEmpty) return lines;
+        final values = await loadFile(path);
+        if (values.isNotEmpty) return values;
       }
       return const [];
     }
 
-    return attachLyricSidecars(
-      lines,
-      translation: await read(
-        LocalLyricsFileRole.translation,
-        primary?.translationPath,
-      ),
-      romanization: await read(
-        LocalLyricsFileRole.romanization,
-        primary?.romanizationPath,
-      ),
+    final original =
+        primary ??
+        sources.files
+            .where((e) => e.role == LocalLyricsFileRole.primary)
+            .firstOrNull;
+    final translated = await read(
+      LocalLyricsFileRole.translation,
+      original?.translationPath,
     );
+    final romanized = await read(
+      LocalLyricsFileRole.romanization,
+      original?.romanizationPath,
+    );
+    final merged = attachLyricSidecars(
+      lines,
+      translation: translated,
+      romanization: romanized,
+    );
+    final languages = original?.translations;
+    if (languages == null || languages.isEmpty) return merged;
+    final companion = <String, List<String?>>{};
+    for (final entry in languages.entries.take(8)) {
+      companion[entry.key] = alignLyricCompanion(
+        lines,
+        await loadFile(entry.value),
+        350,
+      );
+    }
+    return [
+      for (final (index, line) in merged.indexed)
+        line.copyWith(
+          alternates: [
+            ...line.alternates,
+            for (final entry in companion.entries)
+              if (entry.value[index] case final value?)
+                LyricAlternate('translation', value, language: entry.key),
+          ],
+        ),
+    ];
   }
 
   Future<LocalLyricsPreview?> _readFile(String trackId, String path) => _quiet(
@@ -374,6 +406,14 @@ class DeviceLyrics {
       at,
       l.text,
       words: LyricWord.alignToText(l.text, words),
+      romanizationWords: LyricWord.alignToText(l.romanization ?? '', [
+        for (final w in l.romanizationWords)
+          LyricWord(
+            Duration(milliseconds: w.startMs),
+            w.text,
+            end: w.endMs == null ? null : Duration(milliseconds: w.endMs!),
+          ),
+      ]),
       end: end,
       speaker: l.speakerId ?? l.speaker,
       background: l.background,

@@ -13,6 +13,31 @@ import org.junit.Test
 
 @UnstableApi
 class AlbumQueueTest {
+    @Test fun pausedShuffleSnapshotsMatchTheActualNextOccurrenceAfterRemoval() = runBlocking(Dispatchers.Main.immediate) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val player = ExoPlayer.Builder(context).build()
+        val queue = LocalPlaybackQueue()
+        try {
+            player.setMediaItems((0..30).map {
+                MediaItem.Builder().setUri("file:///fixture/$it.wav").setMediaId("song${it % 5}").build().asQueueEntry()
+            }, 18, 0L)
+            player.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
+            player.shuffleModeEnabled = true
+            repeat(4) {
+                val snapshot = queue.snapshot(player, player)
+                val order = snapshot["shuffleOrder"] as List<*>
+                val current = order.indexOf(player.currentMediaItemIndex)
+                val next = order[(current + 1) % order.size] as Int
+                assertEquals(player.nextMediaItemIndex, next)
+                assertEquals(false, player.isPlaying)
+                player.removeMediaItem(next)
+                queue.changed()
+            }
+        } finally {
+            player.release()
+        }
+    }
+
     @Test fun appendAndPlayNextIncludeTheLastPartialPage() = runBlocking(Dispatchers.Main.immediate) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val player = ExoPlayer.Builder(context).build()

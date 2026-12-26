@@ -1,8 +1,8 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/theme.dart';
@@ -57,7 +57,7 @@ class ThemeModeView extends StatelessWidget {
                   ThemeChoice.dark => ThemeMiniScreen(hue: hue, palette: dark),
                 },
                 onTap: () {
-                  HapticFeedback.selectionClick();
+                  EchoHaptics.selectionClick(context);
                   s.setAll({
                     ThemeChoice.key: choice.stored,
                     'scheduledDark': false,

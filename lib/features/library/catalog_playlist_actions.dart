@@ -62,7 +62,7 @@ Future<bool> chooseCatalogPlaylist(
   Playlist? liked() =>
       catalog.playlistsOf(source).where((list) => list.favorites).firstOrNull;
   final hasLiked = liked() != null;
-  final selection = await showEchoSheet<String>(
+  final selection = await showEchoSheet<PlaylistDestination>(
     context,
     builder: (_) => PlaylistPicker(
       pending: tracks.length,
@@ -93,16 +93,14 @@ Future<bool> chooseCatalogPlaylist(
   if (selection == null || !context.mounted) return false;
   try {
     final Playlist? target;
-    if (selection.isEmpty) {
-      final name = await askPlaylistName(context);
-      if (name == null) return false;
+    if (selection.newName case final name?) {
       target = await authoring.createPlaylist(source, name);
-    } else if (selection == PlaylistPicker.likedId) {
+    } else if (selection.id == PlaylistPicker.likedId) {
       target = liked();
     } else {
-      target = editable().where((list) => list.id == selection).firstOrNull;
+      target = editable().where((list) => list.id == selection.id).firstOrNull;
     }
-    if (target == null) throw StateError('Playlist $selection is gone');
+    if (target == null) throw StateError('Playlist ${selection.id} is gone');
     if (!context.mounted) return false;
     return await _add(context, authoring, source, target, tracks);
   } on Object {
@@ -123,11 +121,16 @@ Future<void> addSongsToCatalogPlaylist(
 }) async {
   final index = TrackSearchIndex();
   final all = catalog.tracksOf(source);
-  final ids = await Navigator.push<List<String>>(
+  await Navigator.push<List<String>>(
     context,
     MaterialPageRoute(
       builder: (_) => PlaylistTrackPicker.from(
         title: playlist.name,
+        onAdd: (tracks) async {
+          // The catalog skips existing songs and throws if the write fails.
+          await _add(context, authoring, source, playlist, tracks);
+          return {for (final track in tracks) track.id};
+        },
         load: (query, offset, limit) async {
           final terms = searchTerms(query);
           final matches = [
@@ -149,17 +152,6 @@ Future<void> addSongsToCatalogPlaylist(
       ),
     ),
   );
-  if (ids == null || ids.isEmpty || !context.mounted) return;
-  final byId = {for (final track in all) track.id: track};
-  try {
-    await _add(context, authoring, source, playlist, [
-      for (final id in ids) ?byId[id],
-    ]);
-  } on Object {
-    if (context.mounted) {
-      showEchoToast(context, context.l10n.libraryActionFailed);
-    }
-  }
 }
 
 Future<bool> _add(
@@ -263,7 +255,11 @@ Future<bool> showCatalogPlaylistActions(
       );
       if (!confirmed || !context.mounted) return false;
       return _guard(context, () => authoring.deletePlaylist(source, playlist));
-    case PlaylistAction.missing ||
+    case PlaylistAction.play ||
+        PlaylistAction.shuffle ||
+        PlaylistAction.enqueue ||
+        PlaylistAction.folder ||
+        PlaylistAction.missing ||
         PlaylistAction.select ||
         PlaylistAction.export ||
         PlaylistAction.shortcut ||

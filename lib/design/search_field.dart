@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/localization.dart';
 import 'colors.dart';
 import 'motion.dart';
 import 'pressable.dart';
@@ -84,9 +85,7 @@ class EchoSearchField extends StatelessWidget {
                         controller.clear();
                         onChanged?.call('');
                       },
-                      semanticLabel: MaterialLocalizations.of(
-                        context,
-                      ).deleteButtonTooltip,
+                      semanticLabel: context.l10n.clearSearch,
                       child: SizedBox(
                         width: 36,
                         height: 36,

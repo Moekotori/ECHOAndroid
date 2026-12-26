@@ -17,6 +17,7 @@ import '../lyrics/jizura/jizura_options.dart';
 import '../lyrics/lyrics_appearance.dart';
 import '../lyrics/lyrics_font.dart';
 import '../lyrics/styles/jizura_style.dart';
+import '../lyrics/hyperlane/hyperlane_look.dart';
 import '../lyrics/styles/catbot_style.dart';
 import '../lyrics/styles/retro_player_lyrics.dart';
 import '../lyrics/styles/legacy_lyrics_look.dart';
@@ -26,6 +27,7 @@ import 'theme_gallery_page.dart';
 import '../plugins/plugin_controller.dart';
 import '../lyrics/word_effect.dart';
 import '../player/player_controller.dart';
+import '../player/playback_transition.dart';
 import '../player/signal_path_sheet.dart';
 import '../onboarding/onboarding_replay.dart';
 import 'advanced_audio_settings.dart';
@@ -462,10 +464,28 @@ SettingSection playbackTransitionSection(AppLocalizations l10n) =>
     SettingSection(
       title: l10n.playbackTransitions,
       rows: [
-        InfoSetting(
-          label: l10n.gaplessPlayback,
-          sub: l10n.gaplessDetail,
-          value: (s, o) => l10n.gaplessDefault,
+        OpenSetting(
+          label: l10n.openSignalPath,
+          sub: l10n.gaplessPlayback,
+          detail: (context) {
+            final s = SettingsScope.of(context);
+            final player = PlayerScope.of(context);
+            final transition = PlaybackTransition.of(s);
+            final restriction = transitionRestriction(
+              l10n,
+              player,
+              s,
+              includePlayPause: true,
+            );
+            return [
+              transition.summary(l10n, s),
+              if (restriction != null)
+                restriction
+              else if (transition == PlaybackTransition.gapless)
+                l10n.gaplessDetail,
+            ].join('\n');
+          },
+          run: openCurrentSignalPath,
         ),
         ToggleSetting(
           'playPauseFade',
@@ -545,7 +565,7 @@ String? lyricsStyleDetail(AppLocalizations l10n, String id) => switch (id) {
     l10n.lyricsLegacyFullCoverDetail,
   final id when id == LegacyLyricsLook.grooveSpiral.id =>
     l10n.lyricsLegacyGrooveSpiralDetail,
-  _ => null,
+  _ => HyperlaneLook.byId[id]?.detail(l10n),
 };
 
 /// 设置页里进入「歌词样式」独立页面（`LyricsStylePage`）的一行。
@@ -622,7 +642,8 @@ bool _headphoneOff(SettingsController s) =>
 
 /// 首页「音效」右侧：Bit-Perfect 时不生效；否则列出开着的效果。
 String _effectsSummary(AppLocalizations l10n, SettingsController s) {
-  if (_effectsOff(s) || s.dspFailed) return l10n.inactive;
+  if (s.dspFailed) return l10n.dspApplyFailed;
+  if (_effectsOff(s)) return l10n.bitPerfectEffectsDisabled;
   final on = [
     if (s.flag('eqOn')) l10n.equalizer,
     if (s.flag('headphoneOn')) l10n.headphoneCorrection,
@@ -688,22 +709,8 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
       ),
       if (supportsAndroidAudioControls)
         SettingSection(
-          title: l10n.playbackBehavior,
+          title: l10n.audioInterruptionsGroup,
           rows: [
-            ToggleSetting(
-              'restartTrackOnLaunch',
-              label: l10n.restartTrackOnLaunch,
-            ),
-            ToggleSetting(
-              'hidePlayerStatusBar',
-              label: l10n.hidePlayerStatusBar,
-            ),
-            ToggleSetting('mediaModeButton', label: l10n.mediaModeButton),
-            ToggleSetting(
-              'mediaStopButton',
-              label: l10n.mediaStopButton,
-              sub: l10n.systemMediaLayout,
-            ),
             ToggleSetting(
               'mixWithOtherApps',
               label: l10n.mixWithOtherApps,
@@ -720,7 +727,6 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
               label: l10n.pauseOnMute,
               sub: l10n.pauseOnMuteDetail,
             ),
-            ToggleSetting('stopOnTaskRemoved', label: l10n.stopOnTaskRemoved),
           ],
         ),
       if (supportsAndroidAudioControls)
@@ -1223,10 +1229,36 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
     summary: _none,
     sections: [
       if (supportsAndroidAudioControls) playbackTransitionSection(l10n),
+      if (supportsAndroidAudioControls)
+        SettingSection(
+          title: l10n.playbackBehavior,
+          rows: [
+            ToggleSetting(
+              'restartTrackOnLaunch',
+              label: l10n.restartTrackOnLaunch,
+            ),
+            ToggleSetting(
+              'hidePlayerStatusBar',
+              label: l10n.hidePlayerStatusBar,
+            ),
+            ToggleSetting('mediaModeButton', label: l10n.mediaModeButton),
+            ToggleSetting(
+              'mediaStopButton',
+              label: l10n.mediaStopButton,
+              sub: l10n.systemMediaLayout,
+            ),
+            ToggleSetting('stopOnTaskRemoved', label: l10n.stopOnTaskRemoved),
+          ],
+        ),
       SettingSection(
         rows: [
           shuffleRuleSetting(l10n),
           ToggleSetting('haptics', label: l10n.haptics),
+          ToggleSetting(
+            'swipeTrackHaptics',
+            label: l10n.swipeTrackHaptics,
+            visible: (s) => s.flag('haptics'),
+          ),
         ],
       ),
       SettingSection(
@@ -1291,6 +1323,7 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             format: (v) => '${v.round()}',
             lyricPreview: true,
           ),
+          ToggleSetting('centerLyrics', label: l10n.centerLyrics),
           wordHighlightPageSetting(l10n),
           ToggleSetting(
             'estimateWordTiming',
@@ -1318,9 +1351,13 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
           ToggleSetting('miniTranslation', label: l10n.miniTranslation,
               visible: (s) => s.flag('miniLyrics')),
           if (AppUpdates.isAndroid) ...[
-            ToggleSetting('lockLyrics', label: l10n.lockScreen),
+            ToggleSetting('lockLyrics', label: l10n.notificationLyrics),
             ToggleSetting('outsideTranslation', label: l10n.outsideTranslation),
-            ToggleSetting('statusLyrics', label: l10n.statusBar),
+            ToggleSetting(
+              'statusLyrics',
+              label: l10n.statusBarLyrics,
+              sub: l10n.floatingPermissionDetail,
+            ),
             ToggleSetting(
               'floatLyrics',
               label: l10n.floatingLyrics,
@@ -2012,7 +2049,7 @@ String settingValueLabel(AppLocalizations l10n, String key, String value) {
         l10n.lyricsLegacyFullCover,
       final id when id == LegacyLyricsLook.grooveSpiral.id =>
         l10n.lyricsLegacyGrooveSpiral,
-      final name => name,
+      final name => HyperlaneLook.byId[name]?.label(l10n) ?? name,
     };
   }
   if (key == 'language') return appLanguageLabel(l10n, value);

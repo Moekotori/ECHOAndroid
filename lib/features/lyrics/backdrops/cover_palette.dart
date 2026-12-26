@@ -36,6 +36,11 @@ abstract final class CoverPalette {
   /// 真实封面的颜色；没有封面或读取失败时为 null。
   static Future<List<Color>?> of(CoverArt art) async {
     if (art.localTrackId == null) return null;
+    return fromThumbnail(art);
+  }
+
+  /// 也供已展示非本机封面的舞台调用，复用封面控件的小图请求与取色结果。
+  static Future<List<Color>?> fromThumbnail(CoverArt art) async {
     final bytes = await CoverImage.thumbnailBytes(art);
     if (bytes == null || bytes.isEmpty) return null;
     return _cache[bytes] ??= _read(bytes);

@@ -2,19 +2,19 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
+import '../../design/single_pointer_guard.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
 import '../lyrics/lyric_line.dart';
 import '../lyrics/lyrics_clock.dart';
 import '../settings/settings_controller.dart';
 import 'metro_route.dart';
-import 'seek_scrub.dart';
 
 /// 地铁线路页的配色：站牌一样的纸色底、深色字，线路色取自封面色相。
 @immutable
@@ -81,6 +81,7 @@ class MetroRouteView extends StatelessWidget {
     required this.seconds,
     required this.dragging,
     required this.playing,
+    required this.onPress,
     required this.onDragStart,
     required this.onDrag,
     required this.onDragEnd,
@@ -104,7 +105,7 @@ class MetroRouteView extends StatelessWidget {
   /// 已播与剩余秒数，到站时间跟着它算。
   final ValueListenable<(int, int)> seconds;
   final bool dragging, playing;
-  final VoidCallback onDragStart, onDragEnd, onDragCancel;
+  final VoidCallback onPress, onDragStart, onDragEnd, onDragCancel;
   final ValueChanged<double> onDrag;
   final ValueChanged<int> onSeekBy;
   final ValueChanged<MetroStation> onTransfer;
@@ -114,59 +115,78 @@ class MetroRouteView extends StatelessWidget {
   final VoidCallback onLike;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      _SwipeStation(
-        onSwipe: onSwipe,
-        child: _StationSign(
-          trip: trip,
-          tone: tone,
-          cover: cover,
-          album: album,
-          onLike: onLike,
-        ),
-      ),
-      Expanded(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(_edge, 12, _edge, 8),
-          child: lines.isNotEmpty
-              ? _LyricBoard(lines: lines, clock: clock, tone: tone)
-              : _AheadList(
-                  trip: trip,
-                  tone: tone,
-                  seconds: seconds,
-                  onTransfer: onTransfer,
-                ),
-        ),
-      ),
-      _RouteStrip(
-        trip: trip,
-        tone: tone,
-        fraction: fraction,
-        seconds: seconds,
-        dragging: dragging,
-        playing: playing,
-        onDragStart: onDragStart,
-        onDrag: onDrag,
-        onDragEnd: onDragEnd,
-        onDragCancel: onDragCancel,
-        onSeekBy: onSeekBy,
-        onTransfer: onTransfer,
-      ),
-    ],
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      // 先给当前歌词和列车留位置。短屏、横屏或大字下，站牌用单行标题和小封面。
+      final compact =
+          box.maxHeight < 300 + MediaQuery.textScalerOf(context).scale(80);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SwipeStation(
+            onSwipe: onSwipe,
+            child: _StationSign(
+              compact: compact,
+              trip: trip,
+              tone: tone,
+              cover: cover,
+              album: album,
+              onLike: onLike,
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                _edge,
+                compact ? 4 : 12,
+                _edge,
+                compact ? 4 : 8,
+              ),
+              child: lines.isNotEmpty
+                  ? _LyricBoard(lines: lines, clock: clock, tone: tone)
+                  : _AheadList(
+                      trip: trip,
+                      tone: tone,
+                      seconds: seconds,
+                      onTransfer: onTransfer,
+                    ),
+            ),
+          ),
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.2,
+            child: _RouteStrip(
+              trip: trip,
+              tone: tone,
+              fraction: fraction,
+              seconds: seconds,
+              dragging: dragging,
+              playing: playing,
+              onPress: onPress,
+              onDragStart: onDragStart,
+              onDrag: onDrag,
+              onDragEnd: onDragEnd,
+              onDragCancel: onDragCancel,
+              onSeekBy: onSeekBy,
+              onTransfer: onTransfer,
+            ),
+          ),
+        ],
+      );
+    },
   );
 }
 
 /// 本站站牌：站点编号、站名（歌名）、歌手与专辑，右边是封面。双击封面收藏。
 class _StationSign extends StatelessWidget {
   const _StationSign({
+    required this.compact,
     required this.trip,
     required this.tone,
     required this.cover,
     required this.album,
     required this.onLike,
   });
+  final bool compact;
   final MetroTrip trip;
   final MetroTone tone;
   final CoverArt cover;
@@ -178,8 +198,10 @@ class _StationSign extends StatelessWidget {
     final l10n = context.l10n;
     final s = trip.current;
     final sub = [s.artist, album].where((e) => e.isNotEmpty).join('  ·  ');
+    final edge = compact ? 18.0 : _edge;
+    final coverSize = compact ? 68.0 : 92.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_edge, 18, _edge, 0),
+      padding: EdgeInsets.fromLTRB(edge, compact ? 6 : 18, edge, 0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -191,13 +213,18 @@ class _StationSign extends StatelessWidget {
                   children: [
                     _StationCode(number: trip.number, tone: tone),
                     const SizedBox(width: 10),
-                    Text(
-                      l10n.metroThisStation,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                        color: tone.line,
+                    Flexible(
+                      flex: 3,
+                      child: Text(
+                        l10n.metroThisStation,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.2,
+                          color: tone.line,
+                        ),
                       ),
                     ),
                     if (trip.total > 1)
@@ -211,13 +238,13 @@ class _StationSign extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                SizedBox(height: compact ? 6 : 16),
                 Text(
                   s.title.isEmpty ? l10n.unknownTrack : s.title,
-                  maxLines: 2,
+                  maxLines: compact ? 1 : 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 34,
+                    fontSize: compact ? 24 : 34,
                     height: 1.1,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -.8,
@@ -225,12 +252,16 @@ class _StationSign extends StatelessWidget {
                   ),
                 ),
                 if (sub.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  SizedBox(height: compact ? 4 : 8),
                   Text(
                     sub,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 15, color: tone.ink2),
+                    style: TextStyle(
+                      fontSize: compact ? 13 : 15,
+                      height: 1.25,
+                      color: tone.ink2,
+                    ),
                   ),
                 ],
               ],
@@ -240,8 +271,8 @@ class _StationSign extends StatelessWidget {
           GestureDetector(
             onDoubleTap: onLike,
             child: Container(
-              width: 92,
-              height: 92,
+              width: coverSize,
+              height: coverSize,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(10),
                 boxShadow: [
@@ -296,6 +327,7 @@ class _RouteStrip extends StatelessWidget {
     required this.seconds,
     required this.dragging,
     required this.playing,
+    required this.onPress,
     required this.onDragStart,
     required this.onDrag,
     required this.onDragEnd,
@@ -309,7 +341,7 @@ class _RouteStrip extends StatelessWidget {
   final ValueListenable<double> fraction;
   final ValueListenable<(int, int)> seconds;
   final bool dragging, playing;
-  final VoidCallback onDragStart, onDragEnd, onDragCancel;
+  final VoidCallback onPress, onDragStart, onDragEnd, onDragCancel;
   final ValueChanged<double> onDrag;
   final ValueChanged<int> onSeekBy;
   final ValueChanged<MetroStation> onTransfer;
@@ -396,7 +428,7 @@ class _RouteStrip extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {
-                HapticFeedback.selectionClick();
+                EchoHaptics.selectionClick(context);
                 onTransfer(s);
               },
             ),
@@ -419,7 +451,8 @@ class _RouteStrip extends StatelessWidget {
             onDecrease: () => onSeekBy(-10),
             child: strip,
           ),
-          child: SeekPointerGuard(
+          child: SinglePointerGuard(
+            onBegin: onPress,
             onAbort: onDragCancel,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -602,7 +635,10 @@ class _NextLabel extends StatelessWidget {
                   : shuffle
                   ? l10n.metroSurpriseNext
                   : l10n.metroNextStation,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
+                height: 1.2,
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1,
@@ -615,6 +651,7 @@ class _NextLabel extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
+                height: 1.2,
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: tone.ink,
@@ -631,7 +668,7 @@ class _NextLabel extends StatelessWidget {
                     : l10n.metroHeld,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: tone.ink3),
+                style: TextStyle(fontSize: 12, height: 1.2, color: tone.ink3),
               ),
             ),
           ],
@@ -995,6 +1032,7 @@ class _SwipeStation extends StatefulWidget {
 class _SwipeStationState extends State<_SwipeStation>
     with SingleTickerProviderStateMixin {
   late final _dx = AnimationController.unbounded(vsync: this);
+  bool _cancelled = false;
 
   @override
   void dispose() {
@@ -1005,10 +1043,13 @@ class _SwipeStationState extends State<_SwipeStation>
   void _end(DragEndDetails d) {
     final v = d.primaryVelocity ?? 0;
     final x = _dx.value;
-    if (x.abs() > 72 || v.abs() > 600) {
-      HapticFeedback.selectionClick();
+    if (!_cancelled && (x.abs() > 72 || v.abs() > 600)) {
       widget.onSwipe((x.abs() > 72 ? x : v) < 0);
     }
+    _settle();
+  }
+
+  void _settle() {
     _dx.animateTo(
       0,
       duration: Motion.of(context, const Duration(milliseconds: 360)),
@@ -1017,24 +1058,35 @@ class _SwipeStationState extends State<_SwipeStation>
   }
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.translucent,
-    // 从按下处起算位移，越过拖动阈值前的那段也算进去，快速一划不会只剩甩动速度可判。
-    dragStartBehavior: DragStartBehavior.down,
-    onHorizontalDragUpdate: (d) =>
-        _dx.value += d.delta.dx * (_dx.value.abs() > 72 ? .35 : .8),
-    onHorizontalDragEnd: _end,
-    onHorizontalDragCancel: () => _dx.animateTo(0),
-    child: AnimatedBuilder(
-      animation: _dx,
-      builder: (context, child) {
-        final x = _dx.value;
-        return Opacity(
-          opacity: (1 - x.abs() / 260).clamp(.35, 1.0),
-          child: Transform.translate(offset: Offset(x, 0), child: child),
-        );
+  Widget build(BuildContext context) => SinglePointerGuard(
+    onBegin: () => _cancelled = false,
+    onAbort: () {
+      _cancelled = true;
+      _settle();
+    },
+    child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      // 从按下处起算位移，越过拖动阈值前的那段也算进去，快速一划不会只剩甩动速度可判。
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (_) => _dx.value = 0,
+      onHorizontalDragUpdate: (d) {
+        if (!_cancelled) {
+          _dx.value += d.delta.dx * (_dx.value.abs() > 72 ? .35 : .8);
+        }
       },
-      child: widget.child,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: _settle,
+      child: AnimatedBuilder(
+        animation: _dx,
+        builder: (context, child) {
+          final x = _dx.value;
+          return Opacity(
+            opacity: (1 - x.abs() / 260).clamp(.35, 1.0),
+            child: Transform.translate(offset: Offset(x, 0), child: child),
+          );
+        },
+        child: widget.child,
+      ),
     ),
   );
 }
@@ -1051,7 +1103,7 @@ class _LyricBoard extends StatelessWidget {
   final MetroTone tone;
 
   /// 当前句与其余各句的字号；其余每句约占一行高。
-  static const _currentSize = 25.0, _otherSize = 16.0, _otherRow = 34.0;
+  static const _otherSize = 16.0;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -1066,15 +1118,41 @@ class _LyricBoard extends StatelessWidget {
             ?line.pronunciation,
           if (settings?.flag('translation') == true) ?line.translationFor(''),
         ];
-        // 当前句最多两行，加上注音、翻译；剩下的高度分给上一句和后面几句。
-        final current = _currentSize * 1.3 * 2 + secondary.length * 22 + 12;
-        final room = box.maxHeight - current;
-        if (room < -8) return const SizedBox.shrink();
-        final before = room > _otherRow * 3 && at > 0 ? 1 : 0;
-        final after = ((room - before * _otherRow) / _otherRow).floor().clamp(
-          0,
-          4,
-        );
+        // 按实际字号分配行数。空间不足时先保留当前句，再排注音、翻译和相邻歌词。
+        final scaler = MediaQuery.textScalerOf(context);
+        final currentSize = box.maxHeight < 100 ? 20.0 : 25.0;
+        final lineHeight = (scaler.scale(currentSize) * 1.3).ceil() + 1;
+        final captionHeight = (scaler.scale(14) * 1.25).ceil() + 5;
+        final otherHeight = (scaler.scale(_otherSize) * 1.4).ceil() + 13;
+        final available = box.maxHeight - 12;
+        if (available < lineHeight) {
+          return FittedBox(
+            alignment: Alignment.centerLeft,
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: box.maxWidth,
+              child: Text(
+                line.text.trim(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: currentSize,
+                  height: 1.3,
+                  fontWeight: FontWeight.w700,
+                  color: tone.ink,
+                ),
+              ),
+            ),
+          );
+        }
+        final captions = ((available - lineHeight) / captionHeight)
+            .floor()
+            .clamp(0, secondary.length);
+        final room = available - captions * captionHeight;
+        final rows = room >= lineHeight * 2 ? 2 : 1;
+        final others = ((room - rows * lineHeight) / otherHeight).floor();
+        final before = others > 3 && at > 0 ? 1 : 0;
+        final after = (others - before).clamp(0, 4);
         Widget other(int j, double alpha) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Text(
@@ -1118,10 +1196,10 @@ class _LyricBoard extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: Text(
                     line.text.trim(),
-                    maxLines: 2,
+                    maxLines: rows,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: _currentSize,
+                      fontSize: currentSize,
                       height: 1.3,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -.3,
@@ -1129,14 +1207,18 @@ class _LyricBoard extends StatelessWidget {
                     ),
                   ),
                 ),
-                for (final text in secondary)
+                for (final text in secondary.take(captions))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: Text(
                       text,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: tone.ink2),
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.25,
+                        color: tone.ink2,
+                      ),
                     ),
                   ),
                 for (var j = at + 1; j <= at + after && j < lines.length; j++)

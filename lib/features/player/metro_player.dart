@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/toast.dart';
@@ -18,6 +19,7 @@ import '../lyrics/lyrics_clock.dart';
 import 'hold_scrub.dart';
 import 'metro_route.dart';
 import 'metro_route_view.dart';
+import 'play_mode_sheet.dart';
 import 'player_controller.dart';
 import 'seek_scrub.dart';
 import 'player_glyphs.dart';
@@ -103,8 +105,8 @@ class _MetroPlayerState extends State<MetroPlayer> with VisualTicks {
   }
 
   void _dragStart() {
-    if (_player!.duration <= Duration.zero) return;
-    HapticFeedback.selectionClick();
+    if (_player!.duration <= Duration.zero || !_scrub!.check()) return;
+    EchoHaptics.selectionClick(context);
     setState(() => _scrub!.start(_fraction.value));
     _syncTicker();
   }
@@ -119,9 +121,11 @@ class _MetroPlayerState extends State<MetroPlayer> with VisualTicks {
     final d = scrub.end();
     if (d != null) {
       final player = _player!;
-      HapticFeedback.lightImpact();
+      EchoHaptics.lightImpact(context);
       // 拖到下一站也停在曲尾前一秒，免得松手就换歌。
-      final end = player.duration - const Duration(seconds: 1);
+      final end = player.duration > const Duration(seconds: 1)
+          ? player.duration - const Duration(seconds: 1)
+          : player.duration;
       final to = player.duration * d;
       player.seek(to > end ? end : to);
       widget.clock.sync();
@@ -285,20 +289,28 @@ class _MetroPlayerState extends State<MetroPlayer> with VisualTicks {
       seconds: _seconds,
       dragging: _scrub!.active,
       playing: player.playing,
+      onPress: _scrub!.press,
       onDragStart: _dragStart,
       onDrag: _dragTo,
       onDragEnd: _dragEnd,
       onDragCancel: _dragCancel,
       onSeekBy: _seekBy,
       onTransfer: _transfer,
-      onSwipe: (next) => next ? player.next() : player.previous(),
+      onSwipe: (next) {
+        if (player.track?.id != track.id ||
+            !(next ? player.hasNext : player.hasPrevious)) {
+          return;
+        }
+        EchoHaptics.trackSwipe(context);
+        next ? player.next() : player.previous();
+      },
       onLike: () => _like(player, track),
     ),
   );
 
   void _like(PlayerController player, Track track) {
     if (!_canFavorite(player, track) || !player.isNative) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     unawaited(_likeOnce(track.id));
   }
 
@@ -355,8 +367,8 @@ class _TopBar extends StatelessWidget {
     final canMode = !player.isRadio && !player.isPodcast;
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
-      child: SizedBox(
-        height: 48,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           children: [
             _Glyph(
@@ -371,11 +383,14 @@ class _TopBar extends StatelessWidget {
                   tone: tone,
                   label: _lineName(l10n, trip.line),
                   direction: _direction(l10n, trip),
+                  onLongPress: canMode
+                      ? () => showPlayModeSheet(context, player)
+                      : null,
                   onTap: !canMode
                       ? null
                       : () {
-                          HapticFeedback.selectionClick();
-                          player.playMode = player.nextPlayMode;
+                          EchoHaptics.selectionClick(context);
+                          cyclePlayMode(context, player);
                         },
                 ),
               ),
@@ -417,16 +432,19 @@ class _LineBadge extends StatelessWidget {
     required this.tone,
     required this.label,
     required this.direction,
+    this.onLongPress,
     this.onTap,
   });
   final MetroTone tone;
   final String label, direction;
+  final VoidCallback? onLongPress;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => Pressable(
     scale: .94,
     semanticLabel: '$label, $direction',
+    onLongPress: onLongPress,
     onTap: onTap,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -448,12 +466,17 @@ class _LineBadge extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 7),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: tone.ink,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                      color: tone.ink,
+                    ),
                   ),
                 ),
               ],
@@ -465,7 +488,7 @@ class _LineBadge extends StatelessWidget {
                 direction,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: tone.ink3),
+                style: TextStyle(fontSize: 11, height: 1.25, color: tone.ink3),
               ),
             ),
           ],
@@ -575,7 +598,7 @@ class _Console extends StatelessWidget {
                 scale: .88,
                 semanticLabel: playing ? l10n.pause : l10n.play,
                 onTap: () {
-                  HapticFeedback.lightImpact();
+                  EchoHaptics.lightImpact(context);
                   player.toggle();
                 },
                 child: SizedBox.square(
@@ -689,7 +712,7 @@ class _FavoriteState extends State<_Favorite> {
 
   Future<void> _toggle() async {
     if (_saving) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     if (!widget.local) {
       setState(() => _on = !_on);
       return;

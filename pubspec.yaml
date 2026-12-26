@@ -1,7 +1,7 @@
 name: echo_mobile
 description: ECHO mobile player and Echo Link remote.
 publish_to: none
-version: 26.12.21+26122101
+version: 26.12.26+26122601
 environment:
   sdk: '>=3.8.0 <4.0.0'
 dependencies:
@@ -31,6 +31,7 @@ flutter:
   generate: true
   uses-material-design: true
   assets:
+    - assets/bands/directory.json
     - assets/broadcast/
     - assets/jizura/
     - third_party/jizura/jizura.js

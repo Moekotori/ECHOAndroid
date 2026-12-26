@@ -99,6 +99,7 @@ void main() {
           showPronunciation: true,
           estimateWordTiming: false,
           highlightRomanization: highlight,
+          centered: highlight,
           onSeek: (_) {},
         ),
       ),
@@ -111,6 +112,20 @@ void main() {
         .line
         .sweep;
     expect(sweep?.value, 4);
+    final middle = tester.getCenter(find.byType(LyricsView)).dx;
+    for (final text in ['真的爱你', 'A translation']) {
+      expect(tester.getCenter(find.text(text)).dx, closeTo(middle, 1));
+    }
+    expect(
+      tester.widget<Text>(find.text('A translation')).textAlign,
+      TextAlign.center,
+    );
+    expect(
+      tester
+          .widgetList<LyricText>(find.byType(LyricText))
+          .every((w) => w.line.centered),
+      isTrue,
+    );
     expect(find.text('真的爱你'), findsOneWidget);
     expect(find.text('A translation'), findsOneWidget);
     await tester.pumpWidget(page(false));

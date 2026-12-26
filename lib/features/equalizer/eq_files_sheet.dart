@@ -4,7 +4,9 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/choice_sheet.dart';
-import '../../design/presence.dart';
+import '../../design/colors.dart';
+import '../../design/echo_dialog.dart';
+import '../../design/segmented_switch.dart';
 import '../../design/sheet_frame.dart';
 import '../../design/swap.dart';
 import '../../design/toast.dart';
@@ -26,6 +28,7 @@ class _EqFilesSheet extends StatefulWidget {
 
 class _EqFilesSheetState extends State<_EqFilesSheet> {
   static const _files = AndroidEqFiles();
+  static const _limit = 64;
   bool _busy = false;
   bool _pc = false;
   bool _exporting = false;
@@ -47,21 +50,46 @@ class _EqFilesSheetState extends State<_EqFilesSheet> {
     final incoming = await _files.pick();
     if (!mounted || incoming == null || incoming.isEmpty) return;
     final l = context.l10n;
-    final labels = {
-      'Add': l.eqImportKeepBoth,
-      'Skip': l.eqImportSkip,
-      'Replace': l.eqImportReplace,
-    };
-    final policy = await showChoiceSheet(
-      context,
-      title: l.eqImportFile,
-      note: incoming.map((row) => row['name']).join(' · '),
-      selected: 'Add',
-      options: [for (final label in labels.keys) (label, null)],
-      optionLabel: (id) => labels[id]!,
-    );
-    if (!mounted || policy == null) return;
     final current = portableEqPresets(settings);
+    // 也检查同一个文件内部的重名。没有冲突时仍让原生按 Add 合并，绝不默认覆盖。
+    final names = {
+      for (final row in current) (row['name'] as String).trim().toLowerCase(),
+    };
+    final conflicts = <String>[];
+    for (final row in incoming) {
+      final name = (row['name'] as String).trim();
+      if (!names.add(name.toLowerCase())) conflicts.add(name);
+    }
+    var policy = 'Add';
+    if (conflicts.isNotEmpty) {
+      final labels = {
+        'Add': l.eqImportKeepBoth,
+        'Skip': l.eqImportSkip,
+        'Replace': l.eqImportReplace,
+      };
+      final choice = await showChoiceSheet(
+        context,
+        title: l.eqImportConflict(conflicts.length),
+        note: conflicts.take(2).join(' · ') + (conflicts.length > 2 ? '…' : ''),
+        selected: 'Add',
+        options: [for (final label in labels.keys) (label, null)],
+        optionLabel: (id) => labels[id]!,
+      );
+      if (!mounted || choice == null) return;
+      policy = choice;
+      if (policy == 'Skip' && conflicts.length == incoming.length) {
+        showEchoToast(context, l.eqImportSkipped);
+        return;
+      }
+    }
+    final total =
+        current.length +
+        incoming.length -
+        (policy == 'Add' ? 0 : conflicts.length);
+    if (total > _limit) {
+      showEchoToast(context, l.eqImportLimit(_limit));
+      return;
+    }
     final merged = await _files.merge(
       current: current,
       incoming: incoming,
@@ -112,132 +140,192 @@ class _EqFilesSheetState extends State<_EqFilesSheet> {
     final imported = portableEqPresets(settings);
     final active = activePortableEq(settings);
     final exports = _exports(settings, imported);
+    final c = EchoColors.of(context);
+    final rows = _exporting ? exports : imported;
+    final selected = exports
+        .where((row) => _selected.contains(row['id']))
+        .toList();
+    final atLimit = selected.length >= _limit;
+    final all = selected.length == exports.length || atLimit;
     return SheetFrame(
       title: _exporting ? l.eqExportFile : l.eqPresetFiles,
-      children: [
-        BusyBar(busy: _busy),
-        // 导出模式才有的格式开关，进出导出时展开、收起。
-        Presence(
-          visible: _exporting,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: SwitchListTile(
-              title: const Text('ECHO PC JSON'),
-              subtitle: Text(l.eqPcExportDetail),
-              value: _pc,
-              onChanged: _busy ? null : (value) => setState(() => _pc = value),
-            ),
+      note: !_exporting && imported.isEmpty ? l.eqImportEmpty : null,
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+        child: Align(
+          alignment: AlignmentDirectional.centerEnd,
+          heightFactor: 1,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 12,
+            children: [
+              if (_exporting) ...[
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _exporting = false),
+                  child: Text(l.back),
+                ),
+                FilledButton(
+                  onPressed:
+                      _busy || selected.isEmpty || selected.length > _limit
+                      ? null
+                      : () => _perform(() async {
+                          final saved = await _files.save(
+                            selected,
+                            pcJson: _pc,
+                          );
+                          if (context.mounted && saved) Navigator.pop(context);
+                        }),
+                  child: Text(l.eqExportFile),
+                ),
+              ] else ...[
+                TextButton(
+                  onPressed: _busy || exports.isEmpty
+                      ? null
+                      : () => setState(() {
+                          _exporting = true;
+                          _selected = {active?['id'] as String? ?? 'current'};
+                        }),
+                  child: Text(l.eqExportFile),
+                ),
+                FilledButton(
+                  onPressed: _busy ? null : () => _import(settings),
+                  child: Text(l.eqImportFile),
+                ),
+              ],
+            ],
           ),
         ),
-        // 已导入列表与导出勾选列表、两组按钮之间淡入淡出，高度一并过渡。
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * .38,
-          ),
-          child: Swap(
-            resize: true,
-            alignment: Alignment.topCenter,
-            child: ListView(
-              key: ValueKey(_exporting),
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+      ),
+      children: [
+        // 等待用户选择重名策略时暂停进度动画。
+        BusyBar(busy: _busy && ModalRoute.isCurrentOf(context) != false),
+        if (_exporting)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_exporting)
-                  for (final row in exports)
-                    CheckboxListTile(
-                      title: Text(row['name'] as String),
-                      value: _selected.contains(row['id']),
-                      onChanged: _busy
+                IgnorePointer(
+                  ignoring: _busy,
+                  child: SegmentedSwitch(
+                    segments: [(l.eqBundleFormat, null), ('PC JSON', null)],
+                    index: _pc ? 1 : 0,
+                    onChanged: (i) => setState(() => _pc = i == 1),
+                  ),
+                ),
+                if (_pc || exports.length > _limit)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      [
+                        if (_pc) l.eqPcExportDetail,
+                        if (exports.length > _limit) l.eqFileLimit(_limit),
+                      ].join(' '),
+                      style: TextStyle(fontSize: 13, color: c.fg2),
+                    ),
+                  ),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        l.eqFileCount(selected.length),
+                        style: TextStyle(color: c.fg2),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _busy
                           ? null
-                          : (checked) => setState(() {
-                              final id = row['id'] as String;
-                              if (checked == true) {
-                                _selected.add(id);
+                          : () => setState(() {
+                              // 超过单包上限时保留手选项，再按显示顺序补满剩余名额。
+                              _selected = all
+                                  ? {}
+                                  : <String>{
+                                      for (final row in selected)
+                                        row['id'] as String,
+                                      for (final row in exports)
+                                        row['id'] as String,
+                                    }.take(_limit).toSet();
+                            }),
+                      child: Text(
+                        all
+                            ? l.playlistClearSelection
+                            : exports.length > _limit
+                            ? l.eqFileFill(_limit)
+                            : l.playlistSelectAll,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        if (rows.isNotEmpty)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .38,
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListView.builder(
+                key: ValueKey(_exporting),
+                primary: false,
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: rows.length,
+                itemBuilder: (context, index) {
+                  final row = rows[index];
+                  final id = row['id'] as String;
+                  final title = Text(row['name'] as String);
+                  if (_exporting) {
+                    final checked = _selected.contains(id);
+                    return CheckboxListTile(
+                      title: title,
+                      value: checked,
+                      onChanged: _busy || (!checked && atLimit)
+                          ? null
+                          : (value) => setState(() {
+                              if (value == true) {
+                                if (_selected.length < _limit) {
+                                  _selected.add(id);
+                                }
                               } else {
                                 _selected.remove(id);
                               }
                             }),
-                    )
-                else
-                  for (final row in imported)
-                    ListTile(
-                      title: Text(row['name'] as String),
-                      selected: row['id'] == active?['id'],
-                      onTap: _busy
-                          ? null
-                          : () {
-                              settings.setAll({
-                                portableEqActive: row['id'] as String,
-                                'eqOn': true,
-                              });
-                              Navigator.pop(context);
-                            },
-                      trailing: IconButton(
-                        tooltip: l.remove,
-                        onPressed: _busy ? null : () => _remove(settings, row),
-                        icon: const Icon(Icons.delete_outline),
-                      ),
+                    );
+                  }
+                  return ListTile(
+                    title: title,
+                    selected: id == active?['id'],
+                    leading: Icon(
+                      id == active?['id']
+                          ? Icons.check_rounded
+                          : Icons.tune_rounded,
                     ),
-              ],
+                    onTap: _busy
+                        ? null
+                        : () {
+                            settings.setAll({
+                              portableEqActive: id,
+                              'eqOn': true,
+                            });
+                            Navigator.pop(context);
+                          },
+                    trailing: IconButton(
+                      tooltip: l.remove,
+                      onPressed: _busy ? null : () => _remove(settings, row),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  );
+                },
+              ),
             ),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Swap(
-            alignment: Alignment.centerRight,
-            child: Wrap(
-              key: ValueKey(_exporting),
-              alignment: WrapAlignment.end,
-              spacing: 12,
-              children: [
-                if (_exporting) ...[
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() => _exporting = false),
-                    child: Text(l.back),
-                  ),
-                  FilledButton(
-                    onPressed:
-                        _busy || _selected.isEmpty || _selected.length > 64
-                        ? null
-                        : () => _perform(() async {
-                            final saved = await _files.save(
-                              exports
-                                  .where((row) => _selected.contains(row['id']))
-                                  .toList(),
-                              pcJson: _pc,
-                            );
-                            if (context.mounted && saved)
-                              Navigator.pop(context);
-                          }),
-                    child: Text(l.eqExportFile),
-                  ),
-                ] else ...[
-                  TextButton(
-                    onPressed: _busy ? null : () => _import(settings),
-                    child: Text(l.eqImportFile),
-                  ),
-                  FilledButton(
-                    onPressed: _busy || exports.isEmpty
-                        ? null
-                        : () => setState(() {
-                            _exporting = true;
-                            _selected = {
-                              if (active != null)
-                                active['id'] as String
-                              else
-                                'current',
-                            };
-                          }),
-                    child: Text(l.eqExportFile),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -247,9 +335,10 @@ class _EqFilesSheetState extends State<_EqFilesSheet> {
     Map<String, Object?> row,
   ) async {
     final l = context.l10n;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showEchoDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
+        scrollable: true,
         title: Text(l.remove),
         content: Text(row['name'] as String),
         actions: [

@@ -6,6 +6,7 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.EchoLibraryRepository
 import app.echo.android.data.LibraryPlaylistEntity
+import app.echo.android.data.LibraryFavoriteEntity
 import app.echo.android.data.LibraryPlaylistTrackEntity
 import app.echo.android.data.createOrderedLocalPlaylist
 import app.echo.android.data.LibraryTrackEntity
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 internal class LocalPlaylistMembers(
     private val database: EchoLibraryDatabase,
     private val repository: EchoLibraryRepository,
+    private val coverId: (String, String?) -> String? = { _, _ -> null },
 ) {
     data class Page(val rows: List<Pair<Long, LibraryTrackEntity>>, val total: Int, val revision: Long)
 
@@ -65,7 +67,7 @@ internal class LocalPlaylistMembers(
     private fun manualQuery(id: String, query: String, limit: Int?, offset: Int): SimpleSQLiteQuery {
         val selection = if (limit == null) "COUNT(*)" else "member.rowid, t.id"
         val pattern = "%${escapeSqlLikeArgument(query)}%"
-        val scope = """FROM library_playlist_tracks member JOIN library_tracks t ON t.id = member.trackId
+        val scope = """FROM library_playlist_tracks member JOIN visible_library_tracks t ON t.id = member.trackId
             WHERE member.playlistId = ? AND t.source IN ('mediastore', 'saf')
             AND (t.contentUri LIKE 'content:%' OR t.contentUri LIKE 'file:%')
             AND (? = '' OR t.title LIKE ? ESCAPE '\' OR
@@ -128,7 +130,9 @@ internal class LocalPlaylistMembers(
                 } else {
                     val dao = database.playlistDao()
                     val playlist = checkNotNull(dao.getPlaylist(id))
-                    require(editable(playlist) && playlist.trackCount + entries.size <= PlaylistImportLimits.MaxEntries)
+                    require(editable(playlist))
+                    if (playlist.trackCount + entries.size > PlaylistImportLimits.MaxEntries)
+                        throw LibraryFailure("playlistTooLarge", "Playlist capacity exceeded")
                     val start = dao.lastPosition(id) + 1
                     entries.mapIndexed { index, trackId -> LibraryPlaylistTrackEntity(id, trackId, start + index) }
                         .chunked(CHUNK).forEach { dao.insertPlaylistTracks(it) }
@@ -146,14 +150,89 @@ internal class LocalPlaylistMembers(
         )).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
     }.toSet()
 
+    /** Windows sent to Flutter contain only stable member keys, even for a 10,000-song selection. */
+    suspend fun selection(id: String, query: String, browse: LocalBrowseOptions?): Map<String, Any> =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val list = checkNotNull(database.playlistDao().getPlaylist(id))
+                require(editable(list))
+                fun references(fts: Boolean) = readPage(0, PlaylistImportLimits.MaxEntries + 1) { size ->
+                    if (browse == null) manualQuery(id, query, size, 0)
+                    else playlistMemberBrowseQuery(id, query, browse.sort, browse.filter, size, 0, fts)
+                }
+                val (rows, total) = try { references(true) } catch (error: SQLiteException) {
+                    if (query.isBlank() || browse == null) throw error
+                    references(false)
+                }
+                require(total <= PlaylistImportLimits.MaxEntries)
+                mapOf("revision" to list.updatedAtEpochMs, "memberIds" to rows.map { it.first },
+                    "trackIds" to rows.map { it.second })
+            }
+        }
+
+    suspend fun create(name: String, trackIds: List<String>) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val requested = trackIds.distinct()
+            val entries = eligibleEntries(requested)
+            if (entries.isNotEmpty()) checkNotNull(repository.createOrderedLocalPlaylist(name, entries))
+            mapOf("added" to entries.size, "present" to 0, "skipped" to requested.size - entries.size)
+        }
+    }
+
+    /** Transfer actual occurrences. Do not lose repeated songs or remove the source after a partial add. */
+    suspend fun transfer(id: String, memberIds: List<Long>, revision: Long, target: String?, name: String?) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                require(id != target && memberIds.size in 1..PlaylistImportLimits.MaxEntries)
+                val dao = database.playlistDao()
+                val source = checkNotNull(dao.getPlaylist(id))
+                if (!editable(source) || source.updatedAtEpochMs != revision)
+                    throw LibraryFailure("playlistChanged", "Source playlist changed")
+                val rows = memberIds.distinct().chunked(CHUNK).flatMap { chunk ->
+                    database.query(SimpleSQLiteQuery(
+                        "SELECT rowid, trackId FROM library_playlist_tracks WHERE playlistId=? AND rowid IN (${chunk.joinToString { "?" }})",
+                        arrayOf<Any>(id, *chunk.toTypedArray()),
+                    )).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) } }
+                }.toMap()
+                val ids = memberIds.map { rows.getValue(it) }
+                require(rows.size == memberIds.size)
+                val result = saveQueue(target, name, ids)
+                check(result.getValue("added") == memberIds.size)
+                check(remove(id, memberIds, revision) == memberIds.size)
+                memberIds.size
+            }
+        }
+
+    /** The favorites destination is set-like. A concurrent favorite must never be toggled off. */
+    suspend fun addFavorites(trackIds: List<String>) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val dao = database.playlistDao()
+            val ids = trackIds.distinct()
+            val entries = eligibleEntries(ids)
+            val old = dao.getFavoriteTrackIds().toHashSet()
+            val added = entries.filterNot(old::contains)
+            val now = System.currentTimeMillis()
+            added.mapIndexed { i, key -> LibraryFavoriteEntity(key, now - i) }
+                .chunked(CHUNK).forEach { dao.upsertFavorites(it) }
+            mapOf("added" to added.size, "present" to (entries.size - added.size), "skipped" to (ids.size - entries.size))
+        }
+    }
+
     /** Appends device tracks in the given order and skips ones already present. */
     suspend fun add(id: String, trackIds: List<String>): Map<String, Int> = withContext(Dispatchers.IO) {
         val ids = trackIds.map(String::trim).filter(String::isNotEmpty).distinct()
         require(ids.size <= PlaylistImportLimits.MaxEntries) { "Too many tracks" }
-        if (!editable(database.playlistDao().getPlaylist(id))) throw IllegalStateException("Playlist is read-only")
-        val local = localIds(ids)
-        val added = repository.addTracksToPlaylist(id, ids.filter { it in local })
-        mapOf("added" to added, "present" to (local.size - added), "skipped" to (ids.size - local.size))
+        database.withTransaction {
+            val playlist = database.playlistDao().getPlaylist(id)
+            if (playlist == null || !editable(playlist)) throw LibraryFailure("playlistChanged", "Playlist is read-only")
+            val local = localIds(ids)
+            if (playlist.trackCount + local.size > PlaylistImportLimits.MaxEntries &&
+                playlist.trackCount + local.size - contained(id, local.toList()).size > PlaylistImportLimits.MaxEntries) {
+                throw LibraryFailure("playlistTooLarge", "Playlist capacity exceeded")
+            }
+            val added = repository.addTracksToPlaylist(id, ids.filter { it in local })
+            mapOf("added" to added, "present" to (local.size - added), "skipped" to (ids.size - local.size))
+        }
     }
 
     suspend fun remove(id: String, memberIds: List<Long>, expectedRevision: Long): Int = withContext(Dispatchers.IO) {
@@ -191,17 +270,23 @@ internal class LocalPlaylistMembers(
      * many of [trackIds] each one already holds; it is omitted when the selection is too large
      * to check in one query.
      */
-    suspend fun targets(trackIds: List<String>): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+    suspend fun targets(trackIds: List<String>, query: String = "", offset: Int = 0, exclude: String? = null): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
+        require(offset >= 0)
+        val search = "%${escapeSqlLikeArgument(query.trim().take(256))}%"
         val ids = trackIds.distinct().takeIf { it.size <= CHUNK }.orEmpty()
         val contains = if (ids.isEmpty()) "NULL" else
             "(SELECT COUNT(DISTINCT m.trackId) FROM library_playlist_tracks m WHERE m.playlistId = p.id AND m.trackId IN (${ids.joinToString { "?" }}))"
         database.query(SimpleSQLiteQuery(
-            """SELECT p.id, p.name, p.source, p.trackCount, $contains,
-                (SELECT m.trackId FROM library_playlist_tracks m JOIN library_tracks t ON t.id = m.trackId
+            """SELECT p.id, p.name, p.source,
+                (SELECT COUNT(*) FROM library_playlist_tracks m JOIN visible_library_tracks t ON t.id=m.trackId WHERE m.playlistId=p.id), $contains,
+                (SELECT m.trackId FROM library_playlist_tracks m JOIN visible_library_tracks t ON t.id = m.trackId
                     WHERE m.playlistId = p.id AND t.artworkUri IS NOT NULL ORDER BY m.position LIMIT 1)
+               ,p.artworkUri,p.updatedAtEpochMs
                FROM library_playlists p WHERE p.source = 'mediastore'
-               ORDER BY p.updatedAtEpochMs DESC, p.name COLLATE NOCASE, p.id LIMIT $TARGET_LIMIT""",
-            ids.toTypedArray(),
+               AND p.id NOT LIKE 'local:rule:%' AND p.id NOT IN ('local:liked','local:recent','local:frequent','local:never','local:added')
+               AND p.id != ? AND p.name LIKE ? ESCAPE '\'
+               ORDER BY p.updatedAtEpochMs DESC, p.name COLLATE NOCASE, p.id LIMIT 51 OFFSET ?""",
+            arrayOf<Any>(*ids.toTypedArray(), exclude.orEmpty(), search, offset),
         )).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -210,7 +295,8 @@ internal class LocalPlaylistMembers(
                     add(mapOf(
                         "id" to row.id, "title" to row.name, "count" to cursor.getInt(3),
                         "contains" to if (cursor.isNull(4)) null else cursor.getInt(4),
-                        "coverId" to cursor.getString(5),
+                        "coverId" to (coverId(row.id, cursor.getString(6)) ?: cursor.getString(5)),
+                        "revision" to cursor.getLong(7),
                     ))
                 }
             }
@@ -225,7 +311,6 @@ internal class LocalPlaylistMembers(
 
     private companion object {
         const val CHUNK = 400
-        const val TARGET_LIMIT = 1_000
         const val EchoSmartRulePrefix = "local:rule:"
     }
 }

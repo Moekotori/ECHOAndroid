@@ -19,13 +19,16 @@ final class LocalLyricsFile {
       role = LocalLyricsFileRole.values.byName(value['role'] as String),
       hasCompanions = value.containsKey('translationPath'),
       translationPath = value['translationPath'] as String?,
-      romanizationPath = value['romanizationPath'] as String?;
+      romanizationPath = value['romanizationPath'] as String?,
+      translations = (value['translations'] as Map? ?? const {})
+          .cast<String, String>();
 
   /// Relative name within the track directory, including `lyrics/` if present.
   final String path;
   final LocalLyricsFileRole role;
   final bool hasCompanions;
   final String? translationPath, romanizationPath;
+  final Map<String, String> translations;
 }
 
 final class LocalLyricsDocument {
@@ -88,6 +91,10 @@ final class LocalLyricsLine {
       speakerId = value['speakerId'] as String?,
       background = value['background'] as bool,
       words = _decodeList(value['words'], LocalLyricsWord.fromMap),
+      romanizationWords = _decodeList(
+        value['romanizationWords'] ?? const [],
+        LocalLyricsWord.fromMap,
+      ),
       alternateTexts = _decodeList(
         value['alternateTexts'],
         LocalLyricsAlternateText.fromMap,
@@ -102,7 +109,7 @@ final class LocalLyricsLine {
   final String? speaker;
   final String? speakerId;
   final bool background;
-  final List<LocalLyricsWord> words;
+  final List<LocalLyricsWord> words, romanizationWords;
   final List<LocalLyricsAlternateText> alternateTexts;
 }
 

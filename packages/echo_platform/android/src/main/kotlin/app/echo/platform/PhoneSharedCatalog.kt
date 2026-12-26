@@ -13,10 +13,10 @@ import app.echo.android.model.library.LibraryPlaybackSupport
 import kotlinx.coroutines.runBlocking
 
 internal class PhoneSharedCatalog(context: Context, local: LocalLibrary) {
-    val media = PhoneSharedMedia(context.contentResolver)
+    val media = PhoneSharedMedia(context.contentResolver, context)
     private val tracks = local.sharedTracks()
     private val catalog = local.sharedCatalog()
-    private val lyrics = PhoneSharedLyrics(context, local.trackLyrics)
+    private val lyrics = PhoneSharedLyrics(local.trackLyrics)
 
     fun routes(token: String, origin: String) = EchoPhoneLibraryRoutes(
         token = token,
@@ -25,15 +25,15 @@ internal class PhoneSharedCatalog(context: Context, local: LocalLibrary) {
             val (rows, total) = tracks.page(query, offset, limit)
             EchoPhoneLibraryPage(rows.map(::sharedPublication), total)
         } },
-        track = { id -> runBlocking { tracks.track(id)?.let(::sharedPublication) } },
+        track = { id -> runBlocking { tracks.publishedTrack(id)?.let(::sharedPublication) } },
         catalog = { query -> runBlocking { catalog.page(query) } },
-        lyrics = { id -> runBlocking { tracks.track(id)?.let { lyrics.read(it) } } },
+        lyrics = { id -> runBlocking { tracks.publishedTrack(id)?.let { lyrics.read(it) } } },
         canRead = { item -> media.open(item.uri, 0)?.use { true } == true },
     )
 
     suspend fun describe(ids: List<String>): List<Map<String, Any?>> {
         val byId = ids.distinct().associateWith { id ->
-            val row = tracks.track(id) ?: throw LibraryFailure("trackMissing", "Shared song was not found")
+            val row = tracks.publishedTrack(id) ?: throw LibraryFailure("trackMissing", "Shared song was not found")
             val item = sharedPublication(row)
             media.open(item.uri, 0)?.close() ?: throw LibraryFailure("trackUnreadable", "Shared song cannot be opened")
             mapOf(
@@ -58,6 +58,14 @@ internal class PhoneSharedCatalog(context: Context, local: LocalLibrary) {
 
 /** 曲库共享和 DLNA / Chromecast 投放共用的发布信息：原文件、标签与 CUE 区间。 */
 internal fun sharedPublication(row: LibraryTrackEntity): EchoLinkCastPublication {
+    if (app.echo.android.model.library.CueProgram.from(row.contentUri).needsAudio) {
+        return EchoLinkCastPublication(
+            token = "local-library", trackId = row.id, uri = row.contentUri, title = row.title.take(512),
+            artist = row.artist.take(512), album = row.album?.take(512), durationMs = row.durationMs,
+            mimeType = "audio/wav", artworkUrl = row.artworkUri?.takeIf(EchoLinkCastPolicy::isLocalFileUri),
+            format = EchoLinkCastFormat.fromTrack("cue.wav", "audio/wav", row.sampleRateHz, null, null, "pcm"),
+        )
+    }
     val isDsd = row.dsdChannelCount != null || row.mimeType == "audio/x-wavpack-dsd" ||
         LibraryPlaybackSupport.isDsd(row.mimeType, row.fileName)
     val exact = CueSheetPolicy.clipRangeUs(row.contentUri)

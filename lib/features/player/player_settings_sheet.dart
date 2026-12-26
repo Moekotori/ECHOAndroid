@@ -1,8 +1,8 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_switch.dart';
 import '../../design/choice_sheet.dart';
 import '../../design/motion.dart';
@@ -21,6 +21,8 @@ import 'player_sheet.dart';
 import 'player_gestures.dart';
 import 'playback_speed_control.dart';
 import 'playback_transition.dart';
+import 'play_mode_sheet.dart';
+import 'signal_path_sheet.dart';
 import 'track_info_sheet.dart';
 
 typedef PlayerSheetLyrics = ({List<LyricLine> lines, bool loading});
@@ -79,14 +81,8 @@ class _Body extends StatelessWidget {
     final l10n = context.l10n;
     final s = SettingsScope.of(context);
     final player = PlayerScope.of(context);
-    final effectsOff = outputEffectsOff(player, s);
-    final transition = PlaybackTransition.of(s);
     final language = s.text('lyricsTranslationLanguage');
     final languages = ['', ...translationLanguages];
-    final fade = playbackTransitionSection(l10n).rows
-        .whereType<SliderSetting>()
-        .firstWhere((r) => r.key == 'trackFadeSeconds');
-    final unavailable = transition.inactiveFor(player, s);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -119,41 +115,21 @@ class _Body extends StatelessWidget {
           index: _sleeps.indexOf(options.sleep),
           onChanged: (i) => options.sleep = _sleeps[i],
         ),
-        _ChoiceRow(
-          label: l10n.playbackTransitions,
-          note: unavailable ? l10n.inactive : null,
-          choices: [
-            for (final option in PlaybackTransition.values) option.label(l10n),
-          ],
-          index: transition.index,
-          onChanged: (i) => PlaybackTransition.values[i].apply(s),
-        ),
-        // 选中项的参数：换选项时高度平滑伸缩。
-        AnimatedSize(
-          duration: Motion.of(context, Motion.medium),
-          curve: Motion.emphasized,
-          alignment: Alignment.topCenter,
-          child: switch (transition) {
-            PlaybackTransition.fade => _FadeLength(row: fade),
-            PlaybackTransition.smart => const _SmartTransitionStatus(),
-            PlaybackTransition.gapless => const SizedBox(
-              width: double.infinity,
-            ),
-          },
-        ),
+        const _TransitionControls(includePlayPause: true),
         const _Divider(),
         if (player.track case final track? when onManageLyrics != null)
           _NavRow(
             label: l10n.trackClipTitle,
             onTap: () => showTrackClips(context, player, track),
           ),
-        _ChoiceNavRow(row: shuffleRuleSetting(l10n)),
-        _SwitchRow(
-          label: l10n.playPauseFade,
-          note: effectsOff && s.flag('playPauseFade') ? l10n.inactive : null,
-          value: s.flag('playPauseFade'),
-          onChanged: (v) => s.set('playPauseFade', v),
-        ),
+        if (!player.isRadio && !player.isPodcast) ...[
+          _NavRow(
+            label: l10n.currentPlayMode,
+            value: player.playMode.localizedLabel(l10n),
+            onTap: () => showPlayModeSheet(context, player),
+          ),
+          _ChoiceNavRow(row: shuffleRuleSetting(l10n)),
+        ],
         if (onManageLyrics case final manage?)
           _NavRow(
             label: l10n.manageTrackLyrics,
@@ -175,6 +151,11 @@ class _Body extends StatelessWidget {
             value: s.flag('lyricsPronunciation'),
             onChanged: (v) => s.set('lyricsPronunciation', v),
           ),
+        _SwitchRow(
+          label: l10n.centerLyrics,
+          value: s.flag('centerLyrics'),
+          onChanged: (v) => s.set('centerLyrics', v),
+        ),
         // 歌词样式有独立页面，逐个实际渲染预览。
         _ChoiceNavRow(
           row: lyricsStyleSetting(l10n),
@@ -206,6 +187,116 @@ class _Body extends StatelessWidget {
             },
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// Queue and player settings edit exactly the same preferences. Opening the
+/// panel never writes a setting, even when the output bypasses the effects.
+Future<void> showQueueTransitions(BuildContext context) =>
+    showPlayerSheet<void>(
+      context,
+      title: context.l10n.playbackTransitions,
+      builder: (_) => const _TransitionControls(),
+    );
+
+class _TransitionControls extends StatelessWidget {
+  const _TransitionControls({this.includePlayPause = false});
+  final bool includePlayPause;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SettingsScope.of(context);
+    final player = PlayerScope.of(context);
+    final l10n = context.l10n;
+    final transition = PlaybackTransition.of(s);
+    final fade = playbackTransitionSection(l10n).rows
+        .whereType<SliderSetting>()
+        .firstWhere((r) => r.key == 'trackFadeSeconds');
+    final reason = transitionRestriction(
+      l10n,
+      player,
+      s,
+      includePlayPause: includePlayPause,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _ChoiceRow(
+          label: includePlayPause
+              ? l10n.playbackTransitions
+              : l10n.transitionChoice,
+          choices: [
+            for (final option in PlaybackTransition.values) option.label(l10n),
+          ],
+          index: transition.index,
+          onChanged: (i) => PlaybackTransition.values[i].apply(s),
+        ),
+        if (transition == PlaybackTransition.smart && s.flag('trackFade'))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 5),
+            child: Text(
+              l10n.gaplessDisablesMixAndFade,
+              style: TextStyle(fontSize: 12, color: EchoColors.of(context).fg2),
+            ),
+          ),
+        // 选中项的参数：换选项时高度平滑伸缩。
+        AnimatedSize(
+          duration: Motion.of(context, Motion.medium),
+          curve: Motion.emphasized,
+          alignment: Alignment.topCenter,
+          child: switch (transition) {
+            PlaybackTransition.fade => _FadeLength(row: fade),
+            PlaybackTransition.smart => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!outputIsExclusive(player, s))
+                  const _SmartTransitionStatus(),
+                _SwitchRow(
+                  label: l10n.keepOutro,
+                  note: l10n.keepOutroDetail,
+                  value: s.flag('keepOutro'),
+                  onChanged: (value) => s.set('keepOutro', value),
+                ),
+                _SwitchRow(
+                  label: l10n.smartFadeLimit,
+                  value: s.flag('trackFade'),
+                  onChanged: (value) => s.set('trackFade', value),
+                ),
+                if (s.flag('trackFade')) _FadeLength(row: fade),
+              ],
+            ),
+            PlaybackTransition.gapless => const SizedBox(
+              width: double.infinity,
+            ),
+          },
+        ),
+        if (includePlayPause)
+          _SwitchRow(
+            label: l10n.playPauseFade,
+            value: s.flag('playPauseFade'),
+            onChanged: (v) => s.set('playPauseFade', v),
+          ),
+        if (reason != null)
+          PressHighlight(
+            semanticLabel: l10n.itemSummary(l10n.openSignalPath, reason),
+            onTap: () => openCurrentSignalPath(context),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 6, 22, 10),
+              child: Row(
+                children: [
+                  Expanded(child: _Label(l10n.openSignalPath, note: reason)),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: EchoColors.of(context).fg3,
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -249,7 +340,7 @@ class _Label extends StatelessWidget {
         if (note case final n?)
           Padding(
             padding: const EdgeInsets.only(top: 1),
-            child: Text(n, style: TextStyle(fontSize: 12, color: c.fg3)),
+            child: Text(n, style: TextStyle(fontSize: 12, color: c.fg2)),
           ),
       ],
     );
@@ -264,10 +355,8 @@ class _ChoiceRow extends StatelessWidget {
     required this.choices,
     required this.index,
     required this.onChanged,
-    this.note,
   });
   final String label;
-  final String? note;
   final List<String> choices;
   final int index;
   final ValueChanged<int> onChanged;
@@ -317,7 +406,7 @@ class _ChoiceRow extends StatelessWidget {
               padding: const EdgeInsets.only(left: 24, right: 24 - _padX),
               child: Row(
                 children: [
-                  Expanded(child: _Label(label, note: note)),
+                  Expanded(child: _Label(label)),
                   options,
                 ],
               ),
@@ -331,7 +420,7 @@ class _ChoiceRow extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: _Label(label, note: note),
+                child: _Label(label),
               ),
               const SizedBox(height: 6),
               Padding(
@@ -407,7 +496,7 @@ class _Options extends StatelessWidget {
                   onTap: i == index
                       ? null
                       : () {
-                          HapticFeedback.selectionClick();
+                          EchoHaptics.selectionClick(context);
                           onChanged(i);
                         },
                   child: SizedBox(
@@ -546,20 +635,25 @@ class _SwitchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: _rowHeight),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Row(
-          children: [
-            Expanded(child: _Label(label, note: note)),
-            EchoSwitch(
-              value: value,
-              activeColor: c.fg,
-              compact: true,
-              onChanged: onChanged,
+    return MergeSemantics(
+      child: PressHighlight(
+        onTap: () => onChanged(!value),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: _rowHeight),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Row(
+              children: [
+                Expanded(child: _Label(label, note: note)),
+                EchoSwitch(
+                  value: value,
+                  activeColor: c.fg,
+                  compact: true,
+                  onChanged: onChanged,
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -635,6 +729,15 @@ class _SmartTransitionStatus extends StatelessWidget {
         switch (state.smartTransitionReason) {
           'AlbumAdjacent' => l10n.albumTransitionFallback,
           'UsbExclusive' || 'BitPerfect' => l10n.outputTransitionFallback,
+          'PlaybackSpeed' => l10n.smartTransitionSpeed,
+          'Remote' || 'Clipped' || 'Live' => l10n.smartTransitionSource,
+          'RepeatOne' ||
+          'AbLoop' ||
+          'SleepEndOfTrack' => l10n.smartTransitionLoop,
+          'ShortTrack' => l10n.smartTransitionShort,
+          'NoWindow' ||
+          'WindowMissed' ||
+          'StreamUnavailable' => l10n.smartTransitionWindow,
           'NotPlaying' || 'NextMissing' || 'Disabled' => null,
           _ => l10n.trackTransitionFallback,
         },

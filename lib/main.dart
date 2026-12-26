@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'app/echo_app.dart';
+import 'app/frame_profile.dart';
 import 'design/grain.dart';
 import 'design/page_memory.dart';
 import 'features/backdrop/background_files.dart';
@@ -26,6 +27,9 @@ void duoConsole() => runApp(const DuoConsole());
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kProfileMode && const bool.fromEnvironment('ECHO_FRAME_PROFILE')) {
+    startFrameProfile();
+  }
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   const preview = bool.fromEnvironment('ECHO_PREVIEW');
   final migrateAndroid =
@@ -51,7 +55,13 @@ Future<void> main() async {
     DirectoryBackgroundFiles.open(),
   ).wait;
   // 网页样例带上从 PC 曲库导出的真实曲目和歌词，见 tool/export_preview_songs.py。
-  if (preview) await PcPreviewSongs.load();
+  if (preview) {
+    await PcPreviewSongs.load();
+    if (const String.fromEnvironment('ECHO_PAGE') == 'bands') {
+      pages.write('active-tab', 1);
+      pages.write('catalog/view', 6);
+    }
+  }
   final legacyScanDuration = switch (settings.text('minDuration')) {
     '不忽略' when migrateAndroid => 0,
     '60 秒' when migrateAndroid => 60000,

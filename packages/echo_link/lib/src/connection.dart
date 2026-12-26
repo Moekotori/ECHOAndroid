@@ -28,6 +28,8 @@ class LinkTarget {
     this.secret,
     this.roleHint,
     this.useSavedCredential = false,
+    this.previousOrigin,
+    this.expectedDeviceId,
   });
   final Uri origin;
   final String? token;
@@ -35,6 +37,24 @@ class LinkTarget {
   final String? secret;
   final LinkRole? roleHint;
   final bool useSavedCredential;
+  final Uri? previousOrigin;
+  final String? expectedDeviceId;
+
+  /// Only the discovery candidate changes. The saved grant stays at its
+  /// original address until identity and authenticated status both agree.
+  factory LinkTarget.relocated(
+    Uri origin, {
+    required Uri previous,
+    required String deviceId,
+    required LinkRole role,
+    required bool paired,
+  }) => LinkTarget._(
+    LinkTarget.parse(origin.toString()).origin,
+    previousOrigin: previous,
+    expectedDeviceId: deviceId,
+    roleHint: role,
+    useSavedCredential: paired,
+  );
 
   /// Explicitly reconnect at the original saved origin.
   factory LinkTarget.saved(Uri origin) => LinkTarget._(

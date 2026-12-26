@@ -30,6 +30,14 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('没有符合条件的曲目'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel(RegExp('清除筛选.*AAC')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '  BLUE   miles  ',
+    );
+    expect(find.text('So What'), findsOneWidget);
   });
 
   testWidgets('双箭头能组合排序和筛选，取消编辑保留结果，空结果可恢复', (tester) async {
@@ -114,5 +122,11 @@ void main() {
     expect(find.text('1 首'), findsOneWidget);
     await tap(find.text('应用'));
     expect(firstTitle(), 'Idioteque');
+    expect(find.text('TAK'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('清除筛选.*TAK')), findsOneWidget);
+    await tap(find.text('TAK'));
+    expect(find.text('TAK'), findsNothing);
+    expect(rows.evaluate().length, greaterThan(1));
+    expect(tester.getSemantics(options).value, contains('音质'));
   });
 }

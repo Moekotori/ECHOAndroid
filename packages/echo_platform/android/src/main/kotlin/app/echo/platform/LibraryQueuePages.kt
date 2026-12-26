@@ -20,6 +20,13 @@ internal class LibraryQueuePages(
     @Suppress("UNCHECKED_CAST")
     suspend fun load(): EchoLibraryQueuePage {
         val cursor = requireNotNull(source["cursor"] as? Int)
+        if (source.containsKey("playlistSnapshot")) {
+            return try {
+                PlaylistQueue.open(library, source).page(cursor)
+            } catch (_: LibraryFailure) {
+                withNext(emptyList(), null)
+            }
+        }
         val browse = source["browse"] as? Map<String, Any?>
         if (browse != null) {
             val after = LibrarySongQueuePage.Cursor(lastId, cursor)
@@ -32,6 +39,7 @@ internal class LibraryQueuePages(
         // Search ranking is different from the alphabetical library browser.
         // Use the same query as the rows, including the lyric index.
         while (true) {
+            var memberKeys: List<String>? = null
             val (ids, following) = when (source["search"]) {
                 "albumTracks" -> {
                     val rows = library.albums.trackWindow(requireNotNull(source["parentId"] as? String), offset, 101)
@@ -55,17 +63,19 @@ internal class LibraryQueuePages(
                         return withNext(emptyList(), null)
                     }
                     val skip = if (offset == cursor) source["skip"] as? Int ?: 0 else 0
-                    val ids = entries.drop(skip).map { it["id"] as String }
+                    val page = entries.drop(skip)
+                    if (revision != null) memberKeys = page.map { it.getValue("memberId").toString() }
+                    val ids = page.map { it["id"] as String }
                     ids to (offset + 1).takeIf { entries.isNotEmpty() && offset * 50 < (result["total"] as Int) }
                 }
             }
             val next = following?.takeIf { it > offset }
             val resolved = library.queueTrackMap(ids)
-            val queue = ids.mapNotNull { id -> resolved[id]?.let { id to it } }
+            val queue = ids.mapIndexedNotNull { index, id -> resolved[id]?.let { (memberKeys?.get(index) ?: id) to it } }
                 .let { if (source["shufflePages"] == true) it.shuffled() else it }
             if (queue.isNotEmpty() || next == null) {
                 val pages = next?.let { LibraryQueuePages(library, source - "skip" + ("cursor" to it), ids.last()) }
-                val sourceTrackIds = if (source["parentKind"] == "folder") queue.map { it.first } else null
+                val sourceTrackIds = if (source["parentKind"] == "folder" || memberKeys != null) queue.map { it.first } else null
                 return withNext(queue.map { it.second }, pages, sourceTrackIds)
             }
             // A concurrently deleted page must not strand a valid following page.

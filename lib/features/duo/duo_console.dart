@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/commit_slider.dart';
 import '../../design/theme.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import 'deck_controller.dart';
 import 'duo_protocol.dart';
@@ -366,34 +368,17 @@ class _Transport extends StatefulWidget {
   State<_Transport> createState() => _TransportState();
 }
 
-class _TransportState extends State<_Transport>
-    with SingleTickerProviderStateMixin {
-  late final _ticker = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 1),
-  );
+class _TransportState extends State<_Transport> with VisualTicks {
+  final _position = ValueNotifier(0);
 
   @override
-  void initState() {
-    super.initState();
-    widget.deck.anchor.addListener(_sync);
-    _sync();
-  }
-
-  void _sync() {
-    final moving = widget.deck.anchor.value?.moving == true;
-    if (moving == _ticker.isAnimating) return;
-    if (moving) {
-      _ticker.repeat();
-    } else {
-      _ticker.stop();
-    }
+  void onVisualTick(Duration delta) {
+    _position.value = widget.deck.anchor.value?.position ?? 0;
   }
 
   @override
   void dispose() {
-    widget.deck.anchor.removeListener(_sync);
-    _ticker.dispose();
+    _position.dispose();
     super.dispose();
   }
 
@@ -405,6 +390,17 @@ class _TransportState extends State<_Transport>
       builder: (context, anchor, _) {
         final playing = deck.effectivePlaying;
         final duration = anchor?.duration ?? 0;
+        visualRate =
+            anchor != null &&
+                anchor.moving &&
+                duration > 0 &&
+                deck.scrub == null
+            ? VisualRate.forTrack(
+                Duration(milliseconds: duration),
+                anchor.speed,
+              )
+            : null;
+        _position.value = deck.scrub ?? anchor?.position ?? 0;
         return ColoredBox(
           color: const Color(0xff162331),
           child: Padding(
@@ -443,28 +439,32 @@ class _TransportState extends State<_Transport>
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: AnimatedBuilder(
-                    animation: _ticker,
-                    builder: (context, _) {
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _position,
+                    builder: (context, ms, _) {
                       final limit = duration > 0 ? duration : 1;
-                      final position = (deck.scrub ?? anchor?.position ?? 0)
-                          .clamp(0, limit);
+                      final position = ms.clamp(0, limit);
                       const text = TextStyle(fontSize: 13, color: _muted);
                       return Row(
                         children: [
                           Text(_time(position), style: text),
                           Expanded(
-                            child: Slider(
+                            child: CommitSlider(
+                              target: (
+                                deck,
+                                anchor?.revision,
+                                anchor?.current,
+                                duration,
+                              ),
                               value: position.toDouble(),
                               max: limit.toDouble(),
                               activeColor: _mint,
-                              onChangeStart: deck.seekable
-                                  ? (value) => deck.beginDrag(value.round())
-                                  : null,
-                              onChanged: deck.seekable
-                                  ? (value) => deck.drag(value.round())
-                                  : null,
-                              onChangeEnd: deck.seekable
+                              onStart: (value) => deck.beginDrag(value.round()),
+                              onPreview: (value) => deck.drag(value.round()),
+                              onCancel: () {
+                                if (deck.scrub != null) deck.cancel();
+                              },
+                              onCommit: deck.seekable
                                   ? (_) => deck.commitDrag()
                                   : null,
                             ),

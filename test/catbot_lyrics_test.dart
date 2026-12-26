@@ -45,10 +45,12 @@ void main() {
     List<LyricLine> lines = _lines,
     bool loading = false,
     bool playing = true,
+    Size? size,
+    VoidCallback? onNext,
     Duration at = const Duration(seconds: 12),
   }) async {
-    tester.view.physicalSize = const Size(1080, 2340);
-    tester.view.devicePixelRatio = 2.75;
+    tester.view.physicalSize = size ?? const Size(1080, 2340);
+    tester.view.devicePixelRatio = size == null ? 2.75 : 1;
     addTearDown(tester.view.reset);
     final clock = LyricsClock(lines: lines, position: () => at);
     addTearDown(clock.dispose);
@@ -76,7 +78,7 @@ void main() {
             mode: 'loop all',
             onToggle: () {},
             onPrevious: () {},
-            onNext: () {},
+            onNext: onNext ?? () {},
             onSeek: seeks.add,
             onClose: () {},
             onCycleMode: () {},
@@ -131,6 +133,49 @@ void main() {
     expect(updates, greaterThan(0));
   });
 
+  testWidgets('CatBot 波形先按下再被第二指打断，不提交延迟到达的点按或拖动', (tester) async {
+    final seeks = await pump(tester);
+    final wave = tester.getRect(find.byType(CatbotWaveform));
+    final at = wave.bottomCenter - const Offset(0, 8);
+    for (final drag in [false, true]) {
+      final first = await tester.startGesture(at);
+      final second = await tester.startGesture(const Offset(8, 8));
+      await second.up();
+      if (drag) await first.moveBy(const Offset(55, 0));
+      await first.up();
+      await tester.pump();
+      expect(seeks, isEmpty);
+    }
+    await tester.tapAt(at);
+    await tester.pump();
+    expect(seeks, [const Duration(minutes: 2)]);
+  });
+
+  for (final size in [const Size(320, 568), const Size(568, 320)]) {
+    testWidgets('CatBot 大字号 $size 能看歌词、拖进度并切歌', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var next = 0;
+      final seeks = await pump(tester, size: size, onNext: () => next++);
+      final wave = find.byType(CatbotWaveform);
+      final rect = tester.getRect(wave);
+      expect(rect.bottom, lessThanOrEqualTo(size.height));
+      await tester.tap(find.bySemanticsLabel('Next'));
+      await tester.pump();
+      expect(next, 1);
+      await tester.ensureVisible(find.text('傍晚的风吹过站台'));
+      await tester.pump();
+      expect(find.text('傍晚的风吹过站台').hitTestable(), findsOneWidget);
+      final finger = await tester.startGesture(rect.center);
+      await finger.moveBy(const Offset(44, 0));
+      await finger.moveBy(const Offset(25, 0));
+      await finger.up();
+      await tester.pump();
+      expect(seeks.single, greaterThan(const Duration(minutes: 2)));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('tapping the waveform seeks once, on release', (tester) async {
     final seeks = await pump(tester);
     expect(find.text('00:12.00'), findsWidgets);
@@ -146,18 +191,25 @@ void main() {
   });
 
   test('live spectrum maps native dB bands onto the stage bars', () async {
-    final frames = StreamController<DspSpectrumFrame?>();
-    final signal = LiveCatbotSignal(frames: frames.stream)..listening = true;
+    final frames = StreamController<DspSpectrumFrame?>.broadcast();
+    final stage = LiveCatbotSignal(frames: frames.stream, fitSourceBands: true)
+      ..listening = true;
+    var arrivals = 0;
+    final signal = LiveCatbotSignal(
+      frames: frames.stream,
+      onFrame: () => arrivals++,
+    )..listening = true;
     addTearDown(() {
+      stage.dispose();
       signal.dispose();
       frames.close();
     });
     final out = Float32List(56);
     expect(signal.spectrum(Duration.zero, out), isFalse);
-    DspSpectrumFrame frame(double db) => (
-      maxHz: 20000,
-      before: List.filled(64, db),
-      after: List.filled(64, db),
+    DspSpectrumFrame frame(double db, {int n = 64, int maxHz = 20000}) => (
+      maxHz: maxHz,
+      before: List.filled(n, db),
+      after: List.filled(n, db),
       clippedSamples: 0,
       outputPeakDbfs: null,
       outputRmsDbfs: null,
@@ -171,8 +223,39 @@ void main() {
     // 20 Hz 在原生频带（30 Hz 起）之外，中段顶满。
     expect(out.first, 0);
     expect(out[28], closeTo(1, 1e-6));
+    final columns = Float32List(67);
+    expect(stage.spectrum(Duration.zero, columns), isTrue);
+    expect(columns, everyElement(1));
+    expect(signal.hasFrame, isTrue);
+    expect(arrivals, 1);
+    // 原生带数、最高频率和绘制带数变化后都要重新定位，不能沿用旧帧的峰值。
+    frames.add(frame(-41, n: 32, maxHz: 4000));
+    await Future<void>.delayed(Duration.zero);
+    expect(signal.spectrum(Duration.zero, out), isTrue);
+    expect(out[28], closeTo(.5, 1e-6));
+    expect(out[46], 0);
+    final resized = Float32List(67);
+    expect(signal.spectrum(Duration.zero, resized), isTrue);
+    expect(resized[33], closeTo(.5, 1e-6));
+    expect(resized.last, 0);
+    // Hyperlane 按有效频带重排，窄带设备也不会在高频端留出一段死区。
+    expect(stage.spectrum(Duration.zero, columns), isTrue);
+    expect(columns, everyElement(closeTo(.5, 1e-6)));
+    expect(arrivals, 2);
     frames.add(null);
     await Future<void>.delayed(Duration.zero);
+    expect(signal.hasFrame, isFalse);
+    expect(arrivals, 2);
     expect(signal.spectrum(Duration.zero, out), isFalse);
+    expect(stage.spectrum(Duration.zero, columns), isFalse);
+    final ordered = frame(-72);
+    ordered.after.first = -10;
+    ordered.after.last = -41;
+    frames.add(ordered);
+    await Future<void>.delayed(Duration.zero);
+    expect(stage.spectrum(Duration.zero, columns), isTrue);
+    expect(columns.first, 1);
+    expect(columns[33], 0);
+    expect(columns.last, .5);
   });
 }

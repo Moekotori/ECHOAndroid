@@ -18,6 +18,7 @@ String cloudError(BuildContext context, Object? error) {
     'navidromeKeyNeedsUsername' => l10n.navidromeKeyNeedsUsername,
     'navidromeReportChanged' => l10n.parityReportChanged,
     'navidromeQueueMismatch' => l10n.parityQueueMismatch,
+    'navidromeQueueChanged' => l10n.navidromeQueueChanged,
     'navidromeOfflineFull' => l10n.parityOfflineFull,
     'navidromeOfflineFolder' => l10n.navidromeOfflineDirectoryError,
     'navidromeOfflineWifiRequired' => l10n.navidromeOfflineWifiRequired,

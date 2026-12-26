@@ -1,8 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
+import '../../design/single_pointer_guard.dart';
 import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
@@ -18,6 +19,7 @@ class SeekLine extends StatefulWidget {
     super.key,
     required this.player,
     required this.color,
+    this.gradient,
     this.center,
     this.legacy,
     this.sleeve = false,
@@ -25,6 +27,7 @@ class SeekLine extends StatefulWidget {
   });
   final PlayerController player;
   final Color color;
+  final LinearGradient? gradient;
   final LegacyLyricsLook? legacy;
   final bool sleeve, sleeveLyrics;
 
@@ -123,7 +126,7 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
     final had = _scrub.active;
     final fraction = _scrub.end();
     if (fraction != null) {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
       widget.player.seek(widget.player.duration * fraction);
     }
     if (had) _settle();
@@ -159,7 +162,9 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
     final fullCover = legacy == LegacyLyricsLook.fullCover;
     final sleeve = widget.sleeve;
     final sleeveLyrics = widget.sleeveLyrics;
-    final railHeight = sleeve
+    final railHeight = widget.gradient != null
+        ? (active ? 22.0 : 16.0)
+        : sleeve
         ? 48.0
         : sleeveLyrics
         ? (active ? 4.0 : 2.0)
@@ -203,7 +208,9 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
             );
           },
           child: LayoutBuilder(
-            builder: (context, box) => SeekPointerGuard(
+            builder: (context, box) => SinglePointerGuard(
+              onBegin: _scrub.press,
+              onFinish: _scrub.release,
               onAbort: _cancel,
               child: GestureDetector(
                 excludeFromSemantics: true,
@@ -213,10 +220,10 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
                 onHorizontalDragUpdate: (d) =>
                     _move(d.localPosition, box.maxWidth),
                 onHorizontalDragEnd: (_) => _commit(),
-                onHorizontalDragCancel: _cancel,
+                onHorizontalDragCancel: _scrub.cancelPreview,
                 onTapDown: (d) => _begin(d.localPosition, box.maxWidth),
                 onTapUp: (_) => _commit(),
-                onTapCancel: _cancel,
+                onTapCancel: _scrub.cancelPreview,
                 child: SizedBox(
                   height: sleeve ? 48 : 44,
                   child: Center(
@@ -229,6 +236,7 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
                           size: Size(box.maxWidth, railHeight),
                           painter: _LinePainter(
                             fraction: _fraction,
+                            gradient: widget.gradient,
                             fill:
                                 sleeve &&
                                     widget.player.duration <= Duration.zero
@@ -284,6 +292,7 @@ class _LinePainter extends CustomPainter {
     required this.fraction,
     required this.fill,
     required this.rail,
+    this.gradient,
     this.legacy,
     this.mark,
     this.engaged = false,
@@ -292,6 +301,7 @@ class _LinePainter extends CustomPainter {
   }) : super(repaint: fraction);
   final ValueNotifier<double> fraction;
   final Color fill, rail;
+  final LinearGradient? gradient;
   final LegacyLyricsLook? legacy;
 
   /// 「字排海报」标尺上的播放头颜色。
@@ -301,6 +311,7 @@ class _LinePainter extends CustomPainter {
   final bool rtl;
   late final _railPaint = Paint()..color = rail;
   late final _fillPaint = Paint()..color = fill;
+  Size? _shaderSize;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -310,6 +321,10 @@ class _LinePainter extends CustomPainter {
     }
     if (legacy != null) {
       _paintLegacy(canvas, size);
+      return;
+    }
+    if (gradient case final ramp?) {
+      _paintGradient(canvas, size, ramp);
       return;
     }
     final r = Radius.circular(size.height / 2);
@@ -322,6 +337,27 @@ class _LinePainter extends CustomPainter {
         ),
         _fillPaint,
       );
+  }
+
+  void _paintGradient(Canvas canvas, Size size, LinearGradient ramp) {
+    if (size.isEmpty) return;
+    if (_shaderSize != size) {
+      _fillPaint.shader = ramp.createShader(Offset.zero & size);
+      _shaderSize = size;
+    }
+    final y = size.height / 2;
+    final extent = (size.height - 10) / 2;
+    final radius = Radius.circular(extent / 2);
+    RRect segment(double end) => RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, y - extent / 2, end, extent),
+      radius,
+    );
+    final x = size.width * fraction.value;
+    canvas.drawRRect(segment(size.width), _railPaint);
+    if (x > 0) canvas.drawRRect(segment(x), _fillPaint);
+    final point = Offset(x, y);
+    canvas.drawCircle(point, y - 1, Paint()..color = const Color(0x35ffffff));
+    canvas.drawCircle(point, y - 4, Paint()..color = Colors.white);
   }
 
   void _paintSleeve(Canvas canvas, Size size, Color face) {
@@ -439,6 +475,7 @@ class _LinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LinePainter old) =>
+      old.gradient != gradient ||
       old.mark != mark ||
       old.fraction != fraction ||
       old.fill != fill ||

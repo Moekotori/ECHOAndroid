@@ -10,6 +10,7 @@ enum LinkCatalogKind {
   songs,
   albums,
   artists,
+  bands,
   folders,
   genres,
   playlists,
@@ -35,6 +36,17 @@ class LinkCatalogEntry {
   final bool canPlay;
   final Map<String, dynamic> metadata;
   bool get mqa => metadata['mqa'] == true;
+  bool get canDownload =>
+      (kind == 'track' || kind == 'song') &&
+      canPlay &&
+      metadata['canDownload'] != false &&
+      // Older players return the entire image for a CUE track. Only accept
+      // it when the server explicitly supports a standalone download.
+      (metadata['canDownload'] == true ||
+          !RegExp(
+            r'^cue(/|$)',
+            caseSensitive: false,
+          ).hasMatch((metadata['codec'] as String? ?? '').trim()));
   String? get playlistItemId => metadata['playlistItemId'] as String?;
   bool get editablePlaylist => metadata['editablePlaylist'] == true;
   bool get manualPlaylistOrder => metadata['manualPlaylistOrder'] == true;
@@ -117,8 +129,9 @@ class LinkAudioStream {
       'audio/x-dsd',
       'audio/x-dff-dst',
       'audio/x-wavpack-dsd',
-    }.contains(mime))
+    }.contains(mime)) {
       return true;
+    }
     final codec = (track['codec'] ?? (track['audio'] as Map?)?['codec']);
     if (codec is! String) return false;
     final label = codec.trim().toLowerCase().replaceFirst('cue/', '');
@@ -173,6 +186,8 @@ class LinkCatalog {
 
   Future<LinkCatalogPage> browse({
     LinkCatalogKind kind = LinkCatalogKind.songs,
+    String bandCategory = '',
+    bool directory = false,
     String query = '',
     String? sort,
     int page = 1,
@@ -188,6 +203,9 @@ class LinkCatalog {
       '$_peer/catalog',
       query: {
         'kind': kind.name,
+        if (kind == LinkCatalogKind.bands && directory) 'directory': '1',
+        if (kind == LinkCatalogKind.bands && bandCategory.isNotEmpty)
+          'bandCategory': bandCategory,
         'page': '$page',
         if (query.isNotEmpty) 'q': query,
         'sort': ?sort,
@@ -245,8 +263,9 @@ class LinkCatalog {
       // Older Players expose original DSD and TTA through the authenticated peer API.
       if (error.status != 415 ||
           error.code != 'unsupported_format' ||
-          (!acceptDsd && !acceptTta))
+          (!acceptDsd && !acceptTta)) {
         rethrow;
+      }
       final original = await stream(
         id,
         sourceRange: sourceRange,

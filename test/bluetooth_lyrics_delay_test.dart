@@ -78,7 +78,7 @@ void main() {
     expect(PlayerController().onBluetoothOutput, isFalse);
   });
 
-  testWidgets('通知和悬浮歌词在间奏和曲尾清屏，重叠时不清掉下一句', (tester) async {
+  testWidgets('间奏与曲尾各发一个空行标记，重叠时不清掉下一句', (tester) async {
     late MockStreamHandlerEventSink sink;
     messenger.setMockMethodCallHandler(playback, (_) async => null);
     messenger.setMockStreamHandler(
@@ -90,8 +90,10 @@ void main() {
       ),
     );
     List<dynamic>? sent;
+    var publications = 0;
     messenger.setMockMethodCallHandler(lyrics, (call) async {
       if (call.method == 'setLyrics') {
+        if ((call.arguments as Map)['trackId'] != null) publications++;
         sent = (call.arguments as Map)['lines'] as List;
       }
       return null;
@@ -103,9 +105,12 @@ void main() {
       player,
       settings,
       (_) async => [
+        LyricLine(ms(0), ''),
         LyricLine(ms(1000), '一', end: ms(1800), translation: 'One'),
         LyricLine(ms(1500), '和', end: ms(2100), background: true),
-        LyricLine(ms(3000), '二', end: ms(5000)),
+        LyricLine(ms(1900), '  '),
+        LyricLine(ms(2200), ''),
+        LyricLine(ms(3000), '二', end: ms(5000), romanization: 'èr'),
         LyricLine(ms(4000), '三', end: ms(5500)),
         LyricLine(ms(5500), ''),
         LyricLine.timed(ms(6000), [LyricWord(ms(6000), '四', end: ms(6400))]),
@@ -147,6 +152,15 @@ void main() {
     ]);
     expect(sent!.map((row) => row['text']), ['一', '', '二', '三', '', '四', '']);
     expect(sent!.first['translation'], 'One');
+    expect(sent![2]['translation'], 'èr');
+    expect(publications, 1);
+    settings.set('miniTranslation', true);
+    player.refreshLyrics('other');
+    await tester.pump();
+    expect(publications, 1);
+    player.refreshLyrics('a');
+    await tester.pump();
+    expect(publications, 2);
   });
 
   testWidgets('通知和悬浮歌词拿到的补偿跟着开关走', (tester) async {

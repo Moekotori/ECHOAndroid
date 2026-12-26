@@ -28,6 +28,17 @@ class LinkDevice {
 
   bool get canControlPlayback => role == LinkRole.player;
 
+  // Older v2 players omitted songTransfers even when the companion API was enabled.
+  bool get canTransferSongs =>
+      canControlPlayback && capabilities['songTransfers'] != false;
+  int get activeZone => capabilities['activeZone'] == 2 ? 2 : 1;
+  List<int> get playbackZones =>
+      canControlPlayback &&
+          capabilities['playbackZones'] is List &&
+          (capabilities['playbackZones'] as List).contains(2)
+      ? const [1, 2]
+      : const [1];
+
   bool get canControlDsp =>
       canControlPlayback &&
       authorization == LinkAuthorization.paired &&
@@ -232,11 +243,25 @@ class CompanionSession implements RemoteSession {
     if ((data['capabilities'] as Map?)?['playbackControl'] != false) {
       throw const LinkException('电脑未声明只读曲库能力');
     }
-    return _device = LinkDevice.fromJson(
-      data,
-      LinkRole.libraryOnly,
-      authorization,
+    return _device = _verified(
+      LinkDevice.fromJson(data, LinkRole.libraryOnly, authorization),
     );
+  }
+
+  LinkDevice _verified(LinkDevice device) {
+    if (target.previousOrigin != null &&
+        (device.id != target.expectedDeviceId ||
+            device.role != target.roleHint)) {
+      throw const LinkException('请重新配对此设备', code: 'identity_mismatch');
+    }
+    return device;
+  }
+
+  Future<bool> commitRelocation(bool Function() current) async {
+    if (_closed || target.previousOrigin == null || _device == null) {
+      return false;
+    }
+    return _transport.commitRelocation(() => !_closed && current());
   }
 
   RemotePlayback _accept(RemotePlayback snapshot) {
@@ -278,8 +303,15 @@ class CompanionSession implements RemoteSession {
       '/echo-link/v$version/status',
       abort: abort,
     );
+    final device = _verified(
+      LinkDevice.fromJson(json, LinkRole.player, authorization),
+    );
+    if (device.activeZone != _transport.activeZone ||
+        !device.playbackZones.contains(_transport.activeZone)) {
+      throw const LinkException('播放区不可用', code: 'zone_unavailable');
+    }
     final snapshot = RemotePlayback.fromStatus(json);
-    _device = LinkDevice.fromJson(json, LinkRole.player, authorization);
+    _device = device;
     if (authorization == LinkAuthorization.legacy) await _transport.remember();
     return _accept(snapshot);
   }
@@ -293,6 +325,37 @@ class CompanionSession implements RemoteSession {
       );
     }
     return device;
+  }
+
+  Future<RemotePlayback> selectZone(int zone) async {
+    final device = await _player();
+    if (!device.playbackZones.contains(zone)) {
+      throw const LinkException('播放区不可用', code: 'zone_unavailable');
+    }
+    if (device.activeZone == zone) return _latest!;
+    final version = device.authorization == LinkAuthorization.paired ? 2 : 1;
+    final json = await _transport.json(
+      'GET',
+      '/echo-link/v$version/status',
+      query: {'zone': '$zone'},
+    );
+    final next = _verified(
+      LinkDevice.fromJson(json, LinkRole.player, device.authorization),
+    );
+    if (_closed ||
+        next.id != device.id ||
+        next.activeZone != zone ||
+        !next.playbackZones.contains(zone)) {
+      throw const LinkException('播放区不可用', code: 'zone_unavailable');
+    }
+    final snapshot = RemotePlayback.fromStatus(json);
+    _stopWatching();
+    _transport.selectZone(zone);
+    _retiredEpochs.clear();
+    _device = next;
+    _latest = snapshot;
+    if (_events.hasListener) _startWatching();
+    return snapshot;
   }
 
   @override
@@ -322,10 +385,25 @@ class CompanionSession implements RemoteSession {
       body: command,
       timeout: LinkTransport.commandTimeout,
     );
-    if (device.authorization == LinkAuthorization.paired) {
-      return _readPlayer(device.authorization);
+    final status = device.authorization == LinkAuthorization.paired
+        ? await _readPlayer(device.authorization)
+        : _accept(RemotePlayback.fromStatus(json));
+    // The command may have succeeded just before a second controller changed the selection.
+    if (command['handoffFrom'] case final Map expected) {
+      final receipt = json['handoffReceipt'];
+      if (receipt is! Map ||
+          status.epoch != expected['epoch'] ||
+          status.currentQueueId == null ||
+          status.playbackId == null ||
+          receipt['queueId'] != status.currentQueueId ||
+          receipt['playbackId'] != status.playbackId) {
+        throw const LinkException(
+          'Handoff selection changed',
+          code: 'stale_queue',
+        );
+      }
     }
-    return _accept(RemotePlayback.fromStatus(json));
+    return status;
   }
 
   Future<RemotePlayback> _action(
@@ -457,17 +535,62 @@ class CompanionSession implements RemoteSession {
     });
   }
 
+  Map<String, Object?> _handoffSnapshot(RemotePlayback from) {
+    if (from.epoch == null ||
+        from.queueRevision == null ||
+        currentDevice?.capabilities['guardedQueueHandoff'] != true) {
+      throw const LinkException(
+        'Missing handoff snapshot',
+        code: 'stale_queue',
+      );
+    }
+    return {
+      'epoch': from.epoch,
+      'revision': from.queueRevision,
+      'currentQueueId': from.currentQueueId,
+      'playbackId': ?from.playbackId,
+      'playing': from.playing,
+    };
+  }
+
+  Future<RemotePlayback> resumeQueueItem(
+    String occurrenceId,
+    RemotePlayback handoffFrom,
+    int positionMs,
+  ) => _companionCommand({
+    'command': 'playQueueItem',
+    'queueId': occurrenceId,
+    'positionMs': positionMs,
+    'handoffFrom': _handoffSnapshot(handoffFrom),
+  });
+
   Future<RemotePlayback> replaceQueue(
     List<String> trackIds, {
     int startIndex = 0,
     int? positionMs,
-  }) => _companionCommand({
-    'command': 'queueReplace',
-    'output': 'pc',
-    'trackIds': List<String>.of(trackIds),
-    'startIndex': startIndex,
-    'positionMs': ?positionMs,
-  });
+    RemotePlayback? handoffFrom,
+  }) {
+    final guarded =
+        handoffFrom != null &&
+        currentDevice?.capabilities['guardedQueueHandoff'] == true;
+    if (guarded &&
+        (handoffFrom.epoch == null ||
+            handoffFrom.queueRevision == null ||
+            positionMs == null)) {
+      throw const LinkException(
+        'Missing handoff snapshot',
+        code: 'stale_queue',
+      );
+    }
+    return _companionCommand({
+      'command': 'queueReplace',
+      'output': 'pc',
+      'trackIds': List<String>.of(trackIds),
+      'startIndex': startIndex,
+      'positionMs': ?positionMs,
+      if (guarded) 'handoffFrom': _handoffSnapshot(handoffFrom),
+    });
+  }
 
   Future<RemotePlayback> handoffToPc(String trackId, int positionMs) =>
       _companionCommand({

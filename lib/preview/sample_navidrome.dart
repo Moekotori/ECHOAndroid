@@ -171,7 +171,7 @@ class SampleNavidrome extends NavidromeLibrary {
   }) async => const NavidromeAccountData([], Duration.zero, 0, null);
 
   @override
-  Future<void> savePlayingQueue(String source) async {}
+  Future<void> savePlayingQueue(String source, {required String revision}) async {}
 
   @override
   Future<void> offline(String source, String key, bool download) async {}

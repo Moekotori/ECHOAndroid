@@ -78,6 +78,7 @@ class LyricLine {
     this.words = const [],
     this.translation,
     this.romanization,
+    this.romanizationWords = const [],
     this.end,
     this.speaker,
     this.background = false,
@@ -91,6 +92,7 @@ class LyricLine {
     this.words, {
     this.translation,
     this.romanization,
+    this.romanizationWords = const [],
     this.end,
     this.speaker,
     this.background = false,
@@ -114,6 +116,7 @@ class LyricLine {
 
   /// 逐字时间，为空表示只有行时间。有值时各词文字按序拼起来等于 [text]。
   final List<LyricWord> words;
+  final List<LyricWord> romanizationWords;
 
   bool get hasWords => words.isNotEmpty;
 
@@ -121,6 +124,7 @@ class LyricLine {
     Duration? at,
     String? translation,
     String? romanization,
+    List<LyricWord>? romanizationWords,
     List<LyricAlternate>? alternates,
   }) => LyricLine(
     at ?? this.at,
@@ -133,7 +137,33 @@ class LyricLine {
     alternates: alternates ?? this.alternates,
     translation: translation ?? this.translation,
     romanization: romanization ?? this.romanization,
+    romanizationWords: romanizationWords ?? this.romanizationWords,
   );
+
+  LyricLine retimed(Duration Function(Duration) shift) {
+    List<LyricWord> move(List<LyricWord> values) => [
+      for (final word in values)
+        LyricWord(
+          shift(word.start),
+          word.text,
+          end: word.end == null ? null : shift(word.end!),
+        ),
+    ];
+    if (at.isNegative) return this;
+    return LyricLine(
+      shift(at),
+      text,
+      sourceAt: sourceAt ?? at,
+      alternates: alternates,
+      end: end == null ? null : shift(end!),
+      speaker: speaker,
+      background: background,
+      translation: translation,
+      romanization: romanization,
+      words: move(words),
+      romanizationWords: move(romanizationWords),
+    );
+  }
 
   /// 去掉翻译或注音（含同类的 [alternates]），其余不变。
   LyricLine withoutCompanions({
@@ -156,6 +186,7 @@ class LyricLine {
     ],
     translation: translation ? null : this.translation,
     romanization: romanization ? null : this.romanization,
+    romanizationWords: romanization ? const [] : romanizationWords,
   );
 
   String? translationFor(String language) {
@@ -175,6 +206,18 @@ class LyricLine {
       if (exact != null || base != null) return (exact ?? base)!.text;
     }
     return translation ?? translations.firstOrNull?.text;
+  }
+
+  /// 双行显示时优先使用所选语言的译文，缺失或与原文重复时再用注音。
+  String? secondaryCaption(String language) {
+    final original = text.trim();
+    for (final value in [translationFor(language), pronunciation]) {
+      final candidate = value?.trim();
+      if (candidate != null && candidate.isNotEmpty && candidate != original) {
+        return candidate;
+      }
+    }
+    return null;
   }
 
   String? get pronunciation =>
@@ -232,7 +275,12 @@ class LyricLine {
   ///
   /// [lineEnd] 是下一行的开始时间，用来补最后一个词缺省的结束时间。
   /// 按 UTF-16 下标计，与 `TextPainter` 的光标位置一致。
-  double sungChars(Duration p, {Duration? lineEnd}) {
+  double sungChars(Duration p, {Duration? lineEnd}) =>
+      _progress(words, p, lineEnd);
+  double pronouncedChars(Duration p, {Duration? lineEnd}) =>
+      _progress(romanizationWords, p, lineEnd);
+
+  double _progress(List<LyricWord> words, Duration p, Duration? lineEnd) {
     var done = 0;
     for (var i = 0; i < words.length; i++) {
       final w = words[i];

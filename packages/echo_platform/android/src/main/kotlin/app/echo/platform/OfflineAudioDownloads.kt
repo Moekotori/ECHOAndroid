@@ -49,11 +49,14 @@ internal class OfflineAudioDownloads(
     private val index = OfflineAudioIndex(context)
 
     suspend fun download(source: String, key: String, name: String) = withContext(Dispatchers.IO) {
-        val input = CloudMediaDataSource(context, MobileCloudLibrary.get(context))
+        val cue = CloudCueKey.parse(key)
+        val wave = cue?.let { app.echo.android.playback.EchoCueWave.render(context, it.uri(source)) }
+        val input: androidx.media3.datasource.DataSource = if (wave == null) CloudMediaDataSource(context, MobileCloudLibrary.get(context))
+            else androidx.media3.datasource.FileDataSource()
         try {
-            val length = input.open(DataSpec(Uri.parse(cloudMediaUri(source, key))))
+            val length = input.open(DataSpec(if (wave == null) Uri.parse(cloudMediaUri(source, key)) else Uri.fromFile(wave)))
             if (length <= 0) throw LibraryFailure("offlineUnknownSize", "The server did not provide the audio size")
-            val safeName = name.map { if (it.isISOControl() || it in "/\\:*?\"<>|") '_' else it }.joinToString("")
+            val safeName = if (cue != null) movementName(cue.number, name.substringBeforeLast('.')) else name.map { if (it.isISOControl() || it in "/\\:*?\"<>|") '_' else it }.joinToString("")
             files.begin(safeName, length).use { pending ->
                 val buffer = ByteArray(SONG_CHUNK_BYTES)
                 var remaining = length

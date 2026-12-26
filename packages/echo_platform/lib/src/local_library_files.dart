@@ -143,16 +143,75 @@ final class LocalLibraryFiles {
     ];
   }
 
+  Future<LocalLyricsPreview?> openedLyrics(String trackId) async {
+    final response = await _channel.invokeMapMethod<Object?, Object?>(
+      'openedLyrics',
+      {'trackId': trackId},
+    );
+    return response == null ? null : LocalLyricsPreview.fromMap(response);
+  }
+
+  Future<bool?> cueAssignment(String id) =>
+      _channel.invokeMethod<bool>('cueAssignment', {'trackId': id});
+  Future<({String token, String audio, List<String> tracks})?> chooseCue(
+    String id,
+  ) async {
+    final result = await _channel.invokeMapMethod<Object?, Object?>(
+      'chooseCue',
+      {'trackId': id},
+    );
+    if (result == null) return null;
+    return (
+      token: result['token'] as String,
+      audio: result['audio'] as String,
+      tracks: (result['tracks'] as List).cast<String>(),
+    );
+  }
+
+  Future<void> assignCue(String id, String? token) =>
+      _channel.invokeMethod<void>(token == null ? 'clearCue' : 'assignCue', {
+        'trackId': id,
+        'token': ?token,
+      });
+
+  Future<List<(int, int)>> cueChapters(String trackId) async {
+    final values = await _channel.invokeListMethod<Object?>('cueChapters', {
+      'trackId': trackId,
+    });
+    return [
+      for (final row in values ?? const [])
+        if (row case {'index': final int index, 'positionMs': final int ms})
+          (index, ms),
+    ];
+  }
+
+  Future<int?> lyricsFolder(String action) => action == 'choose'
+      ? _channel.invokeMethod<int>('chooseLyricsFolder')
+      : _channel.invokeMethod<int>('lyricsFolder', {'action': action});
+
+  Future<LocalLyricsPreview?> previewDiscLyrics(
+    String id,
+    LocalLyricsDocument document,
+  ) async {
+    final found = await _channel.invokeMapMethod<Object?, Object?>(
+      'previewDiscLyrics',
+      {'trackId': id, 'text': document.text, 'fileName': document.name},
+    );
+    return found == null ? null : LocalLyricsPreview.fromMap(found);
+  }
+
   Future<void> saveLyricsSelection(
     String trackId,
     String text,
     String? fileName, {
     bool edited = false,
+    bool? wholeFile,
   }) => _channel.invokeMethod<void>('saveLyricsSelection', {
     'trackId': trackId,
     'text': text,
     'fileName': fileName,
     if (edited) 'edited': true,
+    'wholeFile': ?wholeFile,
   });
 
   Future<bool> hasPreviousLyrics(String trackId) async =>

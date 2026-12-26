@@ -88,12 +88,17 @@ class _AboutHeroState extends State<AboutHero> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
     if (Motion.reduced(context)) {
+      _started = true;
       _c.value = 1;
       _intro = false;
+      _pulsing = false;
+      _pulse.reset();
+    } else if (_started) {
+      _syncPulse();
     } else {
+      _started = true;
+      _c.duration = Motion.of(context, const Duration(milliseconds: 1900));
       _c.forward().whenComplete(() {
         if (!mounted) return;
         setState(() => _intro = false);

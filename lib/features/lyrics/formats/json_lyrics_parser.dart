@@ -6,13 +6,14 @@ import '../lyric_line.dart';
 import '../lyric_sidecars.dart';
 import 'lyrics_markup.dart';
 import 'parsed_lyrics.dart';
+import 'segmented_caption.dart';
 
 /// JSON 歌词：带 `lines` 数组的行列表（ECHO 导出、逐字 `words`），或网易云、LRCLIB
 /// 一类接口返回的外壳（`lrc`/`yrc`/`syncedLyrics`/`plainLyrics`，翻译在 `tlyric`）。
 /// 移植自 ECHOAndroid `EchoJsonLyricsParser`（AGPL-3.0）。
 abstract final class JsonLyricsParser {
   static final _key = RegExp(
-    r'"(?:lines|lyrics|lrc|yrc|qrc|syncedLyrics|plainLyrics)"\s*:',
+    r'"(?:lines|lyrics|lrc|yrc|qrc|syncedLyrics|plainLyrics|events|body)"\s*:',
   );
 
   static final _array = RegExp(r'^\[\s*\{');
@@ -58,10 +59,53 @@ abstract final class JsonLyricsParser {
     if (root is! Map) {
       throw const LyricsFormatException(LyricsFormat.json, 'Not an object');
     }
+    if (root['lines'] == null && root['lyrics'] == null) {
+      if (root['events'] case final List rows) {
+        final lines = <LyricLine>[];
+        for (final event in rows.take(10000)) {
+          if (event case {'tStartMs': final num at, 'segs': final List parts}) {
+            if (!at.isFinite || parts.length > 2000) continue;
+            final line = segmentedCaption(
+              at.round(),
+              _ms(event, const ['dDurationMs']),
+              [
+                for (final part in parts)
+                  if (part case {'utf8': final String text})
+                    (text, _ms(part, const ['tOffsetMs'])),
+              ],
+            );
+            if (line != null) lines.add(line);
+          }
+        }
+        mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
+        return ParsedLyrics(format: LyricsFormat.json3, lines: lines);
+      }
+      if (root['body'] case final List rows) {
+        final lines = [
+          for (final entry in rows.take(10000))
+            if (entry case {
+              'from': final num start,
+              'to': final num end,
+              'content': final String value,
+            })
+              if (start >= 0 && end > start && end <= 360000)
+                LyricLine(
+                  ms((start * 1000).round()),
+                  value,
+                  end: ms((end * 1000).round()),
+                ),
+        ];
+        mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
+        return ParsedLyrics(format: LyricsFormat.bcc, lines: lines);
+      }
+    }
     final payload = root['lyrics'] is Map ? root['lyrics'] as Map : root;
     final rowData = payload['lines'] ?? payload['lyrics'];
-    if (rowData case final List rows) {
-      final offset = _ms(payload, const ['offsetMs'], signed: true) ?? 0;
+    if (rowData case final List rows when rows.isNotEmpty) {
+      final value = _ms(payload, const ['offsetMs'], signed: true) ?? 0;
+      final offset = root['schema'] == 'echo.lyrics' && root['version'] == 1
+          ? -value
+          : value;
       final lines = _rows(rows, offset);
       if (lines.isEmpty || lines.any((line) => !line.at.isNegative)) {
         for (var i = 0; i < lines.length; i++) {
@@ -108,6 +152,9 @@ abstract final class JsonLyricsParser {
       untimed ??= parsed;
     }
     primary ??= embedded('plainLyrics') ?? untimed;
+    if (primary == null && rowData is List && rowData.isEmpty) {
+      return const ParsedLyrics.empty();
+    }
     if (primary == null) {
       throw const LyricsFormatException(
         LyricsFormat.json,
@@ -150,8 +197,8 @@ abstract final class JsonLyricsParser {
     Duration time(int value) => ms(value + offset);
     LyricLine? add(Map row, {bool background = false, LyricLine? parent}) {
       if (lines.length == 10000) return null;
-      final words = <LyricWord>[
-        if (row['words'] case final List ws)
+      List<LyricWord> wordsFor(String key) => <LyricWord>[
+        if (row[key] case final List ws)
           for (final w in ws.take(1024))
             if (w is Map)
               if (_ms(w, const ['startMs', 'start', 'startTimeMs', 'start_ms'])
@@ -171,6 +218,7 @@ abstract final class JsonLyricsParser {
                     },
                   ),
       ];
+      final words = wordsFor('words');
       final text = switch (row['text']) {
         final String t when t.trim().isNotEmpty => t,
         _ =>
@@ -221,6 +269,10 @@ abstract final class JsonLyricsParser {
             row['isBackground'] == true,
         translation: translation,
         romanization: romanization,
+        romanizationWords: LyricWord.alignToText(
+          romanization ?? '',
+          wordsFor('romanizationWords'),
+        ),
         alternates: alternates,
       );
       lines.add(line);

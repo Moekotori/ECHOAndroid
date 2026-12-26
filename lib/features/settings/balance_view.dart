@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import 'equalizer_presets.dart';
@@ -125,7 +125,7 @@ class _BalanceTrackState extends State<_BalanceTrack> {
     v = (v * 100).round() / 100;
     final old = s.number(_key);
     if (v == old) return;
-    if (v == 0 && s.flag('haptics')) HapticFeedback.selectionClick();
+    if (v == 0 && s.flag('haptics')) EchoHaptics.selectionClick(context);
     s.set(_key, v);
   }
 

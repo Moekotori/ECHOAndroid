@@ -61,11 +61,12 @@ internal class CloudGoogleDrive(context: Context) {
             val mime = item.getString("mimeType")
             when {
                 mime == "application/vnd.google-apps.folder" -> CloudEntry.folder(id, name)
-                item.optJSONObject("capabilities")?.optBoolean("canDownload") == true -> CloudEntry.audio(id, name, mime)
+                item.optJSONObject("capabilities")?.optBoolean("canDownload") == true -> CloudEntry.sibling(id, name, mime)
                 else -> null
             }
         }
-        return CloudDirectory(entries, result.optString("nextPageToken").takeIf(String::isNotEmpty))
+        return CloudDirectory(entries.filterNot { it.companionFile },
+            result.optString("nextPageToken").takeIf(String::isNotEmpty), entries)
     }
 
     suspend fun stream(account: String, id: String): CloudStream {

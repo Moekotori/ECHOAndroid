@@ -47,6 +47,9 @@ void main() {
     WidgetTester t, {
     required int count,
     List<String>? calls,
+    bool? Function()? needsSettings,
+    bool Function()? hasAccess,
+    bool chooseFolder = false,
   }) async {
     await size(t);
     final m = t.binding.defaultBinaryMessenger;
@@ -81,10 +84,40 @@ void main() {
           ],
         };
       }
+      if (c.method == 'selectFolder' && chooseFolder) {
+        return {
+          'token': 'fixture',
+          'id': 'selected',
+          'rules': {'watch': true},
+        };
+      }
+      if (c.method == 'confirmFolder') {
+        expect(c.arguments['token'], 'fixture');
+        return {};
+      }
+      if (c.method == 'startScan' ||
+          c.method == 'scanLibrary' && hasAccess?.call() == true) {
+        if (c.method == 'startScan') {
+          expect(c.arguments['folderId'], 'selected');
+        }
+        return {
+          'id': 'scan',
+          'phase': 'preparing',
+          'scannedCount': 0,
+          'insertedCount': 0,
+          'updatedCount': 0,
+          'deletedCount': 0,
+          'skippedCount': 0,
+          'unmatchedCueCount': 0,
+        };
+      }
       if (c.method == 'scanLibrary') {
         throw PlatformException(code: 'audioPermission');
       }
       if (c.method == 'requestAudioAccess') return false;
+      if (c.method == 'audioNeedsSettingsAfterDenial') {
+        return needsSettings?.call();
+      }
       if (c.method == 'readTrackTags') {
         return {
           'title': 'Song',
@@ -96,7 +129,7 @@ void main() {
       if (c.method == 'saveTrackTags' && c.arguments['trackId'] == 's1') {
         throw PlatformException(code: 'permissionDenied');
       }
-      if (c.method == 'hasAudioAccess') return true;
+      if (c.method == 'hasAudioAccess') return hasAccess?.call() ?? true;
       if (c.method == 'searchTrackWindow') {
         return {'tracks': [], 'totalCount': 0};
       }
@@ -147,27 +180,75 @@ void main() {
 
   testWidgets('拒绝后重新申请音乐权限，系统设置返回后重启扫描', (t) async {
     final calls = <String>[];
+    var settings = false;
+    var allowed = false;
+    await library(
+      t,
+      count: 0,
+      calls: calls,
+      needsSettings: () => settings,
+      hasAccess: () => allowed,
+    );
+    await t.tap(find.text('扫描本机音乐'));
+    await t.pumpAndSettle();
+    expect(find.text('只选一个文件夹'), findsOneWidget);
+    expect(find.text('去设置授权'), findsNothing);
+    expect(find.text('打开设置'), findsNothing);
+    calls.clear();
+    settings = true;
+    await t.tap(find.text('允许访问手机音乐'));
+    await t.pumpAndSettle();
+    expect(calls, [
+      'scanLibrary',
+      'requestAudioAccess',
+      'audioNeedsSettingsAfterDenial',
+    ]);
+    expect(find.text('允许访问手机音乐'), findsNothing);
+    expect(find.text('只选一个文件夹'), findsOneWidget);
+    for (final grant in [false, true]) {
+      allowed = grant;
+      calls.clear();
+      await t.tap(find.text('去设置授权'));
+      await t.pumpAndSettle();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(calls, [
+        'openAppPermissions',
+        'hasAudioAccess',
+        if (grant) 'scanLibrary',
+      ]);
+    }
+  });
+
+  testWidgets('仅扫描所选文件夹，不会再次请求系统音乐权限', (t) async {
+    final calls = <String>[];
+    await library(
+      t,
+      count: 0,
+      calls: calls,
+      needsSettings: () => true,
+      chooseFolder: true,
+    );
+    await t.tap(find.text('扫描本机音乐'));
+    await t.pumpAndSettle();
+    calls.clear();
+    await t.tap(find.text('只选一个文件夹'));
+    await t.pumpAndSettle();
+    expect(calls, ['selectFolder', 'confirmFolder', 'startScan']);
+  });
+
+  testWidgets('旧版宿主保留设置入口，选文件夹取消后不申请全库权限', (t) async {
+    final calls = <String>[];
     await library(t, count: 0, calls: calls);
     await t.tap(find.text('扫描本机音乐'));
     await t.pumpAndSettle();
-    expect(find.text('选择目录'), findsOneWidget);
     expect(find.text('打开设置'), findsOneWidget);
     calls.clear();
-    await t.tap(find.text('授权并扫描'));
+    await t.tap(find.text('只选一个文件夹'));
     await t.pumpAndSettle();
-    expect(calls, ['scanLibrary', 'requestAudioAccess']);
-    calls.clear();
-    await t.tap(find.text('打开设置'));
-    await t.pumpAndSettle();
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await t.pumpAndSettle();
-    expect(calls, [
-      'openAppPermissions',
-      'hasAudioAccess',
-      'scanLibrary',
-      'requestAudioAccess',
-    ]);
+    expect(calls, ['selectFolder']);
+    expect(find.text('允许访问手机音乐'), findsOneWidget);
   });
 
   testWidgets('跨曲库搜索带入关键词并清除旧类别，返回保留原搜索', (t) async {
@@ -567,6 +648,39 @@ void main() {
     await t.tap(find.widgetWithText(ListTile, 'MyGO'));
     await step(t);
     expect(remote.remoteMode, true);
+  });
+
+  testWidgets('首次切换提示长按，播放设置也能直接切到单曲循环', (t) async {
+    await preview(t);
+    await t.tap(find.byType(MiniPlayer));
+    await step(t);
+    await step(t);
+    await t.tap(find.bySemanticsLabel('播放方式：列表循环'));
+    await step(t);
+    expect(find.text('长按可直接选择'), findsOneWidget);
+    await t.pump(const Duration(seconds: 3));
+    await step(t);
+    await t.tap(find.bySemanticsLabel('播放方式：本地智能电台'));
+    await step(t);
+    expect(find.text('长按可直接选择'), findsNothing);
+    await t.tap(find.bySemanticsLabel('播放设置'));
+    await step(t);
+    expect(find.text('随机播放规则'), findsOneWidget);
+    final mode = find.text('播放方式');
+    await t.ensureVisible(mode);
+    await t.tap(mode);
+    await step(t);
+    await t.tap(find.text('单曲循环').last);
+    await step(t);
+    expect(PlayerScope.read(t.element(mode)).playMode, PlayMode.loopOne);
+    expect(find.text('单曲循环'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await step(t);
+    await t.longPress(find.bySemanticsLabel('播放方式：单曲循环'));
+    await step(t);
+    await t.tap(find.text('列表循环').last);
+    await step(t);
+    expect(find.bySemanticsLabel('播放方式：列表循环'), findsOneWidget);
   });
 
   testWidgets('首次播放手势说明可打开，之后可从播放设置查看', (t) async {

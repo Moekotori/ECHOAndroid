@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/action_sheet.dart';
+import '../../design/page_memory.dart';
+import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import 'player_controller.dart';
 
@@ -12,10 +14,36 @@ IconData playModeIcon(PlayMode mode) => switch (mode) {
   PlayMode.smartRadio => Icons.sensors_rounded,
 };
 
+const _hintKey = 'player/play-mode-hold-shown';
+
+void cyclePlayMode(
+  BuildContext context,
+  PlayerController player, {
+  VoidCallback? onHint,
+}) {
+  if (player.isRadio || player.isPodcast) return;
+  player.playMode = player.nextPlayMode;
+  final memory = PageMemory.maybeOf(context);
+  if (memory == null || memory.read<bool>(_hintKey) == true) return;
+  if (onHint != null) {
+    onHint();
+  } else {
+    if (context.findAncestorWidgetOfExactType<ToastHost>() == null) return;
+    showEchoToast(
+      context,
+      context.l10n.choosePlayModeHint,
+      icon: Icons.touch_app_outlined,
+    );
+  }
+  memory.write(_hintKey, true);
+}
+
 Future<void> showPlayModeSheet(
   BuildContext context,
   PlayerController player,
 ) async {
+  if (player.isRadio || player.isPodcast) return;
+  PageMemory.maybeOf(context)?.write(_hintKey, true);
   final l10n = context.l10n;
   final current = player.playMode;
   final selected = await showActionSheet<PlayMode>(
@@ -31,5 +59,10 @@ Future<void> showPlayModeSheet(
           ),
     ],
   );
-  if (context.mounted && selected != null) player.playMode = selected;
+  if (context.mounted &&
+      selected != null &&
+      !player.isRadio &&
+      !player.isPodcast) {
+    player.playMode = selected;
+  }
 }

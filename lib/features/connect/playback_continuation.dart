@@ -92,22 +92,26 @@ Future<RemotePlayback> continueOnPc(
       code: 'mobileTrackFromAnotherSource',
     );
   }
-  return session.handoffToPc(
-    id,
-    _resumePosition(
-      phone.position.inMilliseconds,
-      phone.duration.inMilliseconds,
-    ),
+  final position = _resumePosition(
+    phone.position.inMilliseconds,
+    phone.duration.inMilliseconds,
   );
+  if (session.currentDevice?.capabilities['guardedQueueHandoff'] == true) {
+    return session.replaceQueue(
+      [id],
+      positionMs: position,
+      handoffFrom: current,
+    );
+  }
+  return session.handoffToPc(id, position);
 }
 
-const _windowSize = 16;
 const _queueChanged = LinkException(
   'The source queue changed',
   code: 'mobileTrackChanged',
 );
 
-/// Preserves positions and duplicate entries. The grants are fetched per track ID.
+/// Install the current selection first, then continue the same queue in pages.
 Future<RemotePlayback> handoffQueueToPhone(
   CompanionSession session,
   PlayerController phone,
@@ -120,18 +124,48 @@ Future<RemotePlayback> handoffQueueToPhone(
   }
   final phoneBefore = phone.nativeState.queueRevision;
   final device = session.currentDevice!;
-  final window = await _pcWindow(session, source);
+  final occurrence = source.currentQueueId!;
+  final ordinal = int.tryParse(occurrence.split(':').last);
+  final first = await session.queue();
   if (!isCurrent()) return source;
-  final byId = <String, LocalLinkTrack>{};
-  for (var offset = 0; offset < window.length; offset += 4) {
-    if (!isCurrent()) return source;
-    await Future.wait(
-      window.skip(offset).take(4).map((entry) async {
-        final track = await grantPcTrack(session, device, entry);
-        byId[entry.id] = track;
-      }),
-    );
+  if (first.pageSize <= 0 ||
+      ordinal == null ||
+      ordinal < 1 ||
+      ordinal > first.total ||
+      first.currentOccurrenceId != occurrence ||
+      source.queueRevision != null && source.queueRevision != first.revision) {
+    throw _queueChanged;
   }
+  final pageNumber = (ordinal - 1) ~/ first.pageSize + 1;
+  final page = pageNumber == first.page
+      ? first
+      : await session.queue(page: pageNumber);
+  if (!isCurrent()) return source;
+  final start = (ordinal - 1) % first.pageSize;
+  final row = page.items.elementAtOrNull(start);
+  if (page.page != pageNumber ||
+      page.pageSize != first.pageSize ||
+      page.currentOccurrenceId != occurrence ||
+      page.revision != first.revision ||
+      row == null ||
+      row.occurrenceId != occurrence ||
+      row.trackId != source.trackId) {
+    throw _queueChanged;
+  }
+  // Only the selected item must be playable before the phone can take over.
+  final initial = await grantPcTrack(session, device, _entry(row));
+  if (!isCurrent()) return source;
+  final cursor = <String, Object?>{
+    'kind': 'handoff',
+    'sourceKey': initial.sourceKey,
+    'zone': device.activeZone,
+    'revision': first.revision,
+    'prefix': occurrence.split(':').first,
+    'pageSize': first.pageSize,
+    'total': first.total,
+    'offset': ordinal,
+  };
+
   final latest = await session.read();
   if (!isCurrent()) return latest;
   if (!_samePlayback(source, latest) ||
@@ -139,9 +173,10 @@ Future<RemotePlayback> handoffQueueToPhone(
       phone.nativeState.queueRevision != phoneBefore) {
     throw _queueChanged;
   }
-  final tracks = [for (final row in window) byId[row.id]!];
   await const LocalPlaybackQueue().playLinkHandoff(
-    tracks,
+    [initial],
+    sourceQueueId: occurrence,
+    continuation: ordinal < first.total ? cursor : null,
     positionMs: _resumePosition(latest.positionMs, latest.durationMs),
     playing: latest.playing,
     order: latest.playbackOrder ?? 'sequential',
@@ -153,8 +188,8 @@ Future<RemotePlayback> handoffQueueToPhone(
     matches: (state) =>
         state.queueRevision != phoneBefore &&
         state.queueIndex == 0 &&
-        state.linkTrackId == tracks.first.trackId &&
-        state.linkSourceKey == tracks.first.sourceKey &&
+        state.linkTrackId == initial.trackId &&
+        state.linkSourceKey == initial.sourceKey &&
         !state.buffering &&
         (!latest.playing || state.playing),
   );
@@ -172,53 +207,105 @@ Future<RemotePlayback> handoffQueueToPhone(
   }
 }
 
-Future<List<LinkCatalogEntry>> _pcWindow(
+LinkCatalogEntry _entry(LinkQueueItem item) => LinkCatalogEntry.fromJson({
+  'id': item.trackId,
+  'title': item.title,
+  'subtitle': item.artist,
+  'kind': 'track',
+  'canPlay': true,
+});
+
+/// Called by the native playback queue near its end, even after closing the
+/// device page. Never append items from a later revision or a different zone.
+Future<Map<String, Object?>> loadHandoffPage(
   CompanionSession session,
-  RemotePlayback source,
-) async {
-  final first = await session.queue();
-  final occurrence = source.currentQueueId!;
-  final ordinal = int.tryParse(occurrence.split(':').last);
-  if (source.queueRevision != null && first.revision != source.queueRevision ||
-      first.currentOccurrenceId != occurrence ||
-      ordinal == null ||
-      ordinal <= 0 ||
-      first.pageSize <= 0) {
+  Map<Object?, Object?> cursor,
+  bool Function() current, {
+  void Function()? onPartial,
+}) async {
+  final device = session.currentDevice;
+  final pageSize = cursor['pageSize'] as int;
+  final total = cursor['total'] as int;
+  var offset = cursor['offset'] as int;
+  if (device == null || pageSize <= 0 || offset < 0 || offset >= total) {
     throw _queueChanged;
   }
-  final startPage = (ordinal - 1) ~/ first.pageSize + 1;
-  final rows = <LinkQueueItem>[];
-  for (var p = startPage; rows.length < _windowSize; p++) {
-    final page = p == first.page ? first : await session.queue(page: p);
-    if (page.revision != first.revision ||
-        page.currentOccurrenceId != occurrence ||
-        page.page != p ||
-        page.pageSize != first.pageSize) {
+  void check() {
+    final active = session.currentDevice;
+    if (!current() ||
+        active == null ||
+        active.activeZone != cursor['zone'] ||
+        linkPlaybackSourceKey(session, active) != cursor['sourceKey']) {
       throw _queueChanged;
     }
-    if (p == startPage) {
-      final index = page.items.indexWhere(
-        (item) => item.occurrenceId == occurrence,
-      );
-      if (index < 0 || page.items[index].trackId != source.trackId) {
+  }
+
+  final tracks = <Map<String, Object?>>[];
+  var skipped = false;
+  final grants = <String, Future<LocalLinkTrack?>>{};
+  Future<LocalLinkTrack?> grant(LinkQueueItem item) async {
+    // Only positive local catalogue IDs support stream grants. Other sources
+    // remain in the computer's original queue, including duplicate entries.
+    if ((int.tryParse(item.trackId) ?? 0) <= 0) return null;
+    try {
+      return await grantPcTrack(session, device, _entry(item));
+    } on LinkException catch (error) {
+      if (const [400, 404, 415, 422].contains(error.status)) return null;
+      rethrow;
+    }
+  }
+
+  while (offset < total && tracks.isEmpty) {
+    check();
+    final pageNumber = offset ~/ pageSize + 1;
+    final page = await session.queue(page: pageNumber);
+    check();
+    if (page.revision != cursor['revision'] ||
+        page.page != pageNumber ||
+        page.pageSize != pageSize ||
+        page.total != total ||
+        page.items.length !=
+            (total - (pageNumber - 1) * pageSize).clamp(0, pageSize)) {
+      throw _queueChanged;
+    }
+    var index = offset % pageSize;
+    while (index < page.items.length && tracks.length < 12) {
+      final count = (12 - tracks.length).clamp(1, 4);
+      final rows = page.items.skip(index).take(count).toList();
+      if (rows.any(
+        (row) => row.occurrenceId != '${cursor['prefix']}:${row.index + 1}',
+      )) {
         throw _queueChanged;
       }
-      rows.addAll(page.items.skip(index));
-    } else {
-      rows.addAll(page.items);
+      final batch = await Future.wait([
+        for (final row in rows)
+          grants.putIfAbsent(row.trackId, () => grant(row)),
+      ]);
+      check();
+      for (final (i, track) in batch.indexed) {
+        if (track == null) {
+          skipped = true;
+          continue;
+        }
+        tracks.add({
+          ...track.playbackArguments,
+          'sourceQueueId': rows[i].occurrenceId,
+        });
+      }
+      index += rows.length;
+      offset += rows.length;
     }
-    if (page.page * page.pageSize >= page.total || page.items.isEmpty) break;
   }
-  return [
-    for (final item in rows.take(_windowSize))
-      LinkCatalogEntry.fromJson({
-        'id': item.trackId,
-        'title': item.title,
-        'subtitle': item.artist,
-        'kind': 'track',
-        'canPlay': true,
-      }),
-  ];
+  if (skipped && cursor['notified'] != true) onPartial?.call();
+  return {
+    'tracks': tracks,
+    if (offset < total)
+      'continuation': {
+        ...cursor.cast<String, Object?>(),
+        'offset': offset,
+        if (skipped) 'notified': true,
+      },
+  };
 }
 
 Future<void> _waitForPhone(
@@ -254,8 +341,9 @@ Future<void> _waitForPhone(
 Future<RemotePlayback> handoffQueueToPc(
   CompanionSession session,
   PlayerController phone,
-  bool Function() isCurrent,
-) async {
+  bool Function() isCurrent, {
+  void Function()? onPartial,
+}) async {
   final target = await session.read();
   if (!isCurrent()) return target;
   final current = phone.nativeState;
@@ -271,41 +359,61 @@ Future<RemotePlayback> handoffQueueToPc(
       code: 'mobileTrackFromAnotherSource',
     );
   }
-  if (!current.playing) return continueOnPc(session, phone, isCurrent);
-  final ids = await const LocalPlaybackQueue().linkHandoffWindow(
+  // The user explicitly asked to resume on PC, even if the phone is paused.
+  final guarded =
+      session.currentDevice?.capabilities['guardedQueueHandoff'] == true;
+  final window = await const LocalPlaybackQueue().linkHandoffWindow(
     revision: current.queueRevision,
     index: index,
     source: source,
   );
   if (!isCurrent()) return target;
   final now = phone.nativeState;
-  if (ids.isEmpty ||
-      ids.first != current.linkTrackId ||
+  if (window.ids.elementAtOrNull(window.startIndex) != current.linkTrackId ||
       now.queueRevision != current.queueRevision ||
       now.queueIndex != index ||
       now.trackId != id ||
-      !now.playing) {
+      now.playing != current.playing) {
     throw _queueChanged;
   }
-  var response = await session.replaceQueue(
-    ids,
-    positionMs: _resumePosition(
-      phone.position.inMilliseconds,
-      phone.duration.inMilliseconds,
-    ),
+  final position = _resumePosition(
+    phone.position.inMilliseconds,
+    phone.duration.inMilliseconds,
   );
+  final original = guarded ? window.sourceQueueId : null;
+  if (original != null &&
+      original.split(':').first !=
+          "${target.epoch?.replaceAll('-', '')}.${target.queueRevision}") {
+    throw _queueChanged;
+  }
+  var response = original != null
+      ? await session.resumeQueueItem(original, target, position)
+      : await session.replaceQueue(
+          window.ids,
+          startIndex: window.startIndex,
+          handoffFrom: target,
+          positionMs: position,
+        );
   if (!isCurrent()) return response;
+  final selectedPlaybackId = response.playbackId;
   int? confirmedRevision;
   String? confirmedOccurrence;
   for (var i = 0; i <= 16; i++) {
     if (!isCurrent()) return response;
+    if (guarded &&
+        (response.epoch != target.epoch ||
+            response.playbackId != selectedPlaybackId)) {
+      throw _queueChanged;
+    }
     final revision = response.queueRevision;
     final occurrence = response.currentQueueId;
     final installed =
         revision != null &&
-        revision != target.queueRevision &&
+        (original == null
+            ? revision != target.queueRevision
+            : occurrence == original) &&
         occurrence != null &&
-        response.trackId == ids.first;
+        response.trackId == current.linkTrackId;
     if (confirmedRevision != null &&
         (!installed ||
             revision != confirmedRevision ||
@@ -323,7 +431,7 @@ Future<RemotePlayback> handoffQueueToPc(
     response = await session.read();
   }
   if (!response.playing ||
-      response.trackId != ids.first ||
+      response.trackId != current.linkTrackId ||
       confirmedRevision == null) {
     throw const LinkException(
       'The target did not start playing',
@@ -331,11 +439,21 @@ Future<RemotePlayback> handoffQueueToPc(
     );
   }
   if (!isCurrent()) return response;
-  await const LocalPlaybackQueue().pauseHandoff(
-    revision: current.queueRevision,
-    index: index,
-    trackId: id,
-  );
+  if (original == null && window.partial) onPartial?.call();
+  final latest = phone.nativeState;
+  if (latest.queueRevision != current.queueRevision ||
+      latest.queueIndex != index ||
+      latest.trackId != id ||
+      latest.playing != current.playing) {
+    throw _queueChanged;
+  }
+  if (current.playing) {
+    await const LocalPlaybackQueue().pauseHandoff(
+      revision: current.queueRevision,
+      index: index,
+      trackId: id,
+    );
+  }
   final device = session.currentDevice!;
   if (!isCurrent()) return response;
   if (device.supportsPlaybackAction('setPlaybackOrder')) {
@@ -349,6 +467,7 @@ Future<RemotePlayback> handoffQueueToPc(
     };
     response = await session.setPlaybackOrder(mode);
   }
+  if (guarded && response.playbackId != selectedPlaybackId) throw _queueChanged;
   if (isCurrent() && device.supportsPlaybackAction('setPlaybackRate')) {
     response = await session.setPlaybackRate(current.speed.clamp(.5, 2.0));
   }

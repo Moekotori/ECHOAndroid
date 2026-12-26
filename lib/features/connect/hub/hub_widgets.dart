@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../design/colors.dart';
 import '../../../design/press_highlight.dart';
 import '../../../design/pressable.dart';
+import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../../../design/glass.dart';
 
 /// 互联页共用的分区、卡片、行和小标签。
@@ -325,24 +327,12 @@ class StatusDot extends StatefulWidget {
   State<StatusDot> createState() => _StatusDotState();
 }
 
-class _StatusDotState extends State<StatusDot>
-    with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  );
+class _StatusDotState extends State<StatusDot> with VisualTicks, VisualLoop {
+  @override
+  Duration get cycle => const Duration(milliseconds: 1600);
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.pulse) _c.repeat();
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
+  bool get looping => widget.pulse;
 
   @override
   Widget build(BuildContext context) => SizedBox.square(
@@ -353,7 +343,7 @@ class _StatusDotState extends State<StatusDot>
       child: CustomPaint(
         painter: _StatusDotPainter(
           color: widget.color,
-          pulse: widget.pulse ? _c : null,
+          pulse: widget.pulse && !Motion.reduced(context) ? phase : null,
         ),
       ),
     ),
@@ -364,7 +354,7 @@ class _StatusDotPainter extends CustomPainter {
   _StatusDotPainter({required this.color, required this.pulse})
     : super(repaint: pulse);
   final Color color;
-  final Animation<double>? pulse;
+  final ValueNotifier<double>? pulse;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -413,7 +403,7 @@ class HubChips extends StatelessWidget {
             scale: .94,
             onTap: () => onChanged(i),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
+              duration: Motion.of(context, const Duration(milliseconds: 220)),
               padding: const EdgeInsets.symmetric(horizontal: 14),
               alignment: Alignment.center,
               decoration: BoxDecoration(

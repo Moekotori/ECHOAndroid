@@ -190,7 +190,7 @@ internal class LocalListeningReport(
     private fun recent(): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         each("""SELECT id, trackId, title, artist, playedAtEpochMs, listenedMs, durationMs, source
-                FROM library_play_events ORDER BY playedAtEpochMs DESC LIMIT $RECENT_LIMIT""", emptyArray()) {
+                FROM library_play_events ORDER BY playedAtEpochMs DESC, id DESC LIMIT $RECENT_LIMIT""", emptyArray()) {
             out += mapOf(
                 "id" to it.getLong(0), "trackId" to it.getString(1), "title" to it.getString(2),
                 "artist" to it.getString(3), "playedAt" to it.getLong(4), "listenedMs" to it.getLong(5),

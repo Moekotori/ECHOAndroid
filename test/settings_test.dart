@@ -36,6 +36,28 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('播放设置里的滑动切歌振动默认关，点按可独立开启', (tester) async {
+    await openSettings(tester);
+    await tester.tap(find.text('播放'));
+    await settle(tester);
+    final option = find.text('滑动切歌振动');
+    await tester.scrollUntilVisible(
+      option,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await settle(tester);
+    final settings = SettingsScope.read(tester.element(option));
+    expect(settings.flag('swipeTrackHaptics'), isFalse);
+    await tester.tap(option);
+    await settle(tester);
+    expect(settings.flag('swipeTrackHaptics'), isTrue);
+    expect(settings.flag('haptics'), isTrue);
+    await tester.tap(option);
+    await settle(tester);
+    expect(settings.flag('swipeTrackHaptics'), isFalse);
+  });
+
   testWidgets('音频处理首页打开信号路径并保存、切换整套音效', (tester) async {
     await openSettings(tester);
     await tester.tap(find.text('音频处理'));

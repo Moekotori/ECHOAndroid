@@ -152,7 +152,7 @@ class LanCast {
     'rendererId': rendererId,
     'trackId': trackId,
     'queueRevision': queueRevision,
-    if (queueIndex != null) 'queueIndex': queueIndex,
+    'queueIndex': ?queueIndex,
   });
 
   /// 将活动投放队列从当前曲目和进度切到另一个渲染器。

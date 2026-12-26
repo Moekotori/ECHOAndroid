@@ -1,12 +1,11 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../design/sheet_frame.dart';
-import '../../design/sheet_pull.dart';
-import '../../l10n/localization.dart';
-import '../broadcast/broadcast_widgets.dart';
-import '../cloud/cloud_connection_sheet.dart';
 import '../../design/echo_dialog.dart';
+import '../../design/sheet_frame.dart';
+import '../../l10n/localization.dart';
+import '../cloud/cloud_connection_sheet.dart';
+import '../library/playlist_picker.dart';
 
 Future<NavidromeOfflinePolicy?> navidromeOfflineOptions(
   BuildContext context,
@@ -56,42 +55,6 @@ Future<NavidromeOfflinePolicy?> navidromeOfflineOptions(
     ),
   );
 }
-
-Future<String?> navidromeName(
-  BuildContext context,
-  String title, {
-  String? original,
-}) => showEchoDialog<String>(
-  context: context,
-  builder: (context) {
-    var name = original ?? '';
-    void save() {
-      if (name.trim().isNotEmpty) Navigator.of(context).pop(name.trim());
-    }
-
-    return AlertDialog(
-      title: Text(title),
-      content: TextFormField(
-        initialValue: original,
-        maxLength: 256,
-        autofocus: true,
-        decoration: InputDecoration(
-          labelText: context.l10n.name,
-          counterText: '',
-        ),
-        onChanged: (value) => name = value,
-        onFieldSubmitted: (_) => save(),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(context.l10n.cancel),
-        ),
-        FilledButton(onPressed: save, child: Text(context.l10n.save)),
-      ],
-    );
-  },
-);
 
 Future<bool?> confirmNavidromeDelete(BuildContext context, String name) =>
     showEchoDialog<bool>(
@@ -191,103 +154,43 @@ bool canEditNavidromePlaylist(NavidromeRow playlist, String username) =>
     !playlist.readOnly &&
     (playlist.owner.isEmpty || playlist.owner == username);
 
-Future<String?> pickNavidromePlaylist(
+String navidromePlaylistSource(CloudSource source) =>
+    source.name.trim().isEmpty ? 'Navidrome' : source.name.trim();
+
+Future<PlaylistDestination?> pickNavidromePlaylist(
   BuildContext context,
   NavidromeLibrary library,
   CloudSource source,
-) => showModalBottomSheet<String>(
-  context: context,
-  useRootNavigator: true,
-  showDragHandle: true,
-  sheetAnimationStyle: sheetMotion(context),
-  builder: (_) => SheetPullDown(
-    child: _PlaylistPicker(library: library, source: source),
+) => showEchoSheet<PlaylistDestination>(
+  context,
+  builder: (_) => PlaylistPicker.paged(
+    pending: 1,
+    sourceName: navidromePlaylistSource(source),
+    nameLimit: 256,
+    errorText: cloudError,
+    page: (query, offset) async {
+      final data = await library.page(
+        source.id,
+        NavidromeView.playlists,
+        query: query,
+        offset: offset,
+      );
+      return (
+        rows: [
+          for (final item in data.entries)
+            if (canEditNavidromePlaylist(item, source.username))
+              PlaylistTarget(
+                id: item.key,
+                title: item.name,
+                count: item.songCount,
+                covers: const [],
+              ),
+        ],
+        nextOffset: data.nextOffset,
+      );
+    },
   ),
 );
-
-class _PlaylistPicker extends StatefulWidget {
-  const _PlaylistPicker({required this.library, required this.source});
-
-  final NavidromeLibrary library;
-  final CloudSource source;
-
-  @override
-  State<_PlaylistPicker> createState() => _PlaylistPickerState();
-}
-
-class _PlaylistPickerState extends State<_PlaylistPicker> {
-  late Future<NavidromePageData> _page = _read(0);
-  final _items = <NavidromeRow>[];
-  int _offset = 0;
-
-  Future<NavidromePageData> _read(int offset) async {
-    final data = await widget.library.page(
-      widget.source.id,
-      NavidromeView.playlists,
-      offset: offset,
-    );
-    if (mounted) {
-      _items.addAll(
-        data.entries.where(
-          (playlist) =>
-              canEditNavidromePlaylist(playlist, widget.source.username),
-        ),
-      );
-    }
-    return data;
-  }
-
-  void _load(int offset) {
-    final page = _read(offset);
-    // The request can fail before FutureBuilder subscribes on the next frame.
-    page.ignore();
-    setState(() {
-      _offset = offset;
-      _page = page;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: FutureBuilder<NavidromePageData>(
-      future: _page,
-      builder: (context, snapshot) {
-        final l10n = context.l10n;
-        final next = snapshot.data?.nextOffset;
-        return ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.add_rounded),
-              title: Text(l10n.newPlaylist),
-              onTap: () => Navigator.of(context).pop(''),
-            ),
-            for (final item in _items)
-              ListTile(
-                title: Text(item.name),
-                onTap: () => Navigator.of(context).pop(item.key),
-              ),
-            if (snapshot.connectionState == ConnectionState.waiting)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (snapshot.hasError)
-              BroadcastFeedback(
-                cloudError(context, snapshot.error),
-                onRetry: () => _load(_offset),
-              )
-            else if (next != null)
-              TextButton(
-                onPressed: () => _load(next),
-                child: Text(l10n.cloudLoadMore),
-              ),
-          ],
-        );
-      },
-    ),
-  );
-}
 
 Future<({String name, String comment, bool public})?> navidromePlaylistOptions(
   BuildContext context,
@@ -312,12 +215,12 @@ Future<({String name, String comment, bool public})?> navidromePlaylistOptions(
                 TextFormField(
                   initialValue: initialName,
                   decoration: InputDecoration(labelText: l10n.name),
-                  onChanged: (value) => name = value,
+                  onChanged: (value) => update(() => name = value),
                 ),
                 TextFormField(
                   initialValue: initialComment,
                   decoration: InputDecoration(labelText: l10n.parityComment),
-                  onChanged: (value) => comment = value,
+                  onChanged: (value) => update(() => comment = value),
                 ),
                 SwitchListTile(
                   value: public,
@@ -334,15 +237,20 @@ Future<({String name, String comment, bool public})?> navidromePlaylistOptions(
               child: Text(l10n.cancel),
             ),
             FilledButton(
-              onPressed: () {
-                if (name.trim().isNotEmpty) {
-                  Navigator.pop(context, (
-                    name: name.trim(),
-                    comment: comment.trim(),
-                    public: public,
-                  ));
-                }
-              },
+              onPressed:
+                  name.trim().isEmpty ||
+                      (name.trim() == initialName.trim() &&
+                          comment.trim() == initialComment.trim() &&
+                          public == initialPublic)
+                  ? null
+                  : () {
+                      if (ModalRoute.isCurrentOf(context) == false) return;
+                      Navigator.pop(context, (
+                        name: name.trim(),
+                        comment: comment.trim(),
+                        public: public,
+                      ));
+                    },
               child: Text(l10n.save),
             ),
           ],

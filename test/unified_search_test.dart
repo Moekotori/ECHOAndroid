@@ -5,6 +5,7 @@ import 'package:echo_link/echo_link.dart';
 import 'package:echo_mobile/features/connect/connected_device.dart';
 import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/library/unified_search_page.dart';
+import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/search/global_search.dart';
 import 'package:echo_mobile/features/search/search_shortcut.dart';
 import 'package:echo_mobile/l10n/localization.dart';
@@ -36,7 +37,12 @@ void main() {
     });
     await tester.binding.setSurfaceSize(const Size(420, 860));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final page = UnifiedSearchPage(library: LocalMusicLibrary.device!);
+    final player = PlayerController();
+    addTearDown(player.dispose);
+    final page = PlayerScope(
+      player: player,
+      child: UnifiedSearchPage(library: LocalMusicLibrary.device!),
+    );
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('en'),
@@ -160,7 +166,8 @@ void main() {
     await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'Albums'));
     await tester.tap(find.widgetWithText(ChoiceChip, 'Albums'));
     await tester.pump();
-    expect(find.text('No results'), findsOneWidget);
+    expect(find.text('No results for “Song” in Albums'), findsOneWidget);
+    expect(find.text('Show all categories'), findsOneWidget);
     await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'Tracks'));
     await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
     await tester.pumpAndSettle();
@@ -425,6 +432,41 @@ void main() {
       expect(find.text('Missing'), findsNothing);
     },
   );
+  testWidgets(
+    'empty category broadens within the same source and keeps the query',
+    (tester) async {
+      final songQueries = <String>[];
+      await open(tester, (call) async {
+        if (call.method == 'searchTrackWindow') {
+          songQueries.add(call.arguments['query'] as String);
+          return tracks('Chengdu', 0, 1);
+        }
+        return empty(call);
+      });
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Albums'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Chengdu');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('No results for “Chengdu” in Albums'), findsOneWidget);
+      expect(songQueries, isEmpty);
+      await tester.tap(find.text('Show all categories'));
+      await tester.pumpAndSettle();
+      expect(songQueries, ['Chengdu']);
+      expect(find.text('Chengdu 0'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Chengdu',
+      );
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'All'))
+            .selected,
+        isTrue,
+      );
+    },
+  );
+
   testWidgets('app shortcuts suppress the empty state in global search', (
     tester,
   ) async {

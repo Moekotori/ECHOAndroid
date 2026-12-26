@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
+import '../../design/single_pointer_guard.dart';
 
 /// 滚筒调谐刻度：刻度画在一只横放的圆筒上，越靠两侧越密越淡。
 /// 每台占一格，左右拖动换台，松手吸附到最近一台；点刻度直接跳过去。
@@ -37,14 +38,18 @@ class _TunerDialState extends State<TunerDial>
     value: math.max(widget.index, 0).toDouble(),
   );
   var _dragging = false;
+  var _blocked = false;
 
   int get _last => math.max(widget.marks.length - 1, 0);
 
   @override
   void didUpdateWidget(TunerDial old) {
     super.didUpdateWidget(old);
-    final index = math.max(widget.index, 0);
-    if (!_dragging && index != _pos.value.round()) _settle(index);
+    if (old.index != widget.index ||
+        !listEquals(old.marks, widget.marks) ||
+        widget.onTuned == null && old.onTuned != null) {
+      _abort();
+    }
   }
 
   @override
@@ -59,21 +64,30 @@ class _TunerDialState extends State<TunerDial>
     curve: Curves.easeOutCubic,
   );
 
+  void _abort() {
+    _blocked = true;
+    _dragging = false;
+    _settle(widget.index.clamp(0, _last));
+  }
+
   void _pick(int target) {
+    if (_blocked) return;
     _settle(target);
     if (target != widget.index) widget.onTuned?.call(target);
   }
 
   void _drag(DragUpdateDetails d) {
+    if (!_dragging) return;
     final before = _pos.value.round();
     _pos.value = (_pos.value - d.delta.dx / TunerDial.slot).clamp(
       -.35,
       _last + .35,
     );
-    if (_pos.value.round() != before) HapticFeedback.selectionClick();
+    if (_pos.value.round() != before) EchoHaptics.selectionClick(context);
   }
 
   void _release(DragEndDetails d) {
+    if (!_dragging) return;
     _dragging = false;
     final fling = (-(d.primaryVelocity ?? 0) / TunerDial.slot * .18).clamp(
       -2.0,
@@ -94,28 +108,36 @@ class _TunerDialState extends State<TunerDial>
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final enabled = widget.onTuned != null && widget.marks.length > 1;
-    return LayoutBuilder(
-      builder: (context, box) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: !enabled
-            ? null
-            : (_) {
-                _dragging = true;
-                _pos.stop();
-              },
-        onHorizontalDragUpdate: enabled ? _drag : null,
-        onHorizontalDragEnd: enabled ? _release : null,
-        onTapUp: enabled ? (d) => _tap(d, box.maxWidth) : null,
-        child: SizedBox(
-          height: 86,
-          width: double.infinity,
-          child: CustomPaint(
-            painter: _DialPainter(
-              position: _pos,
-              marks: widget.marks,
-              accent: widget.accent,
-              ink: c.fg,
-              label: c.fg3,
+    return SinglePointerGuard(
+      onBegin: () => _blocked = false,
+      onAbort: _abort,
+      child: LayoutBuilder(
+        builder: (context, box) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: !enabled
+              ? null
+              : (_) {
+                  if (_blocked) return;
+                  _dragging = true;
+                  _pos.stop();
+                },
+          onHorizontalDragUpdate: enabled ? _drag : null,
+          onHorizontalDragEnd: enabled ? _release : null,
+          onHorizontalDragCancel: () {
+            if (_dragging) _abort();
+          },
+          onTapUp: enabled ? (d) => _tap(d, box.maxWidth) : null,
+          child: SizedBox(
+            height: 86,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _DialPainter(
+                position: _pos,
+                marks: widget.marks,
+                accent: widget.accent,
+                ink: c.fg,
+                label: c.fg3,
+              ),
             ),
           ),
         ),

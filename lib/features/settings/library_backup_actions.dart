@@ -72,6 +72,8 @@ Future<void> restoreLibraryBackup(BuildContext context) async {
                     count('history'),
                     count('missing'),
                   ),
+                  if (count('separatePlaylists') > 0)
+                    l.backupSeparatePlaylists(count('separatePlaylists')),
                   if (count('albums') > 0) l.backupAlbumCount(count('albums')),
                   if (count('clips') > 0) l.backupRanges(count('clips')),
                   if (count('lyrics') > 0) l.backupLyricsCount(count('lyrics')),

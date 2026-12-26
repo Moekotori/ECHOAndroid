@@ -98,7 +98,7 @@ class AuroraLyrics extends LyricsStyle {
     final s = line.surface;
     // 只占文字本身的高度：带译文时原文与译文作为一组居中，行距留在组外。
     return Align(
-      alignment: Alignment.centerLeft,
+      alignment: line.centered ? Alignment.center : Alignment.centerLeft,
       heightFactor: 1,
       child: _focus(
         context,
@@ -152,7 +152,7 @@ class AuroraLyrics extends LyricsStyle {
       ),
       child: AnimatedScale(
         scale: line.current ? 1 : .95,
-        alignment: Alignment.centerLeft,
+        alignment: line.centered ? Alignment.center : Alignment.centerLeft,
         duration: duration,
         curve: Motion.emphasized,
         child: AnimatedOpacity(

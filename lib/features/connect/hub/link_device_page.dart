@@ -1,14 +1,18 @@
 import 'dart:async';
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoPageRoute, CupertinoSlidingSegmentedControl;
 import 'package:echo_link/echo_link.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/choice_sheet.dart';
 import '../../../design/colors.dart';
 import '../../../design/cover_art.dart';
+import '../../../design/echo_haptics.dart';
 import '../../../design/echo_switch.dart';
+import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../../../design/pressable.dart';
+import '../../../design/single_pointer_guard.dart';
 import '../../../design/stagger.dart';
 import '../../../design/toast.dart';
 import '../../../l10n/localization.dart';
@@ -107,7 +111,7 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
     if (cycle.isEmpty) return;
     final at = cycle.indexOf(_orderOf(now));
     final next = cycle[(at + 1) % cycle.length];
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     _real ? _remote.setPlaybackOrder(next) : setState(() => _order = next);
     showEchoToast(context, _orderLabel(context, next));
   }
@@ -217,6 +221,29 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 StaggerIn(order: 0, child: _StatusStrip(peer: peer)),
+                if (controllable &&
+                    device != null &&
+                    device.playbackZones.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                    child: CupertinoSlidingSegmentedControl<int>(
+                      groupValue: device.activeZone,
+                      children: {
+                        for (final zone in device.playbackZones)
+                          zone: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(
+                              zone == 1 ? l10n.linkZoneOne : l10n.linkZoneTwo,
+                            ),
+                          ),
+                      },
+                      onValueChanged: (zone) {
+                        if (zone != null && !_remote.busy) {
+                          _remote.selectZone(zone);
+                        }
+                      },
+                    ),
+                  ),
                 if (controllable)
                   StaggerIn(
                     order: 1,
@@ -346,7 +373,7 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
                         children: [
                           _SwitchRow(
                             icon: Icons.settings_remote_rounded,
-                            title: l10n.remoteMode,
+                            title: l10n.remoteForDevice(peer.name),
                             subtitle: _remote.remoteMode
                                 ? l10n.pcLibraryPlaysOn(peer.name)
                                 : l10n.pcLibraryOnThisPhone,
@@ -696,7 +723,7 @@ class _NowPlayingCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      now?.artist ?? '',
+                      context.l10n.pcArtist(now?.artist ?? ''),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 13, color: c.fg2),
@@ -735,7 +762,7 @@ class _NowPlayingCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 18),
-          _SeekBar(remote: remote, now: now, ink: ink),
+          LinkPlaybackProgress(remote: remote, now: now, ink: ink),
           const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -744,7 +771,7 @@ class _NowPlayingCard extends StatelessWidget {
                 icon: Icons.fast_rewind_rounded,
                 label: context.l10n.previousTrack,
                 size: 30,
-                onTap: enabled ? () => remote.skip(-1) : null,
+                onTap: remote.canSkip(-1) ? () => remote.skip(-1) : null,
               ),
               const SizedBox(width: 28),
               _Ghost(
@@ -759,7 +786,7 @@ class _NowPlayingCard extends StatelessWidget {
                 icon: Icons.fast_forward_rounded,
                 label: context.l10n.nextTrack,
                 size: 30,
-                onTap: enabled ? () => remote.skip(1) : null,
+                onTap: remote.canSkip(1) ? () => remote.skip(1) : null,
               ),
             ],
           ),
@@ -771,11 +798,12 @@ class _NowPlayingCard extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: _Capsule(
+                    key: ValueKey((remote.sessionKey, remote.busy)),
                     value: volume,
                     fill: c.fg2,
                     semantic: (v) =>
                         '${context.l10n.volume} ${(v * 100).round()}%',
-                    onCommit: enabled ? onVolume : null,
+                    onCommit: enabled && !remote.busy ? onVolume : null,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -792,34 +820,85 @@ class _NowPlayingCard extends StatelessWidget {
       v == v.roundToDouble() ? v.toStringAsFixed(1) : '$v';
 }
 
-/// 进度：从会话的时间锚点本地推算，每 250 ms 重绘进度条；拖动松手后发一次定位。
-class _SeekBar extends StatefulWidget {
-  const _SeekBar({required this.remote, required this.now, required this.ink});
+/// 设备卡和详情页按会话锚点绘制进度。卡片仅画线，详情页松手才发一次定位。
+class LinkPlaybackProgress extends StatefulWidget {
+  const LinkPlaybackProgress({
+    super.key,
+    required this.remote,
+    required this.now,
+    required this.ink,
+    this.compact = false,
+  });
   final RemoteController remote;
   final RemotePlayback? now;
   final Color ink;
+  final bool compact;
 
   @override
-  State<_SeekBar> createState() => _SeekBarState();
+  State<LinkPlaybackProgress> createState() => _LinkPlaybackProgressState();
 }
 
-class _SeekBarState extends State<_SeekBar> {
-  Timer? _tick;
+class _LinkPlaybackProgressState extends State<LinkPlaybackProgress>
+    with VisualTicks {
+  final _fraction = ValueNotifier(0.0);
   double? _preview;
+  Object? _previewTarget;
+  Object get _target => (widget.remote.sessionKey, widget.now?.playbackKey);
 
   @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (mounted && _preview == null && (widget.now?.playing ?? false)) {
-        setState(() {});
-      }
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(LinkPlaybackProgress old) {
+    super.didUpdateWidget(old);
+    if (_previewTarget != _target || widget.compact || widget.remote.busy) {
+      _preview = null;
+      _previewTarget = null;
+    }
+    _sync();
+  }
+
+  void _sync() {
+    final now = widget.now;
+    visualRate =
+        now != null && now.playing && now.durationMs > 0 && _preview == null
+        ? VisualRate.forTrack(
+            Duration(milliseconds: now.durationMs),
+            now.playbackRate,
+          )
+        : null;
+    _fraction.value = _preview ?? widget.remote.progress();
+  }
+
+  (int, int, int) _labels(double t) {
+    final ms = widget.compact ? 0 : widget.now?.durationMs ?? 0;
+    return (
+      (t * 100).round(),
+      (t * ms).round() ~/ 1000,
+      ((1 - t) * ms).round() ~/ 1000,
+    );
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
+    final old = _fraction.value;
+    _fraction.value = widget.remote.progress();
+    // 只有读屏百分比或时间文字变化才更新组件，帧间只重绘进度线。
+    if (_labels(old) != _labels(_fraction.value)) setState(() {});
+  }
+
+  void _previewAt(double? value) {
+    _previewTarget = value == null ? null : _target;
+    setState(() => _preview = value);
+    _sync();
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
+    _fraction.dispose();
     super.dispose();
   }
 
@@ -827,7 +906,23 @@ class _SeekBarState extends State<_SeekBar> {
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final now = widget.now;
-    final t = _preview ?? widget.remote.progress();
+    final t = _fraction.value;
+    if (widget.compact) {
+      return Semantics(
+        value: '${(t * 100).round()}%',
+        child: RepaintBoundary(
+          child: CustomPaint(
+            size: const Size(double.infinity, 2),
+            painter: _CapsulePainter(
+              value: t,
+              progress: _fraction,
+              fill: widget.ink,
+              rail: c.fg.withValues(alpha: .08),
+            ),
+          ),
+        ),
+      );
+    }
     final duration = now?.durationMs ?? 0;
     final time = TextStyle(
       fontSize: 11,
@@ -838,13 +933,18 @@ class _SeekBarState extends State<_SeekBar> {
     return Column(
       children: [
         _Capsule(
+          key: ValueKey((_target, widget.remote.busy)),
           value: t,
+          progress: _fraction,
           fill: widget.ink,
-          onDrag: (v) => setState(() => _preview = v),
-          onCommit: now == null
+          step: duration > 0 ? 10000 / duration : 0,
+          semantic: (v) => _clock((v * duration).round()),
+          onDrag: _previewAt,
+          onCancel: () => _previewAt(null),
+          onCommit: now == null || duration <= 0 || widget.remote.busy
               ? null
               : (v) {
-                  setState(() => _preview = null);
+                  _previewAt(null);
                   widget.remote.seek(
                     (v * now.durationMs).round(),
                     playbackId: now.playbackId,
@@ -872,17 +972,24 @@ class _SeekBarState extends State<_SeekBar> {
 /// 无滑块的胶囊条：平时 6 px，按住变粗；拖动只改本地显示，松手时 [onCommit] 一次。
 class _Capsule extends StatefulWidget {
   const _Capsule({
+    super.key,
     required this.value,
     required this.fill,
     required this.onCommit,
     this.onDrag,
+    this.onCancel,
+    this.progress,
     this.semantic,
+    this.step = .05,
   });
   final double value;
   final Color fill;
   final ValueChanged<double>? onCommit;
   final ValueChanged<double>? onDrag;
+  final VoidCallback? onCancel;
+  final ValueNotifier<double>? progress;
   final String Function(double)? semantic;
+  final double step;
 
   @override
   State<_Capsule> createState() => _CapsuleState();
@@ -890,8 +997,16 @@ class _Capsule extends StatefulWidget {
 
 class _CapsuleState extends State<_Capsule> {
   double? _drag;
+  bool _aborted = false;
+
+  void _cancel() {
+    if (_drag == null) return;
+    setState(() => _drag = null);
+    widget.onCancel?.call();
+  }
 
   void _set(Offset p, double width) {
+    if (_aborted || width <= 0) return;
     final v = (p.dx / width).clamp(0.0, 1.0);
     setState(() => _drag = v);
     widget.onDrag?.call(v);
@@ -901,8 +1016,14 @@ class _CapsuleState extends State<_Capsule> {
     final v = _drag;
     setState(() => _drag = null);
     if (v == null) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     widget.onCommit?.call(v);
+  }
+
+  void _adjust(double next) {
+    if (_drag != null || widget.onCommit == null) return;
+    EchoHaptics.selectionClick(context);
+    widget.onCommit!(next);
   }
 
   @override
@@ -911,37 +1032,56 @@ class _CapsuleState extends State<_Capsule> {
     final on = widget.onCommit != null;
     final active = _drag != null;
     final value = (_drag ?? widget.value).clamp(0.0, 1.0);
+    final up = (value + widget.step).clamp(0.0, 1.0);
+    final down = (value - widget.step).clamp(0.0, 1.0);
+    String label(double v) =>
+        widget.semantic?.call(v) ?? '${(v * 100).round()}%';
     return Semantics(
       slider: true,
-      value: widget.semantic?.call(value) ?? '${(value * 100).round()}%',
-      child: LayoutBuilder(
-        builder: (context, box) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: on
-              ? (d) => _set(d.localPosition, box.maxWidth)
-              : null,
-          onHorizontalDragUpdate: on
-              ? (d) => _set(d.localPosition, box.maxWidth)
-              : null,
-          onHorizontalDragEnd: on ? (_) => _end() : null,
-          onTapDown: on ? (d) => _set(d.localPosition, box.maxWidth) : null,
-          onTapUp: on ? (_) => _end() : null,
-          onTapCancel: on ? () => setState(() => _drag = null) : null,
-          child: SizedBox(
-            width: box.maxWidth,
-            height: 20,
-            child: Center(
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: active ? 10 : 6),
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOut,
-                builder: (context, h, _) => RepaintBoundary(
-                  child: CustomPaint(
-                    size: Size(box.maxWidth, h),
-                    painter: _CapsulePainter(
-                      value: value,
-                      fill: on ? widget.fill : c.fg3,
-                      rail: c.fg.withValues(alpha: .08),
+      enabled: on,
+      value: label(value),
+      increasedValue: on && up > value ? label(up) : null,
+      decreasedValue: on && down < value ? label(down) : null,
+      onIncrease: on && up > value ? () => _adjust(up) : null,
+      onDecrease: on && down < value ? () => _adjust(down) : null,
+      child: SinglePointerGuard(
+        onBegin: () => _aborted = false,
+        onAbort: () {
+          _aborted = true;
+          _cancel();
+        },
+        child: LayoutBuilder(
+          builder: (context, box) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onHorizontalDragStart: on
+                ? (d) => _set(d.localPosition, box.maxWidth)
+                : null,
+            onHorizontalDragUpdate: on
+                ? (d) => _set(d.localPosition, box.maxWidth)
+                : null,
+            onHorizontalDragEnd: on ? (_) => _end() : null,
+            onHorizontalDragCancel: on ? _cancel : null,
+            onTapDown: on ? (d) => _set(d.localPosition, box.maxWidth) : null,
+            onTapUp: on ? (_) => _end() : null,
+            onTapCancel: on ? _cancel : null,
+            child: SizedBox(
+              width: box.maxWidth,
+              height: 20,
+              child: Center(
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: active ? 10 : 6),
+                  duration: Motion.of(context, Motion.fast),
+                  curve: Curves.easeOut,
+                  builder: (context, h, _) => RepaintBoundary(
+                    child: CustomPaint(
+                      size: Size(box.maxWidth, h),
+                      painter: _CapsulePainter(
+                        value: value,
+                        progress: active ? null : widget.progress,
+                        fill: on ? widget.fill : c.fg3,
+                        rail: c.fg.withValues(alpha: .08),
+                      ),
                     ),
                   ),
                 ),
@@ -959,7 +1099,9 @@ class _CapsulePainter extends CustomPainter {
     required this.value,
     required this.fill,
     required this.rail,
-  });
+    this.progress,
+  }) : super(repaint: progress);
+  final ValueNotifier<double>? progress;
   final double value;
   final Color fill, rail;
 
@@ -973,7 +1115,7 @@ class _CapsulePainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(r);
     canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width * value, size.height),
+      Rect.fromLTWH(0, 0, size.width * (progress?.value ?? value), size.height),
       Paint()..color = fill,
     );
     canvas.restore();
@@ -981,7 +1123,10 @@ class _CapsulePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CapsulePainter old) =>
-      old.value != value || old.fill != fill || old.rail != rail;
+      old.progress != progress ||
+      old.value != value ||
+      old.fill != fill ||
+      old.rail != rail;
 }
 
 class _Ghost extends StatelessWidget {

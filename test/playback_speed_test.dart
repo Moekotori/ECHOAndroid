@@ -119,6 +119,19 @@ void main() {
     expect(calls, isEmpty);
     expect(tester.widget<ChannelSlider>(find.byType(ChannelSlider)).value, 1);
 
+    final first = await tester.startGesture(slider.center);
+    await first.moveBy(const Offset(65, 0));
+    await first.moveBy(const Offset(75, 0));
+    await tester.pump();
+    final second = await tester.startGesture(slider.center);
+    await second.up();
+    await tester.pump();
+    await first.moveBy(const Offset(40, 0));
+    await first.up();
+    await tester.pump();
+    expect(calls, isEmpty);
+    expect(tester.widget<ChannelSlider>(find.byType(ChannelSlider)).value, 1);
+
     final owner = tester.binding.renderViews.single.owner!.semanticsOwner!;
     final node = tester.getSemantics(find.byType(ChannelSlider));
     owner.performAction(node.id, SemanticsAction.increase);

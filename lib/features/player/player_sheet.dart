@@ -13,15 +13,42 @@ Future<T?> showPlayerSheet<T>(
   required String title,
   String? subtitle,
   String? Function(BuildContext)? subtitleBuilder,
+  Listenable? listenable,
   Widget? trailing,
   bool tall = false,
+  bool dimBackground = true,
   double? heightFactor,
   required WidgetBuilder builder,
 }) {
   final c = EchoColors.of(context);
   // 抽屉挂在根导航上，带上播放页当前的封面色。
   final hue = CoverTint.of(context);
-  final barrier = c.isDark ? const Color(0x85000000) : const Color(0x4D14141E);
+  Widget frame({bool side = false}) {
+    Widget buildFrame() => _Frame(
+      title: title,
+      subtitle: subtitle,
+      subtitleBuilder: subtitleBuilder,
+      trailing: trailing,
+      tall: tall,
+      side: side,
+      heightFactor: side ? null : heightFactor,
+      child: Builder(builder: builder),
+    );
+    return listenable == null
+        ? buildFrame()
+        : ListenableBuilder(
+            listenable: listenable,
+            builder: (_, _) => buildFrame(),
+          );
+  }
+
+  // The queue can be dragged completely offscreen before its route pops.
+  // A fading scrim would leave the player dark for a few extra frames.
+  final barrier = !dimBackground
+      ? const Color(0x00000000)
+      : c.isDark
+      ? const Color(0x85000000)
+      : const Color(0x4D14141E);
   // 平板横屏的长列表（播放队列等）改从右侧滑出，占满高度，不挡住左侧内容。
   if (tall && useTabletLandscape(context)) {
     return showGeneralDialog<T>(
@@ -39,18 +66,7 @@ Future<T?> showPlayerSheet<T>(
           // 对话框路由不带 Material，补一层透明的给文字样式和墨水效果。
           child: Material(
             type: MaterialType.transparency,
-            child: CoverTint(
-              hue: hue,
-              child: _Frame(
-                title: title,
-                subtitle: subtitle,
-                subtitleBuilder: subtitleBuilder,
-                trailing: trailing,
-                tall: true,
-                side: true,
-                child: Builder(builder: builder),
-              ),
-            ),
+            child: CoverTint(hue: hue, child: frame(side: true)),
           ),
         ),
       ),
@@ -74,6 +90,8 @@ Future<T?> showPlayerSheet<T>(
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
+    // Keep the player and its system bars steady while the queue slides.
+    requestFocus: dimBackground ? null : false,
     enableDrag: !tall,
     useSafeArea: true,
     constraints: echoSheetConstraints,
@@ -83,18 +101,7 @@ Future<T?> showPlayerSheet<T>(
     sheetAnimationStyle: sheetMotion(context),
     builder: (context) => SheetPullDown(
       dragSurface: tall,
-      child: CoverTint(
-        hue: hue,
-        child: _Frame(
-          title: title,
-          subtitle: subtitle,
-          subtitleBuilder: subtitleBuilder,
-          trailing: trailing,
-          tall: tall,
-          heightFactor: heightFactor,
-          child: Builder(builder: builder),
-        ),
-      ),
+      child: CoverTint(hue: hue, child: frame()),
     ),
   );
 }

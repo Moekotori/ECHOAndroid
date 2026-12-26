@@ -9,7 +9,8 @@ abstract class CatbotSignal {
   /// 整首的峰值，0–1，从头到尾等距。空表示还没分析出来。
   Float32List get waveform;
 
-  /// 按对数频率 20 Hz–24 kHz 等分成 [out].length 段，写入 0–1 的能量。
+  /// 按对数频率等分成 [out].length 段，写入 0–1 的能量。
+  /// CatBot 使用 20 Hz–24 kHz 刻度，Hyperlane 使用原生分析器的有效频带。
   /// 返回 false 表示这一刻没有频谱（暂停、没数据），调用方让柱子落下。
   bool spectrum(Duration at, Float32List out);
 

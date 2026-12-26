@@ -47,11 +47,16 @@ class DeviceTrackSelectionBar extends StatelessWidget {
     required this.onRemove,
     required this.onEdit,
     required this.onCancel,
+    this.onSelectAll,
+    this.onMove,
+    this.allSelected = false,
+    this.busy = false,
   });
 
   final int count;
   final VoidCallback onAdd, onEdit, onCancel;
-  final VoidCallback? onRemove;
+  final VoidCallback? onRemove, onSelectAll, onMove;
+  final bool allSelected, busy;
 
   @override
   Widget build(BuildContext context) {
@@ -61,52 +66,76 @@ class DeviceTrackSelectionBar extends StatelessWidget {
       label: l.addToPlaylist,
       onTap: count == 0 ? null : onAdd,
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 8, 2),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  l.playlistSelectedCount(count),
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: c.fg,
-                  ),
-                ),
-              ),
-              if (onRemove == null) Flexible(child: add),
-              EchoIconButton(
-                icon: Icons.edit_outlined,
-                label: l.editTags,
-                iconSize: 22,
-                color: count == 0 ? c.fg3 : c.fg,
-                onTap: count == 0 ? null : onEdit,
-              ),
-              EchoIconButton(
-                icon: Icons.close_rounded,
-                label: l.cancel,
-                iconSize: 22,
-                onTap: onCancel,
-              ),
-            ],
-          ),
-          if (onRemove != null)
+    return AbsorbPointer(
+      absorbing: busy,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 8, 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Row(
               children: [
-                Expanded(child: add),
                 Expanded(
-                  child: TrackSelectionButton(
-                    label: l.libraryRemoveFromPlaylist,
-                    onTap: count == 0 ? null : onRemove,
+                  child: Text(
+                    l.playlistSelectedCount(count),
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: c.fg,
+                    ),
                   ),
+                ),
+                if (onSelectAll != null)
+                  Flexible(
+                    child: TrackSelectionButton(
+                      label: allSelected
+                          ? l.playlistClearSelection
+                          : l.playlistSelectAll,
+                      onTap: onSelectAll,
+                    ),
+                  ),
+                if (onRemove == null) Flexible(child: add),
+                Semantics(
+                  label: l.editTags,
+                  button: true,
+                  enabled: count > 0,
+                  onTap: count == 0 ? null : onEdit,
+                  excludeSemantics: true,
+                  child: TrackSelectionButton(
+                    label: l.editTagsShort,
+                    onTap: count == 0 ? null : onEdit,
+                  ),
+                ),
+                EchoIconButton(
+                  icon: Icons.close_rounded,
+                  label: l.cancel,
+                  iconSize: 22,
+                  onTap: onCancel,
                 ),
               ],
             ),
-        ],
+            if (onRemove != null)
+              Row(
+                children: [
+                  Expanded(child: add),
+                  if (onMove != null)
+                    Expanded(
+                      child: TrackSelectionButton(
+                        label: l.playlistMoveTo,
+                        onTap: count == 0 ? null : onMove,
+                      ),
+                    ),
+                  Expanded(
+                    child: TrackSelectionButton(
+                      label: l.libraryRemoveFromPlaylist,
+                      onTap: count == 0 ? null : onRemove,
+                    ),
+                  ),
+                ],
+              ),
+            if (busy) const LinearProgressIndicator(),
+          ],
+        ),
       ),
     );
   }

@@ -7,7 +7,7 @@ import '../settings/settings_controller.dart';
 /// 曲库页顶部的标签，声明顺序即默认顺序。
 ///
 /// [view] 是样例/电脑曲库页 [LibraryPage] 的视图编号（0 曲目、1 专辑、2 艺人、
-/// 3 文件夹、4 歌单、5 流派），该页没有的标签为空；[kind] 是本机曲库页的分类。
+/// 3 文件夹、4 歌单、5 流派、6 乐队），该页没有的标签为空；[kind] 是本机曲库页的分类。
 enum LibraryTab {
   tracks(0, LocalCollectionKind.songs),
   playlists(4, LocalCollectionKind.playlists),
@@ -15,6 +15,7 @@ enum LibraryTab {
   artists(2, LocalCollectionKind.artists),
   genres(5, LocalCollectionKind.genres),
   folders(3, LocalCollectionKind.folders),
+  bands(6, LocalCollectionKind.bands),
   liked(null, LocalCollectionKind.liked);
 
   const LibraryTab(this.view, this.kind);
@@ -28,6 +29,7 @@ enum LibraryTab {
     artists => l10n.libraryArtists,
     genres => l10n.libraryGenres,
     folders => l10n.folders,
+    bands => l10n.libraryBands,
     liked => l10n.libraryFavorites,
   };
 }

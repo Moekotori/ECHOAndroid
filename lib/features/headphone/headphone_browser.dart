@@ -56,7 +56,9 @@ class HeadphoneBrowser extends ChangeNotifier {
         ..brands = _sorted(result.brands)
         ..cacheFallback = result.cacheFallback
         ..load = CatalogLoad.ready;
-      shelf.names = {for (final b in shelf.brands) b.id: _fold(b.name)};
+      shelf.names = {
+        for (final b in shelf.brands) b.id: foldHeadphoneName(b.name),
+      };
       shelf.modelCount = shelf.brands.fold(0, (sum, b) => sum + b.productCount);
       final ranked = [...shelf.brands]
         ..sort((a, b) {
@@ -116,6 +118,7 @@ class HeadphoneBrowser extends ChangeNotifier {
       _searchFailed = false;
     } else {
       _searching = true;
+      _searchFailed = false;
       _debounce = Timer(const Duration(milliseconds: 180), _runSearch);
     }
     notifyListeners();
@@ -124,7 +127,7 @@ class HeadphoneBrowser extends ChangeNotifier {
   /// 名字里含关键词的品牌，开头匹配的排前面。品牌表在本机过滤，打字即出。
 
   List<HeadphoneBrand> get brandMatches {
-    final q = _fold(_query);
+    final q = foldHeadphoneName(_query);
     if (q.isEmpty) return const [];
     final starts = <HeadphoneBrand>[], contains = <HeadphoneBrand>[];
     for (final b in brands) {
@@ -137,6 +140,11 @@ class HeadphoneBrowser extends ChangeNotifier {
       }
     }
     return [...starts, ...contains].take(6).toList();
+  }
+
+  void retrySearch() {
+    if (_query.isEmpty || _searching || !_searchFailed) return;
+    unawaited(_runSearch());
   }
 
   Future<void> _runSearch() async {
@@ -203,5 +211,7 @@ String brandLetter(String name) {
 }
 
 /// 比较用：小写并去掉空格和符号，「ath m50」能搜到「ATH-M50x」。
-String _fold(String s) =>
-    s.toLowerCase().replaceAll(RegExp(r'[\s\-_./·]+'), '');
+String foldHeadphoneName(String s) =>
+    s.toLowerCase().replaceAll(_headphoneSeparators, '');
+
+final _headphoneSeparators = RegExp(r'[\s\-_./·‐‑–]+');

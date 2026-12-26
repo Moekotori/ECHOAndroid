@@ -13,8 +13,11 @@ import '../../../design/pressable.dart';
 import '../../../design/stagger.dart';
 import '../../../design/swap.dart';
 import '../../../design/toast.dart';
+import '../../../design/visual_ticks.dart';
 import '../../player/lan_cast_controls.dart';
+import '../../player/player_controller.dart';
 import '../../settings/settings_controller.dart';
+import '../phone_handoff.dart';
 import '../remote_controller.dart';
 import '../remote_mini_player.dart';
 import 'cast_outputs.dart';
@@ -53,6 +56,7 @@ class _DevicesPaneState extends State<DevicesPane> {
 
   LinkDirectory get _dir => widget.directory;
   CastOutputs? get _cast => widget.services.cast;
+  PlayerController? get _phone => widget.services.phone ?? _cast?.player;
   String _output = 'local';
   bool _sampleShare = true;
   bool _visible = false;
@@ -150,12 +154,12 @@ class _DevicesPaneState extends State<DevicesPane> {
     }
   }
 
-  /// 本机 → Echo Link 电脑（已连接、可连接）→ DLNA / Chromecast。
-  List<CastTarget> _targets(List<LinkPeer> peers) {
+  /// 这里只列能接管手机播放的输出。电脑遥控由上方设备卡片单独管理。
+  List<CastTarget> _targets() {
     final cast = _cast;
     final fixed = widget.data?.castTargets ?? const <CastTarget>[];
     return [
-      if (cast == null)
+      if (cast == null && _phone == null)
         ...fixed.where((t) => t.id == 'local')
       else
         CastTarget(
@@ -164,18 +168,6 @@ class _DevicesPaneState extends State<DevicesPane> {
           protocol: context.l10n.localOutput,
           icon: Icons.smartphone_rounded,
         ),
-      for (final p in peers)
-        if (!p.libraryOnly &&
-            (p.state == PeerState.connected || p.state == PeerState.available))
-          CastTarget(
-            id: 'link:${p.id}',
-            name: p.name,
-            protocol: 'Echo Link',
-            icon: linkPeerIcon(p.kind),
-            detail: p.state == PeerState.connected
-                ? context.l10n.phoneRemoteForComputer
-                : context.l10n.availableAfterConnection,
-          ),
       if (cast == null)
         ...fixed.where((t) => t.id != 'local')
       else
@@ -192,8 +184,6 @@ class _DevicesPaneState extends State<DevicesPane> {
     ];
   }
 
-  /// 选中已连接的电脑等于打开遥控模式；选 DLNA / Chromecast 时把本机队列投过去；
-  /// 选本机会停止投放并关掉遥控模式。
   Future<void> _pick(CastTarget t) async {
     final cast = _cast;
     final l10n = context.l10n;
@@ -210,37 +200,30 @@ class _DevicesPaneState extends State<DevicesPane> {
       );
       return;
     }
-    if (cast?.active != null) await cast!.stop();
-    if (!mounted) return;
-    if (t.id.startsWith('link:')) {
-      final id = t.id.substring(5);
-      final peer = _dir.peers.where((p) => p.id == id).firstOrNull;
-      if (peer == null) return;
-      if (peer.state != PeerState.connected) {
-        final result = await _dir.connect(id);
-        if (!mounted) return;
-        if (result != LinkAddResult.connected) {
-          if (linkAddLabel(context, result, peer.name) case final message?) {
-            showEchoToast(context, message);
-          }
-          return;
-        }
+    final stoppingCast = cast?.active != null;
+    if (stoppingCast) {
+      try {
+        await cast!.stop();
+      } on Exception {
+        if (mounted) showEchoToast(context, l10n.linkFailure);
+        return;
       }
-      widget.remote.setRemoteMode(true);
-    } else {
-      widget.remote.setRemoteMode(false);
     }
+    if (!mounted) return;
+    final wasRemote = widget.remote.remoteMode;
+    widget.remote.setRemoteMode(false);
     setState(() => _output = t.id);
-    showEchoToast(context, l10n.outputSwitched(t.name));
+    showEchoToast(
+      context,
+      wasRemote && !stoppingCast && t.id == 'local'
+          ? l10n.controlPhoneOnly
+          : l10n.outputSwitched(t.name),
+    );
   }
 
   String _selected(List<CastTarget> targets) {
-    final linked = _dir.connected;
     if (_cast?.active case final active?) return 'cast:${active.renderer.id}';
-    if (widget.remote.remoteMode && linked != null) return 'link:${linked.id}';
-    if (_output.startsWith('link:') ||
-        _output.startsWith('cast:') ||
-        !targets.any((t) => t.id == _output)) {
+    if (_output.startsWith('cast:') || !targets.any((t) => t.id == _output)) {
       return 'local';
     }
     return _output;
@@ -248,7 +231,7 @@ class _DevicesPaneState extends State<DevicesPane> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_dir, widget.remote, _cast]),
+    listenable: Listenable.merge([_dir, widget.remote, _cast, _phone]),
     builder: (context, _) {
       final c = EchoColors.of(context);
       final l10n = context.l10n;
@@ -262,10 +245,13 @@ class _DevicesPaneState extends State<DevicesPane> {
           .firstOrNull;
       final others = peers.where((p) => p != hero).toList();
       _watchConnection(hero);
-      final targets = _targets(peers);
+      final targets = _targets();
       _output = _selected(targets);
       final cast = _cast;
       final casting = cast?.active;
+      final handoff = casting == null
+          ? PhoneHandoff.capture(widget.remote, _phone)
+          : null;
       return LandscapeColumns(
         start: [
           StaggerIn(
@@ -381,67 +367,99 @@ class _DevicesPaneState extends State<DevicesPane> {
                 child: LanCastControls(cast: cast, session: casting),
               ),
             ),
-          StaggerIn(
-            order: 2,
-            child: Builder(
-              builder: (context) => HubSection(
-                title: l10n.playTo,
-                // 并排时和左栏的 Echo Link 标题齐平。
-                top: casting == null && LandscapeColumns.besideOf(context)
-                    ? 8
-                    : 28,
-                trailing: cast == null
-                    ? null
-                    : _ScanStatus(
-                        scanning: cast.scanning,
-                        label: l10n.castSearching,
-                        onRescan: cast.permissionRequired
-                            ? () async {
-                                await requestCastNetworkAccess(context, cast);
-                                if (mounted && _visible) _dir.rescan();
-                              }
-                            : cast.scan,
-                      ),
-                footer: cast == null
-                    ? l10n.castOutputsFooter
-                    : cast.permissionRequired
-                    ? l10n.castLocalNetworkPermission
-                    : cast.devices.isEmpty && !cast.scanning
-                    ? '${l10n.castNoRenderers}。${l10n.castOutputsFooter}'
-                    : l10n.castOutputsFooter,
-                child: HubCard(
-                  children: [
-                    for (final t in targets)
-                      HubRow(
-                        key: ValueKey(t.id),
-                        leading: _SelectTile(icon: t.icon, on: _output == t.id),
-                        title: t.name,
-                        subtitle: [t.protocol, ?t.detail].join(' · '),
-                        trailing: cast?.busy == true && t.id.startsWith('cast:')
-                            ? SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: c.fg2,
+          if (targets.isNotEmpty || handoff != null)
+            StaggerIn(
+              order: 2,
+              child: Builder(
+                builder: (context) => HubSection(
+                  title: l10n.playTo,
+                  // 并排时和左栏的 Echo Link 标题齐平。
+                  top: casting == null && LandscapeColumns.besideOf(context)
+                      ? 8
+                      : 28,
+                  trailing: cast == null
+                      ? null
+                      : _ScanStatus(
+                          scanning: cast.scanning,
+                          label: l10n.castSearching,
+                          onRescan: cast.permissionRequired
+                              ? () async {
+                                  await requestCastNetworkAccess(context, cast);
+                                  if (mounted && _visible) _dir.rescan();
+                                }
+                              : cast.scan,
+                        ),
+                  footer: cast == null
+                      ? (_phone == null ? l10n.castOutputsFooter : null)
+                      : cast.permissionRequired
+                      ? l10n.castLocalNetworkPermission
+                      : cast.devices.isEmpty && !cast.scanning
+                      ? '${l10n.castNoRenderers}。${l10n.castOutputsFooter}'
+                      : l10n.castOutputsFooter,
+                  child: HubCard(
+                    children: [
+                      if (handoff != null)
+                        HubRow(
+                          key: const ValueKey('cast-current-to-pc'),
+                          leading: const _SelectTile(
+                            icon: Icons.send_rounded,
+                            on: false,
+                          ),
+                          title: l10n.castCurrentToPc(handoff.device.name),
+                          subtitle: _phone!.track!.title,
+                          trailing: widget.remote.sendingHandoff
+                              ? const SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                  ),
+                                )
+                              : Icon(Icons.chevron_right_rounded, color: c.fg2),
+                          onTap:
+                              widget.remote.sendingHandoff || cast?.busy == true
+                              ? null
+                              : () => handoff.send(context),
+                        ),
+                      for (final t in targets)
+                        HubRow(
+                          key: ValueKey(t.id),
+                          leading: _SelectTile(
+                            icon: t.icon,
+                            on: _output == t.id,
+                          ),
+                          title: t.name,
+                          subtitle: [t.protocol, ?t.detail].join(' · '),
+                          trailing:
+                              cast?.busy == true && t.id.startsWith('cast:')
+                              ? SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: c.fg2,
+                                  ),
+                                )
+                              : AnimatedScale(
+                                  scale: _output == t.id ? 1 : 0,
+                                  duration: const Duration(milliseconds: 260),
+                                  curve: Curves.easeOutBack,
+                                  child: Icon(
+                                    Icons.check_rounded,
+                                    color: c.fg,
+                                    size: 22,
+                                  ),
                                 ),
-                              )
-                            : AnimatedScale(
-                                scale: _output == t.id ? 1 : 0,
-                                duration: const Duration(milliseconds: 260),
-                                curve: Curves.easeOutBack,
-                                child: Icon(
-                                  Icons.check_rounded,
-                                  color: c.fg,
-                                  size: 22,
-                                ),
-                              ),
-                        onTap: cast?.busy == true ? null : () => _pick(t),
-                      ),
-                  ],
+                          onTap:
+                              cast?.busy == true ||
+                                  widget.remote.sendingHandoff ||
+                                  (_output == t.id && !widget.remote.remoteMode)
+                              ? null
+                              : () => _pick(t),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
           StaggerIn(order: 3, child: _phoneSection(context)),
         ],
       );
@@ -547,15 +565,20 @@ class _PhoneShareRowState extends State<PhoneShareRow> {
       final state = widget.sharing.state;
       final on =
           state == PhoneLibraryState.sharing ||
+          state == PhoneLibraryState.needsAddress ||
+          state == PhoneLibraryState.checkingAddress ||
           state == PhoneLibraryState.reconnecting;
       return _ToggleRow(
         icon: Icons.library_music_rounded,
         title: l10n.linkSharePhone,
-        subtitle: state == PhoneLibraryState.failed
-            ? l10n.linkFailure
-            : on
-            ? l10n.linkSharingOn
-            : l10n.linkSharePhoneDetail,
+        subtitle: switch (state) {
+          PhoneLibraryState.failed => l10n.linkFailure,
+          PhoneLibraryState.needsAddress => l10n.linkShareAddressNeeded,
+          PhoneLibraryState.checkingAddress ||
+          PhoneLibraryState.reconnecting => l10n.linkShareAddressChecking,
+          PhoneLibraryState.sharing => l10n.linkSharingOn,
+          _ => l10n.linkSharePhoneDetail,
+        },
         value: on,
         onChanged: _busy ? null : _toggle,
       );
@@ -741,74 +764,62 @@ class _Radar extends StatefulWidget {
   State<_Radar> createState() => _RadarState();
 }
 
-class _RadarState extends State<_Radar> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2000),
-  );
+class _RadarState extends State<_Radar> with VisualTicks, VisualLoop {
+  @override
+  Duration get cycle => const Duration(seconds: 2);
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.active) _c.repeat();
-  }
-
-  @override
-  void didUpdateWidget(_Radar old) {
-    super.didUpdateWidget(old);
-    if (widget.active && !_c.isAnimating) _c.repeat();
-    if (!widget.active) _c.stop();
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
+  bool get looping => widget.active;
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     return SizedBox.square(
       dimension: 84,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (context, child) => Stack(
-          alignment: Alignment.center,
-          children: [
-            if (widget.active)
-              for (final offset in [0.0, .5])
-                Builder(
-                  builder: (_) {
-                    final t = (_c.value + offset) % 1;
-                    return Container(
-                      width: 44 + 40 * t,
-                      height: 44 + 40 * t,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: c.fg.withValues(alpha: .18 * (1 - t)),
-                          width: 1.5,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-            child!,
-          ],
-        ),
-        child: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: c.fg.withValues(alpha: .07),
-            shape: BoxShape.circle,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (widget.active && !Motion.reduced(context))
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _Rings(phase, c.fg)),
+              ),
+            ),
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: c.fg.withValues(alpha: .07),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(widget.icon, size: 24, color: c.fg),
           ),
-          child: Icon(widget.icon, size: 24, color: c.fg),
-        ),
+        ],
       ),
     );
   }
+}
+
+class _Rings extends CustomPainter {
+  _Rings(this.phase, this.color) : super(repaint: phase);
+  final ValueNotifier<double> phase;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final stroke = Paint()
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    for (final offset in const [0.0, .5]) {
+      final t = (phase.value + offset) % 1;
+      stroke.color = color.withValues(alpha: .18 * (1 - t));
+      canvas.drawCircle(center, 22 + 20 * t - stroke.strokeWidth / 2, stroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Rings old) => old.phase != phase || old.color != color;
 }
 
 /// 刚连上：和连接中的占位同一张卡片，图标在原地裂成手机与电脑两端。
@@ -857,7 +868,7 @@ class _SelectTile extends StatelessWidget {
 }
 
 /// 已连接的 Echo Link 设备：状态、PC 正在播放和遥控模式开关。
-class _LinkHero extends StatefulWidget {
+class _LinkHero extends StatelessWidget {
   const _LinkHero({
     super.key,
     required this.peer,
@@ -871,54 +882,29 @@ class _LinkHero extends StatefulWidget {
   final LinkHubServices services;
 
   @override
-  State<_LinkHero> createState() => _LinkHeroState();
-}
-
-class _LinkHeroState extends State<_LinkHero> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    // 进度从会话回报的时间锚点本地推算，每秒重绘一次进度线。
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (widget.remote.connectedPlayback?.playing ?? false)) {
-        setState(() {});
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.remote,
+    listenable: remote,
     builder: (context, _) => _card(context),
   );
 
   Widget _card(BuildContext context) {
     final c = EchoColors.of(context);
-    final peer = widget.peer;
-    final remote = widget.remote;
     final now = remote.connectedPlayback;
     final cover = now == null ? const CoverArt(7) : pcCover(now);
     final ink = c.tintInk(cover.hue);
     final playing = now?.playing ?? false;
-    final actions = LinkDeviceActions(context, remote, widget.services);
+    final actions = LinkDeviceActions(context, remote, services);
     final preview = remote.companion == null;
-    final canRemote = !peer.libraryOnly && remote.canUseRemoteMode;
+    final canRemote =
+        !peer.libraryOnly && !remote.pcOutputOnly && remote.canUseRemoteMode;
     return Pressable(
       scale: .985,
       onTap: () => openLinkDevice(
         context,
         peer: peer,
-        directory: widget.directory,
+        directory: directory,
         remote: remote,
-        services: widget.services,
+        services: services,
       ),
       child: GlassCard(
         padding: const EdgeInsets.fromLTRB(16, 16, 12, 6),
@@ -984,7 +970,7 @@ class _LinkHeroState extends State<_LinkHero> {
                   onTap: () => showPeerMenu(
                     context,
                     peer,
-                    widget.directory,
+                    directory,
                     actions: preview ? null : actions,
                   ),
                 ),
@@ -1025,9 +1011,9 @@ class _LinkHeroState extends State<_LinkHero> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            now?.artist ??
-                                remote.errorLabel(context.l10n) ??
-                                '',
+                            now == null
+                                ? remote.errorLabel(context.l10n) ?? ''
+                                : context.l10n.pcArtist(now.artist),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: 12.5, color: c.fg2),
@@ -1044,7 +1030,7 @@ class _LinkHeroState extends State<_LinkHero> {
                     ),
                     _RoundIcon(
                       icon: Icons.skip_next_rounded,
-                      onTap: now == null ? null : () => remote.skip(1),
+                      onTap: remote.canSkip(1) ? () => remote.skip(1) : null,
                     ),
                   ],
                 ),
@@ -1052,14 +1038,11 @@ class _LinkHeroState extends State<_LinkHero> {
               const SizedBox(height: 12),
               Padding(
                 padding: const EdgeInsets.only(right: 4),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(1),
-                  child: LinearProgressIndicator(
-                    value: remote.progress(),
-                    minHeight: 2,
-                    color: ink,
-                    backgroundColor: c.fg.withValues(alpha: .08),
-                  ),
+                child: LinkPlaybackProgress(
+                  remote: remote,
+                  now: now,
+                  ink: ink,
+                  compact: true,
                 ),
               ),
             ],
@@ -1073,7 +1056,7 @@ class _LinkHeroState extends State<_LinkHero> {
                   showEchoToast(
                     context,
                     v
-                        ? context.l10n.remoteModeDebugDetail(peer.name)
+                        ? context.l10n.controllingDevice(peer.name)
                         : context.l10n.playPcTracksOnThisPhone,
                   );
                 },
@@ -1116,7 +1099,9 @@ class _RemoteModeRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      context.l10n.remoteMode,
+                      context.l10n.remoteForDevice(device),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,

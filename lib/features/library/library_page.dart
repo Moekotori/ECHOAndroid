@@ -3,11 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../../design/echo_haptics.dart';
 import '../../design/remembered_scroll.dart';
 
 import '../../design/page_memory.dart';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/adaptive_layout.dart';
@@ -22,6 +22,7 @@ import '../../design/stagger.dart';
 import '../../design/text_switch.dart';
 import '../../design/toast.dart';
 import '../connect/connected_device.dart';
+import '../bands/band_browser.dart';
 import '../player/player_controller.dart';
 import 'album_page.dart';
 import 'album_actions.dart';
@@ -66,7 +67,10 @@ class LibraryPage extends StatefulWidget {
 
 class _Listing {
   _Listing(this.tracks, int view, LibraryBrowse options) {
-    if (view == _LibraryPageState._playlists) return;
+    if (view == _LibraryPageState._playlists ||
+        view == _LibraryPageState._bands) {
+      return;
+    }
     if (view != 0) {
       groups = browseGroups(tracks, view, options);
       return;
@@ -109,6 +113,7 @@ class _LibraryPageState extends State<LibraryPage>
   static const _playlists = 4;
   static const _folders = 3;
   static const _genres = 5;
+  static const _bands = 6;
   List<LibraryTab> _tabs = LibraryTab.values;
 
   /// 没记住上次的标签时，打开排在最前的标签。
@@ -155,7 +160,7 @@ class _LibraryPageState extends State<LibraryPage>
   void _queryChanged(String input) {
     final terms = searchTerms(input);
     // 只多打了空格或重复词时结果不变，不必重算。
-    if (listEquals(terms, _terms)) return;
+    if (_view != _bands && listEquals(terms, _terms)) return;
     _terms = terms;
     setState(() => _listing = _load());
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -194,7 +199,7 @@ class _LibraryPageState extends State<LibraryPage>
     _searchOpen.value = open;
     playSearchReveal(context, _revealMotion, open: open);
     if (open) {
-      _warmSearchIndex();
+      if (_view != _bands) _warmSearchIndex();
     } else {
       FocusManager.instance.primaryFocus?.unfocus();
       if (_search.text.isNotEmpty) {
@@ -250,6 +255,7 @@ class _LibraryPageState extends State<LibraryPage>
 
   _Listing _load() {
     final applied = _applied;
+    if (_view == _bands) return _Listing(const [], _view, applied);
     if (_view == _playlists) {
       final lists = widget.catalog.playlistsOf(_sources[_source]).where((list) {
         final text = '${list.name}\n${list.note}'.toLowerCase();
@@ -363,7 +369,7 @@ class _LibraryPageState extends State<LibraryPage>
   @override
   void initState() {
     super.initState();
-    _view = _memory?.index('catalog/view', 6) ?? _view;
+    _view = _memory?.index('catalog/view', 7) ?? _view;
     _openFirstTab = _memory?.read<num>('catalog/view') == null;
     _preferredSource = _memory?.read<String>('catalog/source');
     _scroll.addListener(_onScroll);
@@ -530,7 +536,12 @@ class _LibraryPageState extends State<LibraryPage>
       persist: _terms.isEmpty,
     );
     final remote = ConnectedDevice.of(context).controller;
-    final baseExtent = pad.top + _bar + (sources.length > 1 ? _sourceRow : 0);
+    final showFilters = _view != _bands && _applied.filtered;
+    final baseExtent =
+        pad.top +
+        _bar +
+        (sources.length > 1 ? _sourceRow : 0) +
+        (showFilters ? 40 : 0);
     final remoteToggle =
         sources[_source].kind == SourceKind.pc &&
         RemoteModeToggle.available(context);
@@ -573,13 +584,12 @@ class _LibraryPageState extends State<LibraryPage>
                                 ),
                               ),
                             ),
-                            LibraryBrowseButton(
-                              active:
-                                  _applied.filtered ||
-                                  _applied.sort != _sorts.first ||
-                                  _applied.descending,
-                              onTap: _browse,
-                            ),
+                            if (_view != _bands)
+                              LibraryBrowseButton(
+                                options: _applied,
+                                sorted: _applied.sort != _sorts.first,
+                                onTap: _browse,
+                              ),
                             SearchToggleButton(
                               open: _searchOpen,
                               onTap: _toggleSearch,
@@ -594,11 +604,13 @@ class _LibraryPageState extends State<LibraryPage>
                         animation: _reveal,
                         child: EchoSearchField(
                           controller: _search,
-                          hint: context.l10n.searchWithin(
-                            _tabs
-                                .firstWhere((tab) => tab.view == _view)
-                                .label(context.l10n),
-                          ),
+                          hint: _view == _bands
+                              ? context.l10n.bandSearch
+                              : context.l10n.searchWithin(
+                                  _tabs
+                                      .firstWhere((tab) => tab.view == _view)
+                                      .label(context.l10n),
+                                ),
                           onChanged: _queryChanged,
                           autofocus: true,
                         ),
@@ -636,6 +648,22 @@ class _LibraryPageState extends State<LibraryPage>
                               ),
                               const SizedBox(width: 16),
                             ],
+                          ),
+                        ),
+                      if (showFilters)
+                        SizedBox(
+                          height: 40,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: FilteredResultSummary(
+                              status: _view == _playlists
+                                  ? '${context.l10n.playlists} · ${_listing.playlists.length}'
+                                  : context.l10n.trackCount(
+                                      _listing.tracks.length,
+                                    ),
+                              options: _applied,
+                              clear: () => _apply(_applied.withoutFilters()),
+                            ),
                           ),
                         ),
                     ],
@@ -718,6 +746,37 @@ class _LibraryPageState extends State<LibraryPage>
   }
 
   List<Widget> _content(PlayerController player) {
+    if (_view == _bands) {
+      final source = _sources[_source];
+      return [
+        BandBrowser(
+          key: ValueKey(source.id),
+          controller: _scroll,
+          tracks: widget.catalog.tracksOf(source),
+          scope: source.displayName(context.l10n),
+          query: _search.text.trim(),
+          onClear: () {
+            _search.clear();
+            _queryChanged('');
+          },
+          onArtist: (context, name) => openArtistNamed(
+            context,
+            catalog: widget.catalog,
+            source: source,
+            name: name,
+          ),
+          onOpen: (row) => openArtist(
+            context,
+            catalog: widget.catalog,
+            source: source,
+            fromBand: true,
+            artist: ArtistSummary(
+              BrowseGroup(row.band.name)..tracks.addAll(row.tracks),
+            ),
+          ),
+        ),
+      ];
+    }
     if (_view == _playlists) {
       if (_listing.playlists.isEmpty &&
           (_terms.isNotEmpty || _applied.filtered)) {
@@ -742,7 +801,7 @@ class _LibraryPageState extends State<LibraryPage>
               authoring == null || !authoring.canEdit(source, list)
               ? null
               : () {
-                  HapticFeedback.selectionClick();
+                  EchoHaptics.selectionClick(context);
                   showCatalogPlaylistActions(
                     context,
                     catalog: widget.catalog,
@@ -819,13 +878,11 @@ class _LibraryPageState extends State<LibraryPage>
         return [
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            sliver: SliverGrid(
-              gridDelegate: artworkGridDelegate(
-                context,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 10,
-                childAspectRatio: .7,
-              ),
+            sliver: artworkGrid(
+              mainAxisSpacing: 16,
+              crossAxisSpacing: 10,
+              childAspectRatio: .7,
+              captionHeight: AlbumTile.captionHeight(context),
               delegate: SliverChildBuilderDelegate(
                 (context, i) => ListEntrance(
                   controller: _entrance,
@@ -889,13 +946,11 @@ class _LibraryPageState extends State<LibraryPage>
             ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(14, 18, 14, 0),
-            sliver: SliverGrid(
-              gridDelegate: artworkGridDelegate(
-                context,
-                mainAxisSpacing: 18,
-                crossAxisSpacing: 8,
-                childAspectRatio: .75,
-              ),
+            sliver: artworkGrid(
+              mainAxisSpacing: 18,
+              crossAxisSpacing: 8,
+              childAspectRatio: .75,
+              captionHeight: ArtistTile.captionHeight(context),
               delegate: SliverChildBuilderDelegate(
                 (context, i) => ListEntrance(
                   controller: _entrance,

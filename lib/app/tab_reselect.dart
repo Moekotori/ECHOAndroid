@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/echo_haptics.dart';
 import '../design/motion.dart';
 
 /// Marks an inactive source that remains mounted in an IndexedStack.
@@ -64,7 +64,7 @@ void reselectTab(BuildContext tab) {
 
   tab.visitChildElements(visit);
   if (nav case final nav?) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(tab);
     popTabToRoot(nav);
     return;
   }

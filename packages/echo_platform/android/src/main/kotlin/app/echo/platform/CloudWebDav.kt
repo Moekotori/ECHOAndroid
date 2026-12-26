@@ -18,10 +18,11 @@ internal class CloudWebDav(val root: HttpUrl, username: String, password: String
         val folder = if (key == null) root else directory(address(key))
         val offset = cursor?.toIntOrNull() ?: 0
         require(offset >= 0 && (cursor == null || cursor == offset.toString()))
-        val entries = children(folder)
+        val siblings = children(folder)
+        val entries = siblings.filterNot { it.companionFile }
         val page = entries.drop(offset).take(100)
         val next = (offset + page.size).takeIf { page.isNotEmpty() && it < entries.size }
-        return CloudDirectory(page, next?.toString())
+        return CloudDirectory(page, next?.toString(), siblings)
     }
 
     fun stream(key: String) = CloudStream(address(key), authorization)
@@ -70,7 +71,7 @@ internal class CloudWebDav(val root: HttpUrl, username: String, password: String
             val name = parts.last()
             if (name.isBlank() || '/' in name || '\\' in name || '\u0000' in name) return@mapNotNull null
             if (entry.isDirectory) CloudEntry.folder(url.encodedPath, name)
-            else CloudEntry.audio(url.encodedPath, name, entry.contentType)
+            else CloudEntry.sibling(url.encodedPath, name, entry.contentType)
         }.distinctBy { it.key.trimEnd('/') }
         return children.sortedWith(compareBy({ !it.folder }, { it.name.lowercase() }))
     }

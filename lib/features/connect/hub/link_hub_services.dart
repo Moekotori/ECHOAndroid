@@ -92,8 +92,7 @@ class LinkDeviceActions {
       session != null && (remote.pcOutputOnly || services.phone != null);
   bool get canTransfer =>
       session?.transfers.hasStorage == true &&
-      canControl &&
-      device?.capabilities['songTransfers'] != false;
+      device?.canTransferSongs == true;
 
   /// 收藏与歌单同步、听歌状态同步各按 PC 公告的能力显示。
   bool get canSync =>
@@ -119,8 +118,9 @@ class LinkDeviceActions {
   ).push(CupertinoPageRoute<void>(builder: (_) => page));
 
   void openDiagnostics() {
-    if (session case final s?)
+    if (session case final s?) {
       _push(LinkDiagnosticsPage(session: s, remote: remote));
+    }
   }
 
   void openQueue() {
@@ -233,11 +233,16 @@ class LinkDeviceActions {
         phone.nativeState.linkTrackId != null;
   }
 
+  bool get _queueHandoff =>
+      services.library != null ||
+      (services.iosAudio != null &&
+          device?.capabilities['guardedQueueHandoff'] == true);
+
   void resumeOnPhone() {
     final phone = services.phone;
     if (phone == null) return;
     remote.continuePlayback(
-      (session, isCurrent) => services.library == null
+      (session, isCurrent) => !_queueHandoff
           ? continueOnPhone(session, phone, isCurrent)
           : handoffQueueToPhone(session, phone, isCurrent),
       onPc: false,
@@ -248,9 +253,11 @@ class LinkDeviceActions {
     final phone = services.phone;
     if (phone == null) return;
     remote.continuePlayback(
-      (session, isCurrent) => services.library == null
+      (session, isCurrent) => !_queueHandoff
           ? continueOnPc(session, phone, isCurrent)
-          : handoffQueueToPc(session, phone, isCurrent),
+          : handoffQueueToPc(session, phone, isCurrent, onPartial: () {
+              if (context.mounted) showEchoToast(context, context.l10n.linkQueuePartial);
+            }),
       onPc: true,
     );
   }

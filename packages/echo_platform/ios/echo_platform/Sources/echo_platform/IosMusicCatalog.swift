@@ -13,11 +13,15 @@ struct IosMusicTrack: Codable {
     var hasArtwork: Bool? = nil
     /// nil：旧索引尚未读取流派；空字符串：文件没有流派。
     var genre: String? = nil
+    var cueStartUs: Int64? = nil
+    var cueEndUs: Int64? = nil
+    var cueBeforeMs: Int? = nil
+    var cueNumber: Int? = nil
 
     var wire: [String: Any] {
         ["id": id, "title": title, "artist": artist ?? "", "album": album ?? "",
          "albumArtist": albumArtist ?? "", "genre": genre ?? "", "durationMs": durationMs ?? 0,
-         "hasArtwork": hasArtwork ?? false]
+         "hasArtwork": hasArtwork ?? false, "isCue": cueStartUs != nil]
     }
 }
 
@@ -107,6 +111,14 @@ final class IosMusicCatalog {
         write(favorites, "echo.audioFiles.favorites")
     }
 
+    func replaceFavorites(_ ids: [String], expected: [String]) -> Bool {
+        guard ids.count <= 10_000, Set(expected) == favorites,
+              ids.allSatisfy({ trackOffsets[$0] != nil || favorites.contains($0) }) else { return false }
+        favorites = Set(ids)
+        write(favorites, "echo.audioFiles.favorites")
+        return true
+    }
+
     func addPlaylist(_ input: String) -> String? {
         let name = String(input.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100))
         guard !name.isEmpty else { return nil }
@@ -116,18 +128,21 @@ final class IosMusicCatalog {
         return id
     }
 
-    func editPlaylist(_ id: String, trackId: String, add: Bool, position: Int? = nil) {
-        guard let index = playlists.firstIndex(where: { $0.id == id }), track(trackId) != nil else { return }
+    func editPlaylist(_ id: String, trackId: String, add: Bool, position: Int? = nil) -> Bool {
+        guard let index = playlists.firstIndex(where: { $0.id == id }), track(trackId) != nil else { return false }
         if add {
-            if !playlists[index].trackIds.contains(trackId) { playlists[index].trackIds.append(trackId) }
+            if playlists[index].trackIds.contains(trackId) { return true }
+            guard playlists[index].trackIds.count < 10_000 else { return false }
+            playlists[index].trackIds.append(trackId)
         } else if let position {
             guard playlists[index].trackIds.indices.contains(position),
-                  playlists[index].trackIds[position] == trackId else { return }
+                  playlists[index].trackIds[position] == trackId else { return false }
             playlists[index].trackIds.remove(at: position)
         } else {
             playlists[index].trackIds.removeAll { $0 == trackId }
         }
         write(playlists, "echo.audioFiles.playlists")
+        return true
     }
 
     func replacePlaylist(_ id: String?, name: String?, trackIds: [String], expectedIds: [String]?,
@@ -210,24 +225,7 @@ final class IosMusicCatalog {
     }
 
     static func importAudio(_ urls: [URL], into directory: URL) -> [IosMusicTrack] {
-        func key(_ url: URL, in folder: URL) -> String {
-            folder.standardizedFileURL.path + "/" +
-                url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()
-        }
-        let lyrics = Dictionary(grouping: urls.filter {
-            IosLocalLyrics.extensions.contains($0.pathExtension.lowercased())
-        }) { key($0, in: $0.deletingLastPathComponent()) }
-        return urls.compactMap { url in
-            guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .audio) == true ||
-                    (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .audio) == true,
-                  let track = copyAudio(url, into: directory, id: UUID().uuidString) else { return nil }
-            let folder = url.deletingLastPathComponent()
-            for location in [folder, folder.appendingPathComponent("lyrics", isDirectory: true)] {
-                let files = lyrics[key(url, in: location)] ?? []
-                if files.contains(where: { IosLocalLyrics.save($0, for: track.id, in: directory) }) { break }
-            }
-            return track
-        }
+        IosCueFiles.importAudio(urls, into: directory)
     }
 
     static func copyAudio(_ url: URL, into directory: URL, id: String, title: String? = nil) -> IosMusicTrack? {

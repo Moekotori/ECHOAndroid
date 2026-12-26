@@ -33,8 +33,9 @@ import 'track.dart';
       hint = comma >= 0 ? key(line.substring(comma + 1)) : null;
     } else if (!line.startsWith('#')) {
       total++;
-      if (total > 2_000)
-        throw const FormatException('Playlist exceeds 2000 entries');
+      if (total > 10000) {
+        throw const FormatException('Playlist exceeds 10000 entries');
+      }
       final decoded =
           Uri.tryParse(line)?.pathSegments.lastOrNull ?? basename(line);
       final matches = names[key(basename(decoded))];

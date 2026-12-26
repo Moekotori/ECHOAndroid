@@ -1,0 +1,386 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/ArchivedSelections.kt b/core/data/src/main/java/app/echo/android/data/ArchivedSelections.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/ArchivedSelections.kt
+@@ -0,0 +1,35 @@
++package app.echo.android.data
++
++import androidx.sqlite.db.SimpleSQLiteQuery
++import org.json.JSONObject
++
++/** The repair archive owns references only while their track is absent. */
++data class ArchivedSelection(
++    val track: LibraryTrackEntity,
++    val favoriteAt: Long?,
++    val members: List<Pair<String, Int>>,
++)
++
++fun EchoLibraryRepository.archivedSelections(): List<ArchivedSelection> =
++    database.query(SimpleSQLiteQuery("""
++        SELECT a.id, a.payload, a.archivedAt FROM library_repair_archive a
++        WHERE NOT EXISTS (SELECT 1 FROM library_tracks t WHERE t.id = a.id)
++        ORDER BY a.archivedAt DESC, a.id LIMIT $MaxRepairArchives
++    """)).use { cursor ->
++        buildList {
++            while (cursor.moveToNext()) {
++                val archive = LibraryRepairArchiveEntity(cursor.getString(0), cursor.getString(1), cursor.getLong(2))
++                val json = JSONObject(archive.payload)
++                val refs = json.optJSONArray("playlists")
++                val favorite = if (json.has("favoriteAt")) json.getLong("favoriteAt") else null
++                if (favorite == null && !json.has("localRating") && (refs?.length() ?: 0) == 0) continue
++                val members = buildList {
++                    if (refs != null) for (i in 0 until refs.length()) {
++                        val ref = refs.getJSONObject(i)
++                        add(ref.getString("id") to ref.getInt("position"))
++                    }
++                }
++                add(ArchivedSelection(decodeRepairTrack(archive), favorite, members))
++            }
++        }
++    }
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -395,10 +395,19 @@
+         }
+     }
+ 
+-    suspend fun exportBackupPlaylists(): List<app.echo.android.model.backup.EchoBackupPlaylist> {
++    suspend fun exportBackupPlaylists(archived: List<ArchivedSelection> = archivedSelections()): List<app.echo.android.model.backup.EchoBackupPlaylist> {
+         val dao = database.playlistDao()
++        val missing = archived.flatMap { entry -> entry.members.map { (id, pos) -> id to (pos to entry.track.id) } }
++            .groupBy({ it.first }, { it.second })
+         return dao.getPlaylistsBySource(LibrarySource.MediaStore.id).flatMap { playlist ->
+-            val ids = dao.getPlaylistTrackIds(playlist.id)
++            val absent = missing[playlist.id].orEmpty()
++            val ids = if (absent.isEmpty()) dao.getPlaylistTrackIds(playlist.id) else {
++                val live = database.query(androidx.sqlite.db.SimpleSQLiteQuery(
++                    "SELECT position,trackId FROM library_playlist_tracks WHERE playlistId=? ORDER BY position,rowid",
++                    arrayOf(playlist.id),
++                )).use { c -> buildList { while (c.moveToNext()) add(c.getInt(0) to c.getString(1)) } }
++                (live + absent).sortedBy { it.first }.map { it.second }
++            }
+             val refs = backupTrackReferences(ids)
+             val rule = database.experienceDao().rule(playlist.id)
+             app.echo.android.model.backup.EchoBackupPlaylist(
+@@ -424,11 +433,14 @@
+         return SetlistMatchPolicy.match(setlist, rows)
+     }
+ 
+-    suspend fun exportBackupFavorites(): List<app.echo.android.model.backup.EchoBackupTrackRef> {
+-        val ids = database.playlistDao().getFavoriteTrackIds()
+-        if (ids.isEmpty()) return emptyList()
+-        val rows = ids.chunked(400).flatMap { database.trackDao().getTracksByIds(it) }
+-            .filter { it.source == "mediastore" || it.source == "saf" }.associateBy { it.id }
++    suspend fun exportBackupFavorites(archived: List<ArchivedSelection> = archivedSelections()): List<app.echo.android.model.backup.EchoBackupTrackRef> {
++        val live = database.query(androidx.sqlite.db.SimpleSQLiteQuery(
++            "SELECT trackId, favoritedAtEpochMs FROM library_favorites ORDER BY favoritedAtEpochMs DESC, trackId"
++        )).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) } }
++        val absent = archived.filter { it.favoriteAt != null }
++        val ids = (live + absent.map { it.track.id to it.favoriteAt!! }).sortedByDescending { it.second }.map { it.first }
++        val rows = (live.map { it.first }.chunked(400).flatMap { database.trackDao().getTracksByIds(it) } +
++            absent.map { it.track }).filter { it.source == "mediastore" || it.source == "saf" }.associateBy { it.id }
+         return ids.mapNotNull { id ->
+             val row = rows[id] ?: return@mapNotNull null
+             app.echo.android.model.backup.EchoBackupTrackRef(
+@@ -497,13 +509,16 @@
+         var favoritesRestored = 0
+         val liked = database.playlistDao().getFavoriteTrackIds().toSet()
+         val playlistDao = database.playlistDao()
+-        favorites.forEach { track ->
+-            val id = resolve(track) ?: return@forEach
++        val newest = System.currentTimeMillis()
++        val seen = mutableSetOf<String>()
++        favorites.forEachIndexed { index, track ->
++            val id = resolve(track) ?: return@forEachIndexed
++            if (!seen.add(id)) return@forEachIndexed
+             if (id !in liked) {
+                 playlistDao.upsertFavorite(
+                     LibraryFavoriteEntity(
+                         trackId = id,
+-                        favoritedAtEpochMs = System.currentTimeMillis(),
++                        favoritedAtEpochMs = newest - index,
+                     ),
+                 )
+             }
+diff --git a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+@@ -159,20 +159,34 @@
+         additions.size
+     } }
+ 
+-    /** Restores readable file references in backup order, keeping additional local entries. */
+-    suspend fun restore(name: String, rows: List<LibraryTrackEntity>) = withContext(Dispatchers.IO) {
++    /** The preview owns identity selection. Never take over an unrelated list by name. */
++    suspend fun restore(
++        name: String,
++        rows: List<LibraryTrackEntity>,
++        targetId: String? = null,
++        createId: String? = null,
++        planned: Boolean = false,
++    ) = withContext(Dispatchers.IO) {
+         validateFilePlaylistTracks(rows)
+         database.withTransaction {
+-            val current = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id)
+-                .firstOrNull { it.name.equals(name, ignoreCase = true) }
+             val restored = rows.distinctBy { it.contentUri }
+-            if (current == null) {
+-                createRows("files:${UUID.randomUUID()}", name, restored)
+-            } else {
++            if (targetId != null) {
+                 val restoredUris = restored.mapTo(hashSetOf()) { it.contentUri }
+-                val ordered = restored + readOrdered(current.id).filter { it.contentUri !in restoredUris }
+-                save(current.id, ordered)
++                val ordered = restored + readOrdered(targetId).filter { it.contentUri !in restoredUris }
++                if (ordered.size <= MaxEntries) {
++                    save(targetId, ordered)
++                    return@withTransaction
++                }
+             }
++            if (!planned) {
++                val lists = database.playlistDao().getPlaylistsBySource(LibrarySource.FilePlaylist.id)
++                if (lists.any { it.name.equals(name, true) &&
++                    read(it.id).map { t -> t.contentUri } == restored.map { t -> t.contentUri } }) return@withTransaction
++            }
++            val id = createId ?: "files:${UUID.randomUUID()}"
++            require(owns(id) && database.playlistDao().getPlaylist(id) == null)
++            createRows(id, name, restored)
++            Unit
+         }
+     }
+ 
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryMigrationRepository.kt b/core/data/src/main/java/app/echo/android/data/LibraryMigrationRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryMigrationRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryMigrationRepository.kt
+@@ -4,6 +4,24 @@
+ import app.echo.android.model.backup.*
+ import app.echo.android.model.connect.EchoSyncTrackRef
+ import kotlinx.coroutines.*
++import android.util.Base64
++
++private const val HISTORY_FLAGS = Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
++
++// A placeholder has no Room track row. Carry the original relative folder through another backup.
++private fun historyPlaceholder(track: EchoBackupTrackRef): String {
++    val hash = java.security.MessageDigest.getInstance("SHA-256")
++        .digest("${track.title}\n${track.artist}\n${track.album}".toByteArray()).joinToString("") { "%02x".format(it) }
++    val folder = track.relativePath?.takeIf(String::isNotBlank) ?: return "history:$hash"
++    return "history:$hash:" + Base64.encodeToString(folder.toByteArray(), HISTORY_FLAGS)
++}
++
++private fun placeholderPath(id: String): String? {
++    if (!id.startsWith("history:")) return null
++    val encoded = id.removePrefix("history:").substringAfter(':', "")
++    return if (encoded.isBlank()) null else String(Base64.decode(encoded, HISTORY_FLAGS), Charsets.UTF_8)
++}
++
+ 
+ suspend fun EchoLibraryRepository.exportListeningHistory(): List<EchoBackupHistoryEvent> = withContext(Dispatchers.IO) {
+     val rows = database.playEventDao().backupEvents()
+@@ -18,58 +36,66 @@
+             }
+         }
+     }
+-    rows.map { EchoBackupHistoryEvent(EchoBackupTrackRef(it.title, it.artist, paths[it.trackId], it.durationMs, it.album),
++    rows.map { EchoBackupHistoryEvent(EchoBackupTrackRef(it.title, it.artist, paths[it.trackId] ?: placeholderPath(it.trackId), it.durationMs, it.album),
+         it.listenedMs,it.playedAtEpochMs,it.localEpochDay,it.localHour,it.source) }
+ }
+ 
+-suspend fun EchoLibraryRepository.restoreListeningHistory(events: List<EchoBackupHistoryEvent>) = withContext(Dispatchers.IO) {
++suspend fun EchoLibraryRepository.restoreListeningHistory(
++    events: List<EchoBackupHistoryEvent>,
++    preview: Map<EchoBackupTrackRef, String?>? = null,
++) = withContext(Dispatchers.IO) {
+     require(events.size <= 100000)
+     var imported = 0
+     val ordered = withContext(Dispatchers.Default) { events.sortedBy { it.playedAtEpochMs } }
+     val matches = linkedMapOf<EchoBackupTrackRef,LibraryTrackEntity?>()
+     suspend fun match(track: EchoBackupTrackRef): LibraryTrackEntity? {
+         if (!matches.containsKey(track)) {
+-            matches[track] = resolveBackupTrack(track)?.let { database.trackDao().getTrackById(it) }
++            val id = if (preview == null) resolveBackupTrack(track) else preview[track]
++            matches[track] = id?.let { database.trackDao().getTrackById(it) }
+             if (matches.size > 256) matches.remove(matches.keys.first())
+         }
+         return matches[track]
+     }
+     val touched = mutableSetOf<String>()
+-    ordered.chunked(200).forEach { batch ->
++    // Keep tied timestamps in one batch. Consume an existing occurrence at most once.
++    data class Key(val time: Long, val title: String, val artist: String, val album: String?, val duration: Long, val id: String)
++    var start = 0
++    while (start < ordered.size) {
+         currentCoroutineContext().ensureActive()
++        var end = minOf(start + 200, ordered.size)
++        while (end < ordered.size && ordered[end].playedAtEpochMs == ordered[end - 1].playedAtEpochMs) end++
++        val batch = ordered.subList(start, end)
+         database.withTransaction {
+             val dao = database.playEventDao()
+-            val existing = dao.migrationEvents(batch.first().playedAtEpochMs,batch.last().playedAtEpochMs).associateBy {
+-                Triple(it.playedAtEpochMs,it.title,it.artist to it.album)
+-            }.toMutableMap()
++            val existing = mutableMapOf<Key, ArrayDeque<LibraryPlayEventEntity>>()
++            for (row in dao.migrationEvents(batch.first().playedAtEpochMs, batch.last().playedAtEpochMs)) {
++                val key = Key(row.playedAtEpochMs, row.title, row.artist, row.album, row.durationMs, row.trackId)
++                existing.getOrPut(key) { ArrayDeque() }.addLast(row)
++            }
+             for (event in batch) {
+-                val eventKey = Triple(event.playedAtEpochMs,event.track.title,event.track.artist to event.track.album)
+-                val previous = existing[eventKey]
++                val track = event.track
++                val matched = match(track)
++                val fallback = historyPlaceholder(track)
++                fun take(id: String) = existing[Key(event.playedAtEpochMs, track.title, track.artist,
++                    track.album, track.durationMs, id)]?.removeFirstOrNull()
++                val previous = matched?.let { take(it.id) } ?: take(fallback)
++                    ?: if (matched != null && track.relativePath != null) take(fallback.substringBeforeLast(':')) else null
+                 if (previous != null) {
+-                    dao.raiseListenedMs(previous.id,event.listenedMs)
+-                    // A backup may have been restored before the music folder was scanned.
+-                    if (previous.trackId.startsWith("history:") && previous.durationMs == event.track.durationMs) {
+-                        val local = match(event.track)
+-                        if (local != null && dao.linkRestoredEvent(previous.id, previous.trackId, local.id, local.artworkUri) == 1) {
+-                            existing[eventKey] = previous.copy(trackId = local.id, artworkUri = local.artworkUri)
+-                            touched.add(local.id)
+-                        }
+-                    } else {
+-                        touched.add(previous.trackId)
++                    dao.raiseListenedMs(previous.id, event.listenedMs)
++                    if (matched != null && previous.trackId != matched.id) {
++                        check(dao.linkRestoredEvent(previous.id, previous.trackId, matched.id, matched.artworkUri) == 1)
+                     }
+                 } else {
+-                    val matched = match(event.track)
+-                    matched?.let { touched.add(it.id) }
+-                    val fallback = "history:" + java.security.MessageDigest.getInstance("SHA-256").digest("${event.track.title}\n${event.track.artist}\n${event.track.album}".toByteArray()).joinToString("") { "%02x".format(it) }
+-                    val record = LibraryPlayEventEntity(trackId = matched?.id ?: fallback,title = event.track.title,artist = event.track.artist,
+-                        album = event.track.album,artworkUri = matched?.artworkUri,source = event.source,durationMs = event.track.durationMs,
+-                        listenedMs = event.listenedMs,playedAtEpochMs = event.playedAtEpochMs,localEpochDay = event.localEpochDay,localHour = event.localHour)
+-                    val id = dao.insert(record)
+-                    existing[eventKey] = record.copy(id = id)
++                    dao.insert(LibraryPlayEventEntity(trackId = matched?.id ?: fallback, title = track.title, artist = track.artist,
++                        album = track.album, artworkUri = matched?.artworkUri, source = event.source, durationMs = track.durationMs,
++                        listenedMs = event.listenedMs, playedAtEpochMs = event.playedAtEpochMs,
++                        localEpochDay = event.localEpochDay, localHour = event.localHour))
+                     imported++
+                 }
++                matched?.let { touched.add(it.id) }
+             }
+         }
++        start = end
+         yield()
+     }
+     // Reconcile old restores too. Existing play counts can include older or external history.
+diff --git a/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt b/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncStateRepository.kt
+@@ -52,12 +52,24 @@
+             )))
+         }
+     }
+-    if (hidden.isEmpty()) return@withContext desired
++    // A complete scan moves unavailable entries out of membership tables. Do not
++    // interpret this as a user's delete, or disclose any new local metadata.
++    val archived = archivedSelections().filter { entry ->
++        if (favorites) entry.favoriteAt != null else entry.members.any { it.first == syncLocalId(pc.key) }
++    }
++    val protected = hidden.toMutableSet()
++    for (entry in archived) {
++        val t = entry.track
++        protected.add(EchoSyncReconcile.trackKey(EchoSyncTrackRef(t.title, t.artist, t.album, t.durationMs)))
++    }
++    if (protected.isEmpty()) return@withContext desired
+     val available = desired.tracks.groupingBy(EchoSyncReconcile::trackKey).eachCount().toMutableMap()
+     val retained = mutableMapOf<Int, EchoSyncTrackRef>()
+     for ((index, row) in pc.tracks.withIndex()) {
+         val key = EchoSyncReconcile.trackKey(row)
+-        if (key !in hidden) continue
++        if (key !in protected && (-2L..2L).none { delta ->
++                EchoSyncReconcile.trackKey(row.copy(durationMs = row.durationMs + delta * 1000)) in protected
++            }) continue
+         val count = available[key] ?: 0
+         if (count == 0) retained[index] = row else available[key] = count - 1
+     }
+@@ -89,10 +101,11 @@
+             else original.size != current.tracks.size
+         if (!desired.exists) {
+             // A remote deletion cannot account for members excluded from the snapshot.
+-            if (privateMembers) return@withTransaction EchoSyncApplyResult(0, 0, true)
++            if (privateMembers || archivedSelections().any { entry -> entry.members.any { it.first == playlistId } })
++                return@withTransaction EchoSyncApplyResult(0, 0, true, current.revision)
+             require(desired.key != "favorites")
+             dao.deletePlaylist(syncLocalId(desired.key))
+-            return@withTransaction EchoSyncApplyResult(0,0,false)
++            return@withTransaction EchoSyncApplyResult(0, 0, false, syncSnapshot(desired.key).revision)
+         }
+         val (row,currentRows) = syncStateRows(desired.key)
+         val own = currentRows.groupBy { EchoSyncReconcile.trackKey(EchoSyncTrackRef(it.title,it.artist,it.album,it.durationMs)) }
+@@ -151,6 +164,6 @@
+             dao.replacePlaylist(LibraryPlaylistEntity(id,desired.name.ifBlank { row?.name ?: "Playlist" },"mediastore",row?.artworkUri,members.size,maxOf(System.currentTimeMillis(), (row?.updatedAtEpochMs ?: 0L) + 1)),
+                 members.mapIndexed { index,trackId -> LibraryPlaylistTrackEntity(id,trackId,index) })
+         }
+-        EchoSyncApplyResult(wanted.size, missing, missing > 0 || privateMembers)
++        EchoSyncApplyResult(wanted.size, missing, missing > 0 || privateMembers, syncSnapshot(desired.key).revision)
+     }
+ }
+diff --git a/core/model/src/main/java/app/echo/android/model/connect/EchoSyncReconcile.kt b/core/model/src/main/java/app/echo/android/model/connect/EchoSyncReconcile.kt
+--- a/core/model/src/main/java/app/echo/android/model/connect/EchoSyncReconcile.kt
++++ b/core/model/src/main/java/app/echo/android/model/connect/EchoSyncReconcile.kt
+@@ -4,13 +4,38 @@
+ data class EchoSyncBaseline(val phone: EchoSyncState, val pc: EchoSyncState)
+ data class EchoSyncDraft(val phone: EchoSyncState, val pc: EchoSyncState, val phoneDesired: EchoSyncState, val pcDesired: EchoSyncState, val conflict: Boolean)
+ enum class EchoSyncChoice { Phone, Pc, Merge }
+-data class EchoSyncApplyResult(val matched: Int, val missing: Int, val keptExisting: Boolean)
++data class EchoSyncApplyResult(val matched: Int, val missing: Int, val keptExisting: Boolean, val revision: String = "")
+ data class EchoSyncIndexRow(val key: String, val name: String, val phoneCount: Int, val pcCount: Int)
+ 
+ object EchoSyncReconcile {
+     fun trackKey(ref: EchoSyncTrackRef): String = listOf(ref.title.trim().lowercase(),ref.artist.trim().lowercase(),ref.album.orEmpty().trim().lowercase(),(ref.durationMs / 1000).toString()).joinToString("\u001f")
+     fun same(a: EchoSyncState,b: EchoSyncState): Boolean = a.exists == b.exists && a.name == b.name && a.tracks.map(::trackKey) == b.tracks.map(::trackKey)
+-    fun draft(phone: EchoSyncState,pc: EchoSyncState,base: EchoSyncBaseline?): EchoSyncDraft {
++    /** Pair only unambiguous editions before numbering occurrences. Never bucket nearby versions transitively. */
++    private fun aligned(phone: EchoSyncState, pc: EchoSyncState): EchoSyncState {
++        fun label(row: EchoSyncTrackRef) = Triple(row.title.trim().lowercase(), row.artist.trim().lowercase(),
++            row.album.orEmpty().trim().lowercase())
++        fun durations(state: EchoSyncState) = state.tracks.groupBy(::label).mapValues { (_, rows) ->
++            rows.map { it.durationMs }.distinct().singleOrNull()
++        }
++        val local = durations(phone)
++        val remote = durations(pc)
++        return pc.copy(tracks = pc.tracks.map { row ->
++            val key = label(row)
++            val ms = local[key]
++            if (ms != null && ms > 0 && row.durationMs > 0 && remote[key] != null &&
++                kotlin.math.abs(ms - row.durationMs) <= 2000) row.copy(durationMs = ms) else row
++        })
++    }
++
++    fun draft(phone: EchoSyncState, pc: EchoSyncState, base: EchoSyncBaseline?): EchoSyncDraft {
++        val alignedPc = aligned(phone, pc)
++        val previous = base?.copy(pc = aligned(base.phone, base.pc))
++        val draft = reconcile(phone, alignedPc, previous)
++        // Retain the computer's actual representation when the desired content is unchanged.
++        return draft.copy(pc = pc, pcDesired = if (same(alignedPc, draft.pcDesired)) pc else draft.pcDesired)
++    }
++
++    private fun reconcile(phone: EchoSyncState, pc: EchoSyncState, base: EchoSyncBaseline?): EchoSyncDraft {
+         if (base == null) {
+             val union = union(phone.tracks, pc.tracks, phone.key == "favorites")
+             return EchoSyncDraft(phone,pc,phone.copy(name = phone.name.ifBlank { pc.name },exists = phone.exists || pc.exists,tracks = union),
+@@ -25,11 +50,12 @@
+             EchoSyncChoice.Phone -> draft.phone to draft.phone.copy(key = draft.pc.key)
+             EchoSyncChoice.Pc -> draft.pc.copy(key = draft.phone.key) to draft.pc
+             EchoSyncChoice.Merge -> {
++                val pc = aligned(draft.phone, draft.pc)
+                 val a = draft.phone.copy(name = draft.phone.name.ifBlank { draft.pc.name }, exists = draft.phone.exists || draft.pc.exists,
+-                    tracks = union(draft.phone.tracks, draft.pc.tracks, draft.phone.key == "favorites"))
++                    tracks = union(draft.phone.tracks, pc.tracks, draft.phone.key == "favorites"))
+                 val b = draft.pc.copy(name = draft.pc.name.ifBlank { draft.phone.name }, exists = a.exists,
+-                    tracks = union(draft.pc.tracks, draft.phone.tracks, draft.pc.key == "favorites"))
+-                a to b
++                    tracks = union(pc.tracks, draft.phone.tracks, draft.pc.key == "favorites"))
++                a to if (same(pc, b)) draft.pc else b
+             }
+         }
+     }

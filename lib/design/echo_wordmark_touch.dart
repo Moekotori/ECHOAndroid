@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'echo_haptics.dart';
 import 'echo_wordmark.dart';
 import 'motion.dart';
 
@@ -113,7 +113,7 @@ class _TouchableWordmarkState extends State<TouchableWordmark>
     final before = _held;
     if (before == letter) return;
     _held = letter;
-    if (widget.haptics) HapticFeedback.selectionClick();
+    if (widget.haptics) EchoHaptics.selectionClick(context);
     if (_still) {
       _touch.press
         ..fillRange(0, 4, 0)

@@ -60,7 +60,7 @@ class LinkPeer {
       );
 }
 
-/// 播放可以推送到的输出：本机、Echo Link 电脑、DLNA 渲染器和 Chromecast。
+/// 本机与局域网输出。Echo Link 的单曲或队列交接是单独的动作。
 @immutable
 class CastTarget {
   const CastTarget({

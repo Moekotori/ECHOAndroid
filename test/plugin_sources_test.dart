@@ -143,6 +143,26 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     expect(runtime.requests.last, ('ready', 'query', 1));
+    await tester.enterText(find.byType(TextField), ' no matches ');
+    await tester.pump();
+    expect(runtime.requests, [('ready', 'query', 1)]);
+    expect(find.text('Found track'), findsNothing);
+    expect(find.text('Play this page'), findsNothing);
+    expect(find.text('Queue this page'), findsNothing);
+    await tester.tap(find.text('Search Ready source'));
+    await tester.pumpAndSettle();
+    expect(runtime.requests, [
+      ('ready', 'query', 1),
+      ('ready', 'no matches', 1),
+    ]);
+    expect(find.textContaining('no matches'), findsWidgets);
+    await tester.tap(find.text('Clear search'));
+    await tester.pumpAndSettle();
+    expect(runtime.browsed.last, ('ready', null, 1));
+    expect(find.text('Provider album'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'query');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Found track'));
     await tester.pumpAndSettle();
     expect(runtime.played, [('ready', 'the-track')]);
@@ -229,6 +249,9 @@ class _SourceRuntime extends Fake implements PluginRuntime {
     int page,
   ) async {
     requests.add((id, query, page));
+    if (query == 'no matches') {
+      return PluginSourcePage(tracks: const [], hasMore: false);
+    }
     return PluginSourcePage(tracks: [_track], hasMore: false);
   }
 

@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -579,7 +579,7 @@ class _Revert extends StatelessWidget {
               scale: .84,
               semanticLabel: label,
               onTap: () {
-                HapticFeedback.selectionClick();
+                EchoHaptics.selectionClick(context);
                 onTap();
               },
               child: SizedBox.square(

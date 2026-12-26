@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/choice_sheet.dart';
 import '../../design/colors.dart';
+import '../../design/input_sheet.dart';
+import '../../design/pressable.dart';
+import '../../design/sheet_frame.dart';
 import '../../design/text_sheet.dart';
 import '../../l10n/localization.dart';
 import 'plugin_controller.dart';
@@ -84,23 +87,126 @@ class PluginParameter extends StatelessWidget {
     String initial,
     ValueChanged<Object> onChange,
   ) async {
-    final color = field.type == 'color';
-    final value = await showTextSheet(
+    final value = field.type == 'color'
+        ? await _pickColor(context, initial)
+        : await showTextSheet(
+            context,
+            title: field.label,
+            initial: initial,
+            hint: context.l10n.pluginEnterValue,
+            maxLength: 1000,
+            allowEmpty: true,
+            accepts: field.accepts,
+          );
+    if (value != null && context.mounted && value != initial) onChange(value);
+  }
+
+  Future<String?> _pickColor(BuildContext context, String initial) {
+    final l = context.l10n;
+    var draft = initial;
+    String normalize(String text) {
+      final value = text.trim();
+      return value.startsWith('#') ? value : '#$value';
+    }
+
+    const palette = [
+      '#D95765',
+      '#ED903D',
+      '#D8AE35',
+      '#319D81',
+      '#4586D9',
+      '#8871DC',
+    ];
+    return showEchoSheet<String>(
       context,
-      title: field.label,
-      initial: initial,
-      hint: color ? '#RRGGBB' : context.l10n.pluginEnterValue,
-      maxLength: color ? 9 : 1000,
-      allowEmpty: !color,
-      accepts: field.accepts,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final hex = normalize(draft);
+          final valid = field.accepts(hex);
+          void choose(String value) {
+            if (ModalRoute.isCurrentOf(context) != false &&
+                field.accepts(value)) {
+              Navigator.pop(context, value);
+            }
+          }
+
+          return InputSheet(
+            title: field.label,
+            note: l.pluginColorQuick,
+            error: valid || draft.isEmpty ? null : l.pluginColorFormat,
+            submit: l.save,
+            onSubmit: valid && hex.toUpperCase() != initial.toUpperCase()
+                ? () => choose(hex)
+                : null,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final color in palette)
+                      Tooltip(
+                        message: color,
+                        child: Pressable(
+                          semanticLabel: color,
+                          onTap: () => choose(color),
+                          child: SizedBox.square(
+                            dimension: 44,
+                            child: Center(child: _Swatch(color, size: 30)),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 16, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        initialValue: initial,
+                        selectAllOnFocus: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.done,
+                        textCapitalization: TextCapitalization.characters,
+                        onChanged: (value) =>
+                            update(() => draft = value.trim()),
+                        onFieldSubmitted: (raw) => choose(normalize(raw)),
+                        decoration: InputDecoration(
+                          hintText: '#RRGGBB',
+                          prefixIcon: valid
+                              ? Center(widthFactor: 1, child: _Swatch(hex))
+                              : const Icon(Icons.palette_outlined),
+                          filled: true,
+                          border: OutlineInputBorder(
+                            borderSide: BorderSide.none,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () => choose(field.initial as String),
+                      child: Text(l.backgroundTuneReset),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
-    if (value != null) onChange(value);
   }
 }
 
 /// 颜色参数当前值的小色块。
 class _Swatch extends StatelessWidget {
-  const _Swatch(this.hex);
+  const _Swatch(this.hex, {this.size = 20});
+  final double size;
   final String hex;
 
   @override
@@ -111,8 +217,8 @@ class _Swatch extends StatelessWidget {
       hex.length == 7 ? raw | 0xff000000 : ((raw & 0xff) << 24) | (raw >> 8),
     );
     return Container(
-      width: 20,
-      height: 20,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,

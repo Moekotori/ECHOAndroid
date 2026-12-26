@@ -93,7 +93,7 @@ class PcNowPlayingCard extends StatelessWidget {
                       const SizedBox(height: 1),
                       Text(
                         [
-                          pc.artist,
+                          context.l10n.pcArtist(pc.artist),
                           if (sampleTrack != null) sampleTrack!.album,
                         ].where((s) => s.isNotEmpty).join(' · '),
                         maxLines: 1,
@@ -253,7 +253,7 @@ class _Pulse extends StatefulWidget {
 }
 
 class _PulseState extends State<_Pulse> with VisualTicks {
-  double _phase = 0;
+  final _phase = ValueNotifier(0.0);
 
   @override
   void didChangeDependencies() {
@@ -263,18 +263,42 @@ class _PulseState extends State<_Pulse> with VisualTicks {
 
   @override
   void onVisualTick(Duration delta) {
-    setState(() => _phase = (_phase + delta.inMicroseconds / 1000000) % 2);
+    _phase.value = (_phase.value + delta.inMicroseconds / 1000000) % 2;
   }
 
   @override
-  Widget build(BuildContext context) => Opacity(
-    opacity: .675 + .325 * math.cos(_phase * math.pi),
-    child: Container(
-      width: 6,
-      height: 6,
-      decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+  void dispose() {
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      size: const Size.square(6),
+      painter: _PulsePainter(_phase, widget.color),
     ),
   );
+}
+
+class _PulsePainter extends CustomPainter {
+  _PulsePainter(this.phase, this.color) : super(repaint: phase);
+  final ValueNotifier<double> phase;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final opacity = .675 + .325 * math.cos(phase.value * math.pi);
+    canvas.drawCircle(
+      size.center(Offset.zero),
+      3,
+      Paint()..color = color.withValues(alpha: color.a * opacity),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PulsePainter old) =>
+      old.phase != phase || old.color != color;
 }
 
 /// 复用播放进度时钟，时间文字每秒变化一次。
@@ -364,12 +388,14 @@ class _LiveProgressState extends State<_LiveProgress> with VisualTicks {
             borderRadius: BorderRadius.circular(2),
             child: SizedBox(
               height: 3,
-              child: ValueListenableBuilder<double>(
-                valueListenable: _fraction,
-                builder: (context, f, _) => LinearProgressIndicator(
-                  value: f,
-                  backgroundColor: c.hair,
-                  color: widget.color,
+              child: RepaintBoundary(
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _fraction,
+                  builder: (context, f, _) => LinearProgressIndicator(
+                    value: f,
+                    backgroundColor: c.hair,
+                    color: widget.color,
+                  ),
                 ),
               ),
             ),

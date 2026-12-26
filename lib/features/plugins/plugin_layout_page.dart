@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/colors.dart';
 import '../../design/echo_switch.dart';
 import '../../design/glass.dart';
+import '../../design/press_highlight.dart';
 import '../../l10n/localization.dart';
 import 'plugin_controller.dart';
 import 'plugin_labels.dart';
@@ -28,9 +29,10 @@ class PluginLayoutPage extends StatelessWidget {
         PluginBody(
           top: 0,
           children: [
+            if (slots.isNotEmpty) PluginFootnote(l.pluginLayoutHint),
             for (final slot in slots)
               _ComponentGroup(controller: controller, slot: slot),
-            if (slots.length < 3)
+            if (slots.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: PluginFootnote(l.pluginNoComponents),
@@ -110,12 +112,51 @@ class _ComponentGroup extends StatelessWidget {
             },
           ),
         ),
-        if (slot == 'home')
-          PluginTextAction(
-            label: l.pluginResetHome,
-            onTap: controller.resetHomeLayout,
-          ),
+        if (slot == 'home') _HomeReset(controller: controller),
       ],
+    );
+  }
+}
+
+class _HomeReset extends StatefulWidget {
+  const _HomeReset({required this.controller});
+  final PluginController controller;
+
+  @override
+  State<_HomeReset> createState() => _HomeResetState();
+}
+
+class _HomeResetState extends State<_HomeReset> {
+  VoidCallback? _undo;
+
+  @override
+  void didUpdateWidget(_HomeReset oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        widget.controller.hasHomeLayoutChanges) {
+      _undo = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final undo = _undo;
+    if (undo != null) {
+      return PluginTextAction(
+        label: context.l10n.pluginUndoLayout,
+        onTap: () {
+          undo();
+          setState(() => _undo = null);
+        },
+      );
+    }
+    if (!widget.controller.hasHomeLayoutChanges) return const SizedBox.shrink();
+    return PluginTextAction(
+      label: context.l10n.pluginResetHome,
+      onTap: () {
+        final restore = widget.controller.resetHomeLayout();
+        setState(() => _undo = restore);
+      },
     );
   }
 }
@@ -156,44 +197,51 @@ class _ComponentRow extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: AnimatedOpacity(
-                opacity: visible ? 1 : .45,
-                duration: const Duration(milliseconds: 200),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        height: 22 / 16,
-                        color: c.fg,
-                      ),
-                    ),
-                    if (sub case final sub?)
-                      Text(
-                        sub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 18 / 13,
-                          color: c.fg2,
+            child: ExcludeSemantics(
+              child: PressHighlight(
+                onTap: () => onVisible(!visible),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 52),
+                  alignment: AlignmentDirectional.centerStart,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: AnimatedOpacity(
+                    opacity: visible ? 1 : .45,
+                    duration: const Duration(milliseconds: 200),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16,
+                            height: 22 / 16,
+                            color: c.fg,
+                          ),
                         ),
-                      ),
-                  ],
+                        if (sub case final sub?)
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 18 / 13,
+                              color: c.fg2,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
           const SizedBox(width: 12),
           Semantics(
-            label: '$title · ${l.pluginVisible}',
+            label: [title, ?sub, l.pluginVisible].join(' · '),
             child: EchoSwitch(
               value: visible,
               onChanged: onVisible,

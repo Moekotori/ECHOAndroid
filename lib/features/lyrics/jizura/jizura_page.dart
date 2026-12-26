@@ -7,6 +7,7 @@ import '../../../design/cover_art.dart';
 import '../../../design/pressable.dart';
 import '../../../design/visual_ticks.dart';
 import '../../../l10n/localization.dart';
+import '../../player/seek_scrub.dart';
 import '../lyric_line.dart';
 import '../lyrics_clock.dart';
 import 'jizura_lyrics.dart';
@@ -20,6 +21,7 @@ import 'jizura_view.dart';
 class JizuraLyricsPage extends StatefulWidget {
   const JizuraLyricsPage({
     super.key,
+    this.seekTarget,
     required this.trackKey,
     required this.title,
     required this.artist,
@@ -54,6 +56,7 @@ class JizuraLyricsPage extends StatefulWidget {
 
   /// 歌词时间（含蓝牙延迟补偿）；交给引擎的时钟与进度条都读 `clock.now`。
   final LyricsClock clock;
+  final Object? seekTarget;
   final bool playing, lyricsLoading, translation, canPrevious, canNext;
   final double speed;
   final Duration duration;
@@ -441,8 +444,13 @@ class _Controls extends StatelessWidget {
         const SizedBox(height: 12),
         ValueListenableBuilder(
           valueListenable: position,
-          builder: (context, at, _) =>
-              _SeekBar(at: at, total: total, ink: ink, onSeek: onSeek),
+          builder: (context, at, _) => _SeekBar(
+            key: ValueKey(page.seekTarget ?? page.trackKey),
+            at: at,
+            total: total,
+            ink: ink,
+            onSeek: onSeek,
+          ),
         ),
         ValueListenableBuilder(
           valueListenable: position,
@@ -518,6 +526,7 @@ class _Controls extends StatelessWidget {
 /// 细进度条：点按或拖动跳转，拖动时只在松手后跳一次。
 class _SeekBar extends StatefulWidget {
   const _SeekBar({
+    super.key,
     required this.at,
     required this.total,
     required this.ink,
@@ -532,11 +541,9 @@ class _SeekBar extends StatefulWidget {
   State<_SeekBar> createState() => _SeekBarState();
 }
 
-class _SeekBarState extends State<_SeekBar> {
-  double? _drag;
-
-  double _fraction(Offset local, double width) =>
-      (local.dx / width).clamp(0.0, 1.0);
+class _SeekBarState extends State<_SeekBar> with SeekBarGestures<_SeekBar> {
+  @override
+  Object get seekTarget => (widget.key, widget.total);
 
   void _commit(double f) => widget.onSeek(
     Duration(milliseconds: (widget.total.inMilliseconds * f).round()),
@@ -546,48 +553,27 @@ class _SeekBarState extends State<_SeekBar> {
   Widget build(BuildContext context) {
     final total = widget.total.inMilliseconds;
     final played =
-        _drag ??
+        seekPreview ??
         (total > 0 ? (widget.at.inMilliseconds / total).clamp(0.0, 1.0) : 0.0);
-    return LayoutBuilder(
-      builder: (context, box) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: total > 0
-            ? (d) => _commit(_fraction(d.localPosition, box.maxWidth))
-            : null,
-        onHorizontalDragStart: total > 0
-            ? (d) => setState(
-                () => _drag = _fraction(d.localPosition, box.maxWidth),
-              )
-            : null,
-        onHorizontalDragUpdate: total > 0
-            ? (d) => setState(
-                () => _drag = _fraction(d.localPosition, box.maxWidth),
-              )
-            : null,
-        onHorizontalDragEnd: total > 0
-            ? (_) {
-                final f = _drag;
-                setState(() => _drag = null);
-                if (f != null) _commit(f);
-              }
-            : null,
-        child: SizedBox(
-          height: 24,
-          child: Center(
-            child: Container(
-              height: 2,
-              decoration: BoxDecoration(
-                color: widget.ink.withValues(alpha: .22),
-                borderRadius: BorderRadius.circular(1),
-              ),
-              alignment: Alignment.centerLeft,
-              child: FractionallySizedBox(
-                widthFactor: played,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: widget.ink,
-                    borderRadius: BorderRadius.circular(1),
-                  ),
+    return seekBar(
+      enabled: total > 0,
+      onSeek: _commit,
+      child: SizedBox(
+        height: 24,
+        child: Center(
+          child: Container(
+            height: 2,
+            decoration: BoxDecoration(
+              color: widget.ink.withValues(alpha: .22),
+              borderRadius: BorderRadius.circular(1),
+            ),
+            alignment: Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: played,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: widget.ink,
+                  borderRadius: BorderRadius.circular(1),
                 ),
               ),
             ),

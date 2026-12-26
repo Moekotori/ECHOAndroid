@@ -20,6 +20,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BackupPayloadTest {
+    @Test fun playlistArtRoundTripsSeparatelyFromGeneralAssets() = runBlocking {
+        val styles = JSONArray().put(JSONObject().put("index", 0).put("cover", true).put("folder", "Travel/夜"))
+        val encoded = encodeBackupPayload(EchoBackupDocument(), emptyMap(), JSONArray(), playlistAppearance = styles)
+        val assets = (0..4).associate { "assets/playlist-$it.jpg" to byteArrayOf(1, 2, it.toByte()) }
+        val out = ByteArrayOutputStream()
+        writeBackupArchive(out, encoded, assets)
+        val restored = readBackupArchive(out.toByteArray().inputStream())
+        assertEquals("Travel/夜", decodeBackupPayload(restored.metadata).second
+            .getJSONArray("mobilePlaylistAppearance").getJSONObject(0).getString("folder"))
+        for ((name, bytes) in assets) assertArrayEquals(bytes, restored.assets[name])
+    }
+
+    @Test fun playlistArtRejectsUnsafePaths() {
+        for (name in listOf("assets/playlist-../track.jpg", "assets/playlist-0.png", "assets/playlist-0.jpg/other")) {
+            val out = ByteArrayOutputStream()
+            writeBackupArchive(out, "{}".toByteArray(), mapOf(name to byteArrayOf(1)))
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { readBackupArchive(out.toByteArray().inputStream()) }
+            }
+        }
+    }
+
     @Test fun hiddenAndExplicitZeroRatingSurviveTheArchiveAndOldPayloadsStillDecode() {
         val row = JSONObject().put("title", "Demo").put("artist", "Artist").put("album", "Record")
             .put("durationMs", 123000L).put("hidden", true).put("rating", 0)

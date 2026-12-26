@@ -79,8 +79,9 @@ enum EchoKeyboardShortcut {
         final forward = this == next;
         final delta = forward ? 1 : -1;
         if (casting != null) {
-          if (forward ? casting.canNext : casting.canPrevious)
+          if (forward ? casting.canNext : casting.canPrevious) {
             cast!.skip(delta);
+          }
         } else if (remoteMode) {
           remote.skip(delta);
         } else if (forward) {

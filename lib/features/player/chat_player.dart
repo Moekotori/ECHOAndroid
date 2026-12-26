@@ -8,6 +8,7 @@ import '../settings/settings_controller.dart';
 import 'player_controller.dart';
 import 'player_more_sheet.dart';
 import 'player_options.dart';
+import 'seek_scrub.dart';
 
 /// 选中「消息」样式时的播放页内容：把本机播放、收藏、队列、投送、信号路径和
 /// 播放设置交给 [ChatLyricsPage]。顶栏「更多」打开一张操作抽屉。
@@ -42,6 +43,7 @@ class _ChatPlayerState extends State<ChatPlayer> with TrackFavorite {
     if (track == null) return const SizedBox.shrink();
     final clock = widget.clock;
     return ChatLyricsPage(
+      seekTarget: seekIdentity(player),
       title: track.title,
       artist: track.artist,
       album: track.album,

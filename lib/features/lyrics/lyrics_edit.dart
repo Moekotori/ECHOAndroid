@@ -54,6 +54,10 @@ class LyricsEdit {
     'text': line.text,
     'translation': line.translation,
     'romanization': line.romanization,
+    'romanizationWords': <_Row>[
+      for (final w in line.romanizationWords)
+        {'start': w.startMs, 'end': w.endMs, 'text': w.text},
+    ],
     'kana': line.kana,
     'speaker': line.speaker,
     'speakerId': line.speakerId,
@@ -77,6 +81,14 @@ class LyricsEdit {
       'text': line.text,
       'translation': line.translation,
       'romanization': line.romanization,
+      'romanizationWords': <_Row>[
+        for (final w in line.romanizationWords)
+          {
+            'start': time(w.start),
+            'end': w.end == null ? null : time(w.end!),
+            'text': w.text,
+          },
+      ],
       'speaker': line.speaker,
       'background': line.background,
       'alternates': [
@@ -191,6 +203,16 @@ class LyricsEdit {
         'text': edit.text,
         'start': edit.start,
         'end': end == null || !timed ? null : math.max(edit.start, end + shift),
+        'romanizationWords': [
+          if (timed)
+            for (final word in row['romanizationWords'] as List<_Row>)
+              {
+                'text': word['text'],
+                'start': math.max(0, (word['start'] as int) + shift),
+                if (word['end'] case final int value)
+                  'end': math.max(0, value + shift),
+              },
+        ],
         'words': [
           if (parts != null && timed)
             for (final (j, word) in words.indexed)

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'motion.dart';
 
 /// 列表行的按下反馈：按下时铺一层淡色，松开后慢慢退掉。行本身不缩放，避免整张卡片晃动。
 class PressHighlight extends StatefulWidget {
@@ -28,9 +29,17 @@ class _PressHighlightState extends State<PressHighlight>
     reverseDuration: const Duration(milliseconds: 320),
   );
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _c
+      ..duration = Motion.of(context, const Duration(milliseconds: 70))
+      ..reverseDuration = Motion.of(context, Motion.medium);
+  }
+
   void _up() {
     if (_c.value < 1 && _c.status == AnimationStatus.forward) {
-      _c.forward().whenCompleteOrCancel(() {
+      _c.forward().then<void>((_) {
         if (mounted) _c.reverse();
       });
     } else {
@@ -58,17 +67,31 @@ class _PressHighlightState extends State<PressHighlight>
         onTapCancel: enabled ? () => _c.reverse() : null,
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
-        child: AnimatedBuilder(
-          animation: _c,
-          builder: (context, child) => DecoratedBox(
-            decoration: BoxDecoration(
-              color: Color.lerp(fill.withValues(alpha: 0), fill, _c.value),
-            ),
-            child: child,
-          ),
+        child: CustomPaint(
+          painter: _HighlightPainter(_c, fill),
           child: widget.child,
         ),
       ),
     );
   }
+}
+
+class _HighlightPainter extends CustomPainter {
+  _HighlightPainter(this.progress, this.fill) : super(repaint: progress);
+
+  final Animation<double> progress;
+  final Color fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress.value == 0) return;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = fill.withValues(alpha: fill.a * progress.value),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_HighlightPainter old) =>
+      progress != old.progress || fill != old.fill;
 }

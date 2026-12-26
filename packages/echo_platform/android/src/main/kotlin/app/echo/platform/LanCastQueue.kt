@@ -14,8 +14,16 @@ internal class LanCastQueue(
     val isCurrent: () -> Boolean,
     val pause: () -> Unit,
 ) {
-    val plan = EchoLinkCastPolicy.plan(tracks, startIndex = 0)
+    val plan = EchoLinkCastPolicy.plan(tracks, startIndex = 0, sourceRanges = true).let { plan ->
+        if (plan is EchoLinkCastPlan.LocalHttp && plan.tracks.any {
+            (it.clipStartMs > 0 || it.clipEndMs > 0 || CueSheetPolicy.isCueTrackId(it.id)) && !it.canRenderCue()
+        }) EchoLinkCastPlan.Blocked(app.echo.android.connect.EchoLinkCastBlockReason.ClippedTrack) else plan
+    }
 }
+
+internal fun EchoLinkCastSourceTrack.canRenderCue(): Boolean = CueSheetPolicy.isCueTrackId(id) &&
+    EchoLinkCastPolicy.isLocalFileUri(uri) && (CueSheetPolicy.clipRangeUs(uri) != null ||
+    (clipStartMs >= 0 && (clipEndMs > clipStartMs || clipStartMs > 0 && clipEndMs == 0L)))
 
 internal fun EchoLinkCastSourceTrack.castPublication(
     peer: String,
@@ -24,13 +32,17 @@ internal fun EchoLinkCastSourceTrack.castPublication(
     val mediaUri = CueSheetPolicy.playbackUri(uri)
     val artwork = artworkUri?.takeIf(EchoLinkCastPolicy::isLocalFileUri)
         ?: catalog?.artworkUrl
-    val streamMime = catalog?.format?.mimeType ?: catalog?.mimeType ?: mimeType
+    val wave = canRenderCue()
+    val waveUri = if (!wave) null else if (CueSheetPolicy.clipRangeUs(uri) != null) uri else
+        CueSheetPolicy.contentUri(mediaUri, 1, app.echo.android.model.library.CueClipRangeUs(
+            clipStartMs * 1000, clipEndMs.takeIf { it > clipStartMs }?.times(1000)))
+    val streamMime = if (wave) "audio/wav" else catalog?.format?.mimeType ?: catalog?.mimeType ?: mimeType
     val streamFormat = EchoLinkCastFormat.fromTrack(mediaUri, streamMime, sampleRateHz, bitDepth, channelCount, codec)
     return EchoLinkCastPublication(
         token = EchoLinkCastPolicy.newToken(),
         trackId = id,
         peerHost = peer,
-        uri = mediaUri,
+        uri = waveUri ?: mediaUri,
         title = title.take(512),
         artist = artist.take(512),
         album = album?.take(512),
@@ -38,6 +50,7 @@ internal fun EchoLinkCastSourceTrack.castPublication(
         mimeType = streamMime,
         artworkUrl = artwork,
         artworkToken = artwork?.let { EchoLinkCastPolicy.newToken() },
-        format = EchoLinkCastFormat.merge(catalog?.format, streamFormat),
+        format = if (wave) EchoLinkCastFormat.fromTrack("cue.wav", "audio/wav", sampleRateHz, 16, channelCount, "pcm")
+            else EchoLinkCastFormat.merge(catalog?.format, streamFormat),
     )
 }

@@ -330,8 +330,9 @@ void main() {
         calls.add(call.method);
         switch (call.method) {
           case 'scanLibrary':
-            if (permissionNeeded)
+            if (permissionNeeded) {
               throw PlatformException(code: 'audioPermission');
+            }
             return {
               'id': 'active-scan',
               'phase': 'preparing',

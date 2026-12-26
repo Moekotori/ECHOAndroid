@@ -1,6 +1,6 @@
 package app.echo.platform
 
-import android.content.ContentResolver
+import android.content.Context
 import app.echo.android.connect.EchoLinkCastBody
 import app.echo.android.connect.EchoLinkCastBodyFactory
 import app.echo.android.connect.EchoLinkCastPolicy
@@ -11,8 +11,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** Authorize HTTP playback on the phone, which exposes only an opaque LAN stream URL. */
-internal class LanCastMedia(resolver: ContentResolver) : EchoLinkCastBodyFactory {
-    private val local = PhoneSharedMedia(resolver)
+internal class LanCastMedia(context: Context) : EchoLinkCastBodyFactory {
+    private val local = PhoneSharedMedia(context.contentResolver, context, cast = true)
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)

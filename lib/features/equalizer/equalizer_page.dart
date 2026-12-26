@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_switch.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -71,7 +71,7 @@ class _EqualizerPageState extends State<EqualizerPage>
   static bool _effectsOff(SettingsController s) => localDspBypassed(s);
 
   void _enable(SettingsController s) {
-    if (s.flag('haptics')) HapticFeedback.lightImpact();
+    if (s.flag('haptics')) EchoHaptics.lightImpact(context);
     s.set('eqOn', true);
   }
 
@@ -204,7 +204,7 @@ class _EqualizerPageState extends State<EqualizerPage>
                           index: parametric ? 1 : 0,
                           onChanged: (i) {
                             if (s.flag('haptics')) {
-                              HapticFeedback.selectionClick();
+                              EchoHaptics.selectionClick(context);
                             }
                             setEqParametric(s, i == 1);
                           },

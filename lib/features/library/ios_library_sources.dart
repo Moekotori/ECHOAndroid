@@ -1,4 +1,5 @@
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/remembered_scroll.dart';
@@ -9,6 +10,11 @@ import '../../app/tab_reselect.dart';
 
 import '../../design/cover_art.dart';
 import '../../design/morph_tabs.dart';
+import '../../design/search_field.dart';
+import '../bands/artist_bands.dart';
+import '../bands/band_browser.dart';
+import '../bands/band_directory.dart';
+import '../bands/band_library.dart';
 import '../../design/toast.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
@@ -108,9 +114,15 @@ class _LocalFiles extends StatefulWidget {
   State<_LocalFiles> createState() => _LocalFilesState();
 }
 
-enum _View { songs, albums, artists, favorites, playlists, recent }
+({List<String> ids, int total}) _matchPlaylistInBackground(
+  (String, List<Map>) input,
+) => matchIosPlaylist(input.$1, input.$2);
+
+enum _View { songs, albums, artists, bands, favorites, playlists, recent }
 
 class _LocalFilesState extends State<_LocalFiles> {
+  final _bandSearch = TextEditingController();
+  List<String> _bandNames = const [];
   late final _states = widget.service.states;
   _IosTrackIndex? _trackIndex;
 
@@ -137,11 +149,14 @@ class _LocalFilesState extends State<_LocalFiles> {
 
   void _selectGroup(String? group) => setState(() {
     _group = group;
-    _memory?.write('ios-library/group/${_view.name}', group);
+    if (_view != _View.bands) {
+      _memory?.write('ios-library/group/${_view.name}', group);
+    }
   });
 
   @override
   void dispose() {
+    _bandSearch.dispose();
     _position.dispose();
     super.dispose();
   }
@@ -178,11 +193,36 @@ class _LocalFilesState extends State<_LocalFiles> {
     }
   }
 
-  Future<void> _importLyrics(Track track) async {
+  Future<void> _importLyrics(Track track, bool isCue) async {
     if (_importing) return;
     setState(() => _importing = true);
     try {
-      final imported = await widget.service.importLyrics(track.id);
+      var whole = false;
+      if (isCue) {
+        final l = context.l10n;
+        final choice = await showEchoDialog<bool>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(l.lyricsCueTimeline),
+            children: [
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(l.lyricsCueTrack),
+              ),
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(l.lyricsCueDisc),
+              ),
+            ],
+          ),
+        );
+        if (choice == null || !mounted) return;
+        whole = choice;
+      }
+      final imported = await widget.service.importLyrics(
+        track.id,
+        whole: whole,
+      );
       if (imported && mounted) widget.onLyricsChanged?.call(track.id);
     } on Exception {
       if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
@@ -248,9 +288,13 @@ class _LocalFilesState extends State<_LocalFiles> {
     );
     if (!mounted || confirmed != true || name.trim().isEmpty) return;
     await _run(() async {
-      final id = await widget.service.createPlaylist(name.trim());
-      if (id != null && first != null) {
-        await widget.service.editPlaylist(id, first.id, add: true);
+      if (first == null) {
+        await widget.service.createPlaylist(name.trim());
+      } else {
+        await widget.service.replacePlaylist(
+          name: name.trim(),
+          trackIds: [first.id],
+        );
       }
     });
   }
@@ -260,6 +304,7 @@ class _LocalFilesState extends State<_LocalFiles> {
     List<Map> playlists, {
     String? currentPlaylist,
     int? position,
+    required bool isCue,
     required bool hasSelectedLyrics,
   }) async {
     final l = context.l10n;
@@ -282,7 +327,7 @@ class _LocalFilesState extends State<_LocalFiles> {
             SimpleDialogOption(
               onPressed: () {
                 Navigator.pop(context);
-                _importLyrics(track);
+                _importLyrics(track, isCue);
               },
               child: Text(l.tagLyricsImport),
             ),
@@ -323,7 +368,11 @@ class _LocalFilesState extends State<_LocalFiles> {
   Future<void> _importPlaylist(List<Map> rows) => _run(() async {
     final picked = await widget.service.pickPlaylist();
     if (picked == null || !mounted) return;
-    final result = matchIosPlaylist(picked['text']!, rows);
+    final text = picked['text']!;
+    final result = text.length > 256 * 1024
+        ? await compute(_matchPlaylistInBackground, (text, rows))
+        : matchIosPlaylist(text, rows);
+    if (!mounted) return;
     final l = context.l10n;
     final name = picked['name']!;
     final confirmed = await showEchoDialog<bool>(
@@ -385,16 +434,18 @@ class _LocalFilesState extends State<_LocalFiles> {
           );
         });
       case 'delete':
-        if (!await confirmPlaylistDelete(context, name: title) || !mounted)
+        if (!await confirmPlaylistDelete(context, name: title) || !mounted) {
           return;
+        }
         await _run(() async {
           if (await widget.service.deletePlaylist(
                 id,
                 expectedIds: ids,
                 expectedName: title,
               ) &&
-              mounted)
+              mounted) {
             _selectGroup(null);
+          }
         });
       case 'export':
         await _run(() async {
@@ -416,6 +467,7 @@ class _LocalFilesState extends State<_LocalFiles> {
           _View.songs: l.tracks,
           _View.albums: l.albums,
           _View.artists: l.libraryArtists,
+          _View.bands: l.libraryBands,
           _View.favorites: l.libraryFavorites,
           _View.playlists: l.playlists,
           _View.recent: l.historyRecent,
@@ -440,11 +492,15 @@ class _LocalFilesState extends State<_LocalFiles> {
           _View.albums => track.album.isEmpty ? l.iosUnknownAlbum : track.album,
           _ => track.artist.isEmpty ? l.iosUnknownArtist : track.artist,
         };
-        final selected = groupedTracks == null
+        final selected = _view == _View.bands
+            ? group
+            : groupedTracks == null
             ? (playlist?['name'] as String?)
             : groupTitle(groupedTracks.last);
         final visible = switch (_view) {
           _View.songs => index.tracks,
+          _View.bands =>
+            group == null ? const <Track>[] : index.bandTracks(_bandNames),
           _View.favorites => index.favorites,
           _View.recent => index.resolve(data?['recent']),
           _View.artists || _View.albums => groupedTracks ?? const <Track>[],
@@ -541,7 +597,47 @@ class _LocalFilesState extends State<_LocalFiles> {
                   ),
                 ),
               ),
-              if (snapshot.hasError ||
+              if (_view == _View.bands && selected == null) ...[
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverToBoxAdapter(
+                    child: EchoSearchField(
+                      controller: _bandSearch,
+                      hint: l.bandSearch,
+                      maxLength: 256,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                ),
+                BandBrowser(
+                  controller: _position.controller,
+                  tracks: index.tracks,
+                  query: _bandSearch.text.trim(),
+                  onClear: () => setState(_bandSearch.clear),
+                  onOpen: (row) {
+                    _bandNames = row.names;
+                    _selectGroup(row.band.name);
+                  },
+                ),
+              ] else if (_view == _View.bands || _view == _View.artists)
+                if (selected != null)
+                  SliverToBoxAdapter(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: ArtistBands(
+                            name: selected,
+                            count: visible.length,
+                            cover: visible.firstOrNull?.cover,
+                          ),
+                        ),
+                        ArtistBandMenu(selected),
+                      ],
+                    ),
+                  ),
+              if (_view == _View.bands && selected == null)
+                const SliverToBoxAdapter(child: SizedBox.shrink())
+              else if (snapshot.hasError ||
                   (data != null &&
                       index.tracks.isEmpty &&
                       _view != _View.playlists))
@@ -602,6 +698,7 @@ class _LocalFilesState extends State<_LocalFiles> {
                       onLongPress: () => _showTrackActions(
                         track,
                         lists,
+                        isCue: index.cueTracks.contains(track.id),
                         hasSelectedLyrics: index.withSelectedLyrics.contains(
                           track.id,
                         ),
@@ -645,6 +742,7 @@ class _IosTrackIndex {
       tracks.add(track);
       byId[track.id] = track;
       if (row['available'] == false) unavailable.add(track.id);
+      if (row['isCue'] == true) cueTracks.add(track.id);
       if (row['hasSelectedLyrics'] == true) withSelectedLyrics.add(track.id);
       if (row['albumArtist'] case final String artist when artist.isNotEmpty) {
         _albumArtists[track.id] = artist;
@@ -658,6 +756,7 @@ class _IosTrackIndex {
   final byId = <String, Track>{};
   final unavailable = <String>{};
   final withSelectedLyrics = <String>{};
+  final cueTracks = <String>{};
   final _albumArtists = <String, String>{};
   late final favorites = tracks.where((track) => track.favorite).toList();
 
@@ -668,6 +767,20 @@ class _IosTrackIndex {
   late final artists = _group((track) => track.artist);
   late final albumKeys = albums.keys.toList();
   late final artistKeys = artists.keys.toList();
+  List<String>? _bandNames;
+  List<Track> _bandTracks = const [];
+  List<Track> bandTracks(List<String> names) {
+    if (identical(_bandNames, names)) return _bandTracks;
+    _bandNames = names;
+    final keys = names.map(bandCreditKey).toSet();
+    return _bandTracks = [
+      for (final t in tracks)
+        if (BandLibrary.trackCredits(
+          t,
+        ).any((name) => keys.contains(bandCreditKey(name))))
+          t,
+    ];
+  }
 
   String albumArtist(Track track) => _albumArtists[track.id] ?? track.artist;
 

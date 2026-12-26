@@ -52,6 +52,10 @@
                 <data android:mimeType="application/flac" />
                 <data android:mimeType="application/x-flac" />
                 <data android:mimeType="application/x-ape" />
+                <data android:mimeType="application/x-tak" />
+                <data android:mimeType="application/x-cue" />
+                <data android:mimeType="application/x-cuesheet" />
+                <data android:mimeType="text/x-cue" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -63,6 +67,10 @@
                 <data android:mimeType="application/flac" />
                 <data android:mimeType="application/x-flac" />
                 <data android:mimeType="application/x-ape" />
+                <data android:mimeType="application/x-tak" />
+                <data android:mimeType="application/x-cue" />
+                <data android:mimeType="application/x-cuesheet" />
+                <data android:mimeType="text/x-cue" />
             </intent-filter>
         </activity>
         <activity-alias android:name=".nfc.NfcMusicEntry"

@@ -56,12 +56,10 @@ internal class LocalLibraryFiles(
         val label = name.substringBeforeLast('.').trim().take(80).ifBlank { "Playlist" }
         playlist = label to result
         playlistSession++
-        val destinations = database.playlistDao().getPlaylistsBySource(LibrarySource.MediaStore.id)
-            .filter(::editableImportTarget).sortedByDescending { it.updatedAtEpochMs }.take(1_000)
+        val hasTargets = LocalPlaylistMembers(database, repository).targets(emptyList()).isNotEmpty()
         mapOf("session" to playlistSession, "name" to label, "matched" to result.occurrences().size,
             "duplicates" to result.duplicateEntries, "total" to result.totalEntries,
-            "targets" to destinations.map { mapOf("id" to it.id, "name" to it.name, "count" to it.trackCount,
-                "revision" to it.updatedAtEpochMs) })
+            "pagedTargets" to hasTargets)
     }
 
     suspend fun reviewM3u(session: Long, offset: Int): List<Map<String, Any?>> = writes.withLock {
@@ -109,11 +107,14 @@ internal class LocalLibraryFiles(
                 val ordered = if (mode == "append") dao.getPlaylistTrackIds(id) + incoming else incoming
                 require(ordered.size <= 10_000) { "Playlist exceeds 10,000 tracks" }
                 val now = maxOf(System.currentTimeMillis(), previous.updatedAtEpochMs + 1)
-                dao.deletePlaylistTracks(id)
-                ordered.mapIndexed { index, trackId -> LibraryPlaylistTrackEntity(id, trackId, index) }
-                    .chunked(500).forEach { dao.insertPlaylistTracks(it) }
-                dao.refreshMembershipSummary(id, now)
-                mapOf("id" to id, "count" to ordered.size)
+                suspend fun write(): Map<String, Any> {
+                    dao.deletePlaylistTracks(id)
+                    ordered.mapIndexed { index, trackId -> LibraryPlaylistTrackEntity(id, trackId, index) }
+                        .chunked(500).forEach { dao.insertPlaylistTracks(it) }
+                    dao.refreshMembershipSummary(id, now)
+                    return mapOf("id" to id, "count" to ordered.size)
+                }
+                if (mode == "replace") PlaylistHistory(database).protect(id, "replace") { write() } else write()
             }
         }
         playlist = null

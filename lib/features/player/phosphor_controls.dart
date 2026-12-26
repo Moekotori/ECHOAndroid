@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_haptics.dart';
 import '../../design/page_activity.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -13,6 +13,7 @@ import '../lyrics/phosphor/phosphor_tone.dart';
 import '../lyrics/terminal/terminal_tone.dart';
 import 'hold_scrub.dart';
 import 'player_controller.dart';
+import 'seek_scrub.dart';
 
 /// 「终端」播放器底部：方块进度条、时间与播放方式、htop 式功能键。
 ///
@@ -49,8 +50,12 @@ class PhosphorControls extends StatefulWidget {
   State<PhosphorControls> createState() => _PhosphorControlsState();
 }
 
-class _PhosphorControlsState extends State<PhosphorControls> with PageActivity {
-  double? _drag;
+class _PhosphorControlsState extends State<PhosphorControls>
+    with PageActivity, SeekBarGestures<PhosphorControls> {
+  double? get _drag => seekPreview;
+
+  @override
+  Object get seekTarget => seekIdentity(widget.player);
 
   /// 进度与时间自己的走表：[PhosphorControls.frame] 是动效时钟，系统关闭动画时
   /// 不走，进度条不能只靠它刷新。
@@ -90,22 +95,12 @@ class _PhosphorControlsState extends State<PhosphorControls> with PageActivity {
     super.dispose();
   }
 
-  void _dragTo(double dx, double width) {
-    if (widget.player.duration <= Duration.zero || width <= 0) return;
-    final f = (dx / width).clamp(0.0, 1.0);
-    if (_drag == null) HapticFeedback.selectionClick();
-    setState(() => _drag = f);
-  }
-
-  void _release() {
-    final f = _drag;
-    if (f == null) return;
+  void _release(double f) {
     final total = widget.player.duration;
     final end = total - const Duration(seconds: 1);
     final to = total * f;
-    HapticFeedback.lightImpact();
-    widget.onSeek(to > end ? end : to);
-    setState(() => _drag = null);
+    EchoHaptics.lightImpact(context);
+    widget.onSeek(end.isNegative ? Duration.zero : (to > end ? end : to));
   }
 
   @override
@@ -125,30 +120,21 @@ class _PhosphorControlsState extends State<PhosphorControls> with PageActivity {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        LayoutBuilder(
-          builder: (context, box) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (d) => _dragTo(d.localPosition.dx, box.maxWidth),
-            onTapUp: (_) => _release(),
-            onTapCancel: () => setState(() => _drag = null),
-            onHorizontalDragStart: (d) =>
-                _dragTo(d.localPosition.dx, box.maxWidth),
-            onHorizontalDragUpdate: (d) =>
-                _dragTo(d.localPosition.dx, box.maxWidth),
-            onHorizontalDragEnd: (_) => _release(),
-            onHorizontalDragCancel: () => setState(() => _drag = null),
-            child: SizedBox(
-              height: 26,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _BlockBar(
-                    player: player,
-                    drag: _drag,
-                    frame: widget.frame,
-                    repaint: _repaint,
-                  ),
-                  child: const SizedBox.expand(),
+        seekBar(
+          enabled: player.duration > Duration.zero,
+          onDragStart: () => EchoHaptics.selectionClick(context),
+          onSeek: _release,
+          child: SizedBox(
+            height: 26,
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _BlockBar(
+                  player: player,
+                  drag: _drag,
+                  frame: widget.frame,
+                  repaint: _repaint,
                 ),
+                child: const SizedBox.expand(),
               ),
             ),
           ),
@@ -265,38 +251,51 @@ class _Key extends StatelessWidget {
       onLongPress: onLongPress,
       child: SizedBox(
         height: 46,
-        child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                color: enabled ? PhosphorTone.accent : PhosphorTone.faint,
-                child: Text(
-                  '$n',
-                  style: terminalText(
-                    10.5,
-                    PhosphorTone.bg,
-                    weight: FontWeight.w500,
-                  ).copyWith(height: 1.25),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // 窄屏或大字下，序号放在标签上方，五个完整的按钮仍各占一格。
+            final stacked =
+                box.maxWidth <
+                16 + MediaQuery.textScalerOf(context).scale(12.5) * 3.7;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Flex(
+                  direction: stacked ? Axis.vertical : Axis.horizontal,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      color: enabled ? PhosphorTone.accent : PhosphorTone.faint,
+                      child: Text(
+                        '$n',
+                        style: terminalText(
+                          10.5,
+                          PhosphorTone.bg,
+                          weight: FontWeight.w500,
+                        ).copyWith(height: 1.25),
+                      ),
+                    ),
+                    const SizedBox(width: 4, height: 2),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style:
+                          terminalText(
+                            12.5,
+                            color,
+                            weight: primary ? FontWeight.w500 : null,
+                          ).copyWith(
+                            shadows: primary ? PhosphorTone.glow(.8) : null,
+                          ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  softWrap: false,
-                  style: terminalText(
-                    12.5,
-                    color,
-                    weight: primary ? FontWeight.w500 : null,
-                  ).copyWith(shadows: primary ? PhosphorTone.glow(.8) : null),
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

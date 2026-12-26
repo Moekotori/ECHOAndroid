@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/toast.dart';
@@ -85,7 +86,7 @@ class _TagLyricsFieldState extends State<TagLyricsField> {
   }
 
   Future<void> _edit() async {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     FocusScope.of(context).unfocus();
     final text = await openLyricsEditor(
       context,
@@ -99,7 +100,7 @@ class _TagLyricsFieldState extends State<TagLyricsField> {
   }
 
   Future<void> _paste() async {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     final text = data?.text;
@@ -113,7 +114,7 @@ class _TagLyricsFieldState extends State<TagLyricsField> {
   Future<void> _import() async {
     final pick = widget.pickLyrics;
     if (pick == null) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     final ({String name, String text})? file;
     try {
       file = await pick(context);
@@ -319,7 +320,7 @@ class _Notice extends StatelessWidget {
               scale: .95,
               semanticLabel: label,
               onTap: () {
-                HapticFeedback.selectionClick();
+                EchoHaptics.selectionClick(context);
                 onAction?.call();
               },
               child: Container(
@@ -363,7 +364,7 @@ class _IconAction extends StatelessWidget {
     scale: .86,
     semanticLabel: label,
     onTap: () {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
       onTap();
     },
     child: SizedBox.square(

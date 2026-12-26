@@ -13,10 +13,11 @@ Map<String, List<String>> replayGainEdits({
   final opusKey = album
       ? LocalTrackTags.opusAlbumGainKey
       : LocalTrackTags.opusTrackGainKey;
-  if (!opus)
+  if (!opus) {
     return {
       key: db == null ? [] : ['${db.toStringAsFixed(2)} dB'],
     };
+  }
   return {
     key: const [],
     opusKey: db == null ? [] : ['${((db - 5) * 256).round()}'],

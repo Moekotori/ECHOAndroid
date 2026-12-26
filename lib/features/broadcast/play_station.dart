@@ -13,17 +13,19 @@ Future<void> playStation(
   BroadcastStation station,
 ) async {
   player.expectBroadcast(stationTrack(station));
-  await library.playRadio(
-    BroadcastStation(
-      id: station.id,
-      name: station.name,
-      url: station.url,
-      genre: stationGenre(station),
-      codec: station.codec,
-      artwork: station.artwork,
-      favorite: station.favorite,
+  await player.startLocal(
+    () async => library.playRadio(
+      BroadcastStation(
+        id: station.id,
+        name: station.name,
+        url: station.url,
+        genre: stationGenre(station),
+        codec: station.codec,
+        artwork: station.artwork,
+        favorite: station.favorite,
+      ),
+      artwork: await bundledStationArtBytes(station),
     ),
-    artwork: await bundledStationArtBytes(station),
   );
 }
 

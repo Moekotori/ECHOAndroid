@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
 import '../../design/motion.dart';
+import '../../design/motion_transform.dart';
 import '../../design/visual_ticks.dart';
 
 /// 迷你播放条左侧的唱片。播放时像唱盘一样逐渐起转，暂停时缓缓停下，而不是瞬间停住。
@@ -78,10 +79,8 @@ class _SpinningDiscState extends State<SpinningDisc> with VisualTicks {
         dimension: s,
         child: Stack(
           children: [
-            ValueListenableBuilder<double>(
-              valueListenable: _angle,
-              builder: (context, a, child) =>
-                  Transform.rotate(angle: a, child: child),
+            MotionTransform.rotate(
+              progress: _angle,
               child: RepaintBoundary(
                 child: Stack(
                   fit: StackFit.expand,

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/colors.dart';
+import '../../../design/commit_slider.dart';
 import '../../../design/echo_switch.dart';
 import '../../../l10n/localization.dart';
 import 'dsp_value_dialog.dart';
@@ -154,6 +155,7 @@ class DspSlider extends StatefulWidget {
   final String Function(double) format;
   final ValueChanged<double>? onCommit;
   final bool logarithmic, automatic;
+  Object get _target => (label, min, max, step, logarithmic, displayScale);
 
   @override
   State<DspSlider> createState() => _DspSliderState();
@@ -205,7 +207,9 @@ class _DspSliderState extends State<DspSlider> {
   @override
   void didUpdateWidget(covariant DspSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.onCommit == null) _draft = null;
+    if (widget.onCommit == null || widget._target != oldWidget._target) {
+      _draft = null;
+    }
   }
 
   @override
@@ -259,15 +263,15 @@ class _DspSliderState extends State<DspSlider> {
           ),
           child: Semantics(
             label: widget.label,
-            child: Slider(
+            child: CommitSlider(
+              target: widget._target,
               min: widget.logarithmic ? 0 : widget.min,
               max: widget.logarithmic ? 1 : widget.max,
               value: _encode(value),
               semanticFormatterCallback: (v) => widget.format(_decode(v)),
-              onChanged: commit == null
-                  ? null
-                  : (v) => setState(() => _draft = _decode(v)),
-              onChangeEnd: commit == null
+              onPreview: (v) => setState(() => _draft = _decode(v)),
+              onCancel: () => setState(() => _draft = null),
+              onCommit: commit == null
                   ? null
                   : (v) {
                       final next = _decode(v);

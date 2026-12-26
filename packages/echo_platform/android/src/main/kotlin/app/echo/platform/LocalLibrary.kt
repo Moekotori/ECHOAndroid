@@ -65,9 +65,11 @@ internal class LocalLibrary private constructor(private val context: Context) {
     private val resolver = context.contentResolver
     private val settings by lazy { EchoSettingsStore(context) }
     private val database by lazy { EchoLibraryDatabase.create(context) }
+    val cueAssociations by lazy { CueAssociations(context) }
     private val repository by lazy {
         EchoLibraryRepository(
-            database, MediaStoreTrackScanner(context), DocumentTreeTrackScanner(resolver),
+            database, MediaStoreTrackScanner(context, cueAssociations::find),
+            DocumentTreeTrackScanner(resolver, cueAssociations::find),
             tagWriter = EmbeddedTagWriter(context) { uri, commit ->
                 EchoLocalAudioMutation.replace(resolver, uri, commit)
             },
@@ -96,7 +98,7 @@ internal class LocalLibrary private constructor(private val context: Context) {
     val backups by lazy { LocalBackup(context, database, repository, tools, files, trackLyrics, lyricFont) }
     val collections by lazy { LocalCollections(context, database, repository, tools.files) }
     val albums by lazy { LocalAlbumCatalog(database, repository, collections::describe) }
-    val lyricSearch by lazy { LocalLyricSearch(context, database, collections::describe) }
+    val lyricSearch by lazy { LocalLyricSearch(context, database, trackLyrics, collections::describe) }
     val lyricFont by lazy { LocalLyricsFont(context, settings) }
     val linkSync by lazy { EchoLocalSync(context, repository) }
     val summary by lazy { LocalLibrarySummary(database) { importPrefs.getLong("lastMediaScanMs", 0L) } }
@@ -111,7 +113,16 @@ internal class LocalLibrary private constructor(private val context: Context) {
     var lastManualResult: ScanSnapshot? = null
         private set
 
+    suspend fun updateLyricsFolder(action: String, uri: Uri? = null, flags: Int = 0): Int {
+        val count = trackLyrics.folder.update(action, uri, flags)
+        if (action != "status") lyricSearch.folderChanged()
+        return count
+    }
+
     private fun publishFinished(snapshot: ScanSnapshot) {
+        if (snapshot.progress.phase == LibraryScanPhase.Completed && snapshot.error == null) {
+            lyricSearch.rebuild(force = !snapshot.automatic)
+        }
         val result = snapshot.withPendingFolderRetries(lastManualResult)
         if (!snapshot.automatic) lastManualResult = result
         state.value = result
@@ -308,6 +319,16 @@ internal class LocalLibrary private constructor(private val context: Context) {
             val current = state.value
             if (id in current.folderErrors) state.value = current.copy(folderErrors = current.folderErrors - id)
         }
+    }
+
+    suspend fun assignCue(id: String, token: String?) = folderChanges.withLock {
+        if (scanJob?.isCompleted == false) throw LibraryFailure("scanBusy", "A scan is already running")
+        val row = trackForLyrics(id)
+        val folders = if (row.source == LibrarySource.Saf.id) settings.watchedLibraryTrees().map { it.documentId } else emptyList()
+        if (row.source == LibrarySource.Saf.id && folders.isEmpty()) throw LibraryFailure("audioPermission", "Folder no longer available")
+        withContext(Dispatchers.IO) { cueAssociations.save(row, token) }
+        startScan(folders, forceMetadataRead = false, automatic = false)
+        Unit
     }
 
     suspend fun scanLibrary(): ScanSnapshot = folderChanges.withLock {
@@ -642,6 +663,14 @@ internal class LocalLibrary private constructor(private val context: Context) {
         } finally {
             replayGainScan.unlock()
         }
+    }
+
+    suspend fun indexedMovements(uri: Uri): List<EchoTrack> {
+        val prefix = uri.toString() + "#echo-cue="
+        return database.trackDao().queryTracks(androidx.sqlite.db.SimpleSQLiteQuery(
+            "SELECT * FROM visible_library_tracks WHERE source IN ('mediastore','saf') " +
+                "AND contentUri >= ? AND contentUri < ? AND substr(contentUri,1,length(?)) = ? ORDER BY clipStartMs LIMIT 4096",
+            arrayOf(prefix, prefix + "\uffff", prefix, prefix))).map { it.toEchoTrack() }
     }
 
     suspend fun indexedAudio(uri: Uri) = repository.trackByContentUri(uri.toString())?.toEchoTrack()

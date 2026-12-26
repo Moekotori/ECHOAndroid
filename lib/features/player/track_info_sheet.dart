@@ -6,6 +6,7 @@ import '../../design/cover_art.dart';
 import '../../l10n/localization.dart';
 import '../library/device_track.dart';
 import '../library/track.dart';
+import '../library/track_playlists.dart';
 import '../library/track_details.dart';
 import '../lyrics/lyric_line.dart';
 import 'player_sheet.dart';
@@ -22,6 +23,16 @@ void showTrackInfo(
   late final details = state == null
       ? null
       : LocalMusicLibrary.device?.readTrackDetails(track.id);
+  final library = LocalMusicLibrary.device;
+  final local =
+      state != null &&
+      state.navidromeSong == null &&
+      state.linkTrackId == null &&
+      !PluginSourceMedia.isPluginTrack(track.id) &&
+      !track.id.startsWith('cloud:') &&
+      !track.id.startsWith('incoming:');
+  // The caller can be the settings sheet that has just popped.
+  final navigator = Navigator.of(context, rootNavigator: true);
   showPlayerSheet<void>(
     context,
     title: context.l10n.trackInfo,
@@ -34,6 +45,15 @@ void showTrackInfo(
           null => track,
         },
         playback: state,
+        onMembership: local && library != null
+            ? () {
+                Navigator.of(context).pop();
+                final owner = navigator.overlay?.context;
+                if (owner != null && owner.mounted) {
+                  showTrackPlaylists(owner, library, track);
+                }
+              }
+            : null,
         lyrics: lyrics,
         lyricsLoading: lyricsLoading,
       ),
@@ -91,12 +111,14 @@ class _Body extends StatelessWidget {
     required this.track,
     required this.details,
     required this.playback,
+    required this.onMembership,
     required this.lyrics,
     required this.lyricsLoading,
   });
   final Track track;
   final Track details;
   final LocalPlaybackSnapshot? playback;
+  final VoidCallback? onMembership;
   final List<LyricLine> lyrics;
   final bool lyricsLoading;
 
@@ -171,6 +193,16 @@ class _Body extends StatelessWidget {
               ],
             ),
           ),
+          if (onMembership != null)
+            Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                title: Text(l10n.playlistMembership),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onMembership,
+              ),
+            ),
           if (audioRows.isNotEmpty) ...[
             SheetLabel(l10n.audioQuality),
             rows(audioRows),

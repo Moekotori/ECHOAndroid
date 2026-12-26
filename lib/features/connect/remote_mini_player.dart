@@ -1,11 +1,12 @@
 import 'package:echo_link/echo_link.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/glass.dart';
 import '../../design/pressable.dart';
+import '../../design/single_pointer_guard.dart';
 import '../player/mini_player.dart';
 import '../player/output_badge.dart';
 import '../player/play_pause_ring.dart';
@@ -38,13 +39,23 @@ class RemoteMiniPlayer extends StatefulWidget {
 }
 
 class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
-  bool _cancelled = false;
+  Object? _swipeOrigin;
+
+  Object? get _origin {
+    final remote = widget.remote;
+    final now = remote.connectedPlayback;
+    if (now == null || remote.busy) return null;
+    return (remote.sessionKey, now.playbackKey);
+  }
 
   void _swipe(DragEndDetails d) {
     final v = d.primaryVelocity ?? 0;
-    if (_cancelled || v.abs() < 300) return;
-    HapticFeedback.lightImpact();
-    widget.remote.skip(v < 0 ? 1 : -1);
+    if (_swipeOrigin == null || _swipeOrigin != _origin || v.abs() < 300) {
+      return;
+    }
+    if (widget.remote.skip(v < 0 ? 1 : -1)) {
+      EchoHaptics.trackSwipe(context);
+    }
   }
 
   @override
@@ -68,9 +79,9 @@ class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Listener(
-                      onPointerDown: (_) => _cancelled = false,
-                      onPointerCancel: (_) => _cancelled = true,
+                    child: SinglePointerGuard(
+                      onBegin: () => _swipeOrigin = _origin,
+                      onAbort: () => _swipeOrigin = null,
                       child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
                         onHorizontalDragEnd: now == null ? null : _swipe,
@@ -126,8 +137,9 @@ class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
                                       Flexible(
                                         child: Text(
                                           remote.errorLabel(context.l10n) ??
-                                              now?.artist ??
-                                              '',
+                                              context.l10n.pcArtist(
+                                                now?.artist ?? '',
+                                              ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(

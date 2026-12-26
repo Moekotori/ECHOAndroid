@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../library/track.dart';
@@ -23,6 +23,7 @@ void showQueue(BuildContext context, PlayerController player) {
         ? null
         : _summary(player.sampleQueue, context.l10n),
     tall: true,
+    dimBackground: false,
     trailing: ListenableBuilder(
       listenable: player,
       builder: (context, _) => _ModeChip(player: player),
@@ -41,9 +42,17 @@ String _summary(List<Track> q, AppLocalizations l10n) {
   );
 }
 
-class _ModeChip extends StatelessWidget {
+class _ModeChip extends StatefulWidget {
   const _ModeChip({required this.player});
   final PlayerController player;
+
+  @override
+  State<_ModeChip> createState() => _ModeChipState();
+}
+
+class _ModeChipState extends State<_ModeChip> {
+  final _hint = GlobalKey<TooltipState>();
+  PlayerController get player => widget.player;
 
   @override
   Widget build(BuildContext context) {
@@ -51,60 +60,69 @@ class _ModeChip extends StatelessWidget {
     final l10n = context.l10n;
     final mode = player.playMode;
     final canChange = !player.isRadio && !player.isPodcast;
-    return PressHighlight(
-      semanticLabel: l10n.playModeSemantics(mode.localizedLabel(l10n)),
-      onTap: canChange
-          ? () {
-              HapticFeedback.selectionClick();
-              player.playMode = player.nextPlayMode;
-            }
-          : null,
-      onLongPress: canChange
-          ? () {
-              HapticFeedback.selectionClick();
-              showPlayModeSheet(context, player);
-            }
-          : null,
-      child: Container(
-        height: 34,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: c.fg.withValues(alpha: .06),
-          borderRadius: BorderRadius.circular(17),
-        ),
-        // 换方式时胶囊宽度顺滑伸缩，图标和文字一起交接，不跳。
-        child: AnimatedSize(
-          duration: Motion.of(context, Motion.medium),
-          curve: Motion.emphasized,
-          alignment: Alignment.centerRight,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _ModeSwap(
-                value: mode,
-                child: Icon(
-                  playModeIcon(mode),
-                  key: ValueKey(mode),
-                  size: 17,
-                  color: c.fg,
-                ),
-              ),
-              const SizedBox(width: 6),
-              _ModeSwap(
-                value: mode,
-                child: Text(
-                  mode.localizedLabel(l10n),
-                  key: ValueKey(mode),
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+    return Tooltip(
+      key: _hint,
+      message: l10n.choosePlayModeHint,
+      triggerMode: TooltipTriggerMode.manual,
+      child: PressHighlight(
+        semanticLabel: l10n.playModeSemantics(mode.localizedLabel(l10n)),
+        onTap: canChange
+            ? () {
+                EchoHaptics.selectionClick(context);
+                cyclePlayMode(
+                  context,
+                  player,
+                  onHint: () => _hint.currentState?.ensureTooltipVisible(),
+                );
+              }
+            : null,
+        onLongPress: canChange
+            ? () {
+                EchoHaptics.selectionClick(context);
+                showPlayModeSheet(context, player);
+              }
+            : null,
+        child: Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: c.fg.withValues(alpha: .06),
+            borderRadius: BorderRadius.circular(17),
+          ),
+          // 换方式时胶囊宽度顺滑伸缩，图标和文字一起交接，不跳。
+          child: AnimatedSize(
+            duration: Motion.of(context, Motion.medium),
+            curve: Motion.emphasized,
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ModeSwap(
+                  value: mode,
+                  child: Icon(
+                    playModeIcon(mode),
+                    key: ValueKey(mode),
+                    size: 17,
                     color: c.fg,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 6),
+                _ModeSwap(
+                  value: mode,
+                  child: Text(
+                    mode.localizedLabel(l10n),
+                    key: ValueKey(mode),
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: c.fg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

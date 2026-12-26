@@ -450,8 +450,13 @@ void main() {
     await step();
     expect(find.text('点歌时'), findsNothing);
 
-    final picker = find.text('随机方式');
-    await tester.ensureVisible(picker);
+    expect(find.text('播放行为'), findsOneWidget);
+    final picker = find.text('随机播放规则');
+    await tester.scrollUntilVisible(
+      picker,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pump();
     await tester.tap(picker);
     await step();
@@ -542,8 +547,8 @@ void main() {
     await tester.tap(find.text('播放'));
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('无缝播放'), findsOneWidget);
-    expect(find.text('默认'), findsWidgets);
+    expect(find.text('查看信号路径'), findsOneWidget);
+    expect(find.textContaining('智能过渡 · 淡化 5'), findsOneWidget);
     final keep = find.text('保留完整尾奏');
     await tester.ensureVisible(keep);
     await tester.pumpAndSettle();

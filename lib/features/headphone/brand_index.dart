@@ -1,8 +1,8 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import 'headphone_browser.dart';
 import 'headphone_rows.dart';
@@ -99,7 +99,7 @@ class _AlphaScrubberState extends State<AlphaScrubber> {
     if (n == 0) return;
     final i = ((local.dy - _pad) / _row).floor().clamp(0, n - 1);
     if (i == _index) return;
-    if (widget.haptics) HapticFeedback.selectionClick();
+    if (widget.haptics) EchoHaptics.selectionClick(context);
     setState(() => _index = _last = i);
     widget.onLetter(widget.letters[i]);
   }

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import 'local_collections.dart';
+import 'local_music_models.dart';
 
 /// 听歌记录的统计范围，都以今天为最后一天往前滚动。
 enum ListeningRange {
@@ -222,6 +223,49 @@ typedef MonthlyListeningRecap = ({
 final class DeviceListeningHistory implements ListeningHistorySource {
   const DeviceListeningHistory();
   static const _methods = MethodChannel('app.echo.platform/library');
+
+  Future<List<ListeningEvent>> events({
+    required ListeningRange range,
+    required String query,
+    ListeningEvent? before,
+  }) async {
+    final rows = await _methods.invokeListMethod<Map<Object?, Object?>>(
+      'listeningEvents',
+      {
+        'range': range.name,
+        'query': query,
+        if (before != null) ...{
+          'beforeTime': before.playedAt.millisecondsSinceEpoch,
+          'beforeId': before.id,
+        },
+      },
+    );
+    return rows!.map(ListeningEvent.fromMap).toList();
+  }
+
+  Future<LocalMusicTrack?> eventTrack(String id) async {
+    final row = await _methods.invokeMapMethod<Object?, Object?>(
+      'listeningEventTrack',
+      {'id': id},
+    );
+    return row == null ? null : LocalMusicTrack.fromMap(row);
+  }
+
+  Future<void> deleteEvent(int id) =>
+      _methods.invokeMethod<void>('deleteListeningEvent', {'id': id});
+
+  Future<void> clearEvents() =>
+      _methods.invokeMethod<void>('clearListeningEvents');
+
+  Future<int> pruneEvents() async =>
+      (await _methods.invokeMethod<int>('pruneListeningEvents'))!;
+
+  Future<int?> exportEvents(ListeningRange range, String query, String title) =>
+      _methods.invokeMethod<int>('exportListeningEvents', {
+        'range': range.name,
+        'query': query,
+        'title': title,
+      });
 
   Future<MonthlyListeningRecap> monthlyRecap(int monthsAgo) async {
     final row = (await _methods.invokeMapMethod<String, Object?>(

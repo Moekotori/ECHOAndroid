@@ -97,8 +97,9 @@ class SmartRadioControls extends StatelessWidget {
       );
       if (next != null && context.mounted) await _save(context, next);
     } on Exception {
-      if (context.mounted)
+      if (context.mounted) {
         showEchoToast(context, context.l10n.libraryActionFailed);
+      }
     }
   }
 
@@ -106,8 +107,9 @@ class SmartRadioControls extends StatelessWidget {
     try {
       await _channel.invokeMethod<void>('setSmartRadioRules', rules);
     } on Exception {
-      if (context.mounted)
+      if (context.mounted) {
         showEchoToast(context, context.l10n.libraryActionFailed);
+      }
     }
   }
 

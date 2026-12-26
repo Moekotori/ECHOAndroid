@@ -64,7 +64,7 @@ void main() {
 
   testWidgets('超长歌词导入后提示并阻止保存，可缩短到写入上限', (tester) async {
     final atLimit = '词' * LocalTrackTags.maxLyricsLength;
-    final draft = await pump(tester, '', imported: '${atLimit}词');
+    final draft = await pump(tester, '', imported: '$atLimit词');
 
     await tester.tap(find.bySemanticsLabel('导入歌词文件'));
     await tester.pumpAndSettle();

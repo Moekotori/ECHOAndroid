@@ -333,6 +333,88 @@ void main() {
     expect(reads, hasLength(4));
   });
 
+  testWidgets('暂停后删除随机下一首，等待新快照时不滚向原始下标', (tester) async {
+    const methods = MethodChannel('app.echo.platform/playback');
+    const events = EventChannel('app.echo.platform/playback/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink sink;
+    var revision = 1;
+    final replacement = Completer<void>();
+    final ids = List.generate(60, (i) => i);
+    void publish() {
+      sink.success({
+        'trackId': '40',
+        'queueIndex': ids.indexOf(40),
+        'queueRevision': revision,
+        'shuffle': true,
+        'shuffleRevision': revision,
+        'shuffledNextIndex': ids.indexOf(40) + 1,
+        'repeat': 'all',
+        'playing': false,
+        'buffering': false,
+        'positionMs': 0,
+        'durationMs': 1000,
+        'speed': 1.0,
+        'hasNext': true,
+        'hasPrevious': true,
+        'exclusive': false,
+        'output': 'system',
+      });
+    }
+
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+          publish();
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method == 'editQueue') {
+        expect(call.arguments['index'], 41);
+        ids.removeAt(41);
+        revision++;
+        publish();
+      }
+      if (call.method != 'queueSnapshot') return null;
+      if (revision > 1) await replacement.future;
+      return {
+        'revision': revision,
+        'shuffleRevision': revision,
+        'shuffleOrder': List.generate(ids.length, (i) => i),
+        'items': [
+          for (final i in ids)
+            {'id': '$i', 'title': 'Song $i', 'durationMs': 1000},
+        ],
+      };
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    addTearDown(() {
+      player.dispose();
+      messenger.setMockStreamHandler(events, null);
+      messenger.setMockMethodCallHandler(methods, null);
+    });
+    await tester.pump();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: NativeQueueList(player: player)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final current = find.text('Song 40');
+    final y = tester.getCenter(current).dy;
+    await tester.drag(find.text('Song 41'), const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(revision, 2);
+    expect(tester.getCenter(current).dy, closeTo(y, 1));
+    replacement.complete();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(current).dy, closeTo(y, 1));
+    expect(find.text('Song 42').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('随机顺序跟随原生下一首，重复曲目按原队列下标点播和移除', (tester) async {
     const methods = MethodChannel('app.echo.platform/playback');
     const events = EventChannel('app.echo.platform/playback/state');

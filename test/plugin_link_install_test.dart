@@ -14,7 +14,9 @@ void main() {
     const methods = MethodChannel('app.echo.platform/plugins');
     const events = MethodChannel('app.echo.platform/plugins/state');
     const url = 'https://example.com/extension.zip';
+    const replacement = 'https://example.com/updated.zip';
     final bytes = Uint8List.fromList([1, 2, 3]);
+    final updated = Uint8List.fromList([4, 5, 6]);
     final previewUrls = <String>[];
     final installs = <Uint8List>[];
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -26,7 +28,7 @@ void main() {
         case 'previewPackageLink':
           previewUrls.add(call.arguments['url'] as String);
           return {
-            'bytes': bytes,
+            'bytes': previewUrls.last == replacement ? updated : bytes,
             'host': 'cdn.example.com',
             'id': 'demo.extension',
             'name': 'Demo extension',
@@ -72,7 +74,8 @@ void main() {
 
     Future<void> preview(String text) async {
       await tester.enterText(find.byType(TextField), text);
-      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Download and preview'));
       await tester.pumpAndSettle();
     }
 
@@ -96,9 +99,17 @@ void main() {
 
     await openLinkInstaller();
     await preview(url);
+    await tester.tap(find.text('Edit link'));
+    await tester.pumpAndSettle();
+    final input = tester.widget<TextField>(find.byType(TextField)).controller!;
+    expect(input.selection.textInside(input.text), url);
+    expect(previewUrls, [url, url]);
+    expect(installs, isEmpty);
+    await preview(replacement);
+    expect(installs, isEmpty);
     await tester.tap(find.text('Install'));
     await tester.pumpAndSettle();
-    expect(previewUrls, [url, url]);
-    expect(installs, [bytes]);
+    expect(previewUrls, [url, url, replacement]);
+    expect(installs, [updated]);
   });
 }

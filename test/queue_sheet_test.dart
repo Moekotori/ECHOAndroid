@@ -31,13 +31,56 @@ void main() {
     expect(find.text('无缝播放'), findsOneWidget);
     await tester.tap(find.text('无缝播放'));
     await step();
+    // Opening the selector is read-only. A deliberate choice changes the preference.
+    expect(settings.flag('trackFade'), isFalse);
+    expect(settings.flag('smartTransition'), isFalse);
+    await tester.tap(find.text('淡入淡出').last);
+    await step();
     expect(settings.flag('trackFade'), isTrue);
-    expect(find.textContaining('淡入淡出'), findsOneWidget);
-    await tester.tap(find.textContaining('淡入淡出'));
+    await tester.tap(find.text('智能过渡').last);
     await step();
     expect(settings.flag('smartTransition'), isTrue);
+    expect(settings.flag('trackFade'), isTrue);
+    expect(find.text('淡化时长'), findsOneWidget);
+    expect(find.text('查看信号路径'), findsOneWidget);
+    final keepOutro = settings.flag('keepOutro');
+    await tester.tap(find.text('保留完整尾奏'));
+    await step();
+    expect(settings.flag('keepOutro'), !keepOutro);
+    expect(settings.flag('smartTransition'), isTrue);
+    expect(settings.flag('trackFade'), isTrue);
+    expect(find.textContaining('USB 独占会停用智能过渡'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await step();
+    final combined = find.textContaining('智能过渡 · 淡化 1.5 秒');
+    expect(combined, findsOneWidget);
+    await tester.tap(combined);
+    await step();
+    expect(settings.flag('trackFade'), isTrue);
+    expect(settings.flag('smartTransition'), isTrue);
+    await tester.tap(find.text('智能过渡').last);
+    await step();
+    expect(settings.flag('trackFade'), isTrue);
+    expect(settings.flag('smartTransition'), isTrue);
+    await tester.binding.handlePopRoute();
+    await step();
+
+    settings.set('bitPerfect', false);
+    await step();
+    expect(find.text('智能过渡 (未生效) · 淡化 1.5 秒'), findsOneWidget);
+    settings.set('usbExclusive', false);
+    await step();
+    expect(find.text('智能过渡 · 淡化 1.5 秒'), findsOneWidget);
+
+    await tester.tap(combined);
+    await step();
+    expect(find.textContaining('会关闭智能过渡和曲目淡化'), findsOneWidget);
+    await tester.tap(find.text('无缝播放').last);
+    await step();
+    expect(settings.flag('smartTransition'), isFalse);
     expect(settings.flag('trackFade'), isFalse);
-    expect(find.textContaining('智能过渡'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await step();
 
     final scrollable = tester.state<ScrollableState>(
       find

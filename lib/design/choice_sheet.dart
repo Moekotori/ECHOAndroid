@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'echo_haptics.dart';
 import 'motion.dart';
 import 'press_highlight.dart';
 import 'sheet_frame.dart';
@@ -57,7 +57,7 @@ class _ChoiceSheetState extends State<_ChoiceSheet> {
   Timer? _close;
 
   void _pick(String v) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() => _selected = v);
     if (widget.onAudition case final audition?) {
       audition(v);

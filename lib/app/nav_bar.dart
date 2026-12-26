@@ -1,13 +1,14 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
+import '../design/echo_haptics.dart';
 import '../design/echo_icons.dart';
 import '../design/glass.dart';
 import '../design/motion.dart';
 import '../design/pressable.dart';
+import '../design/single_pointer_guard.dart';
 import '../design/theme_decor.dart';
 import '../l10n/localization.dart';
 
@@ -61,7 +62,7 @@ class _EchoNavBarState extends State<EchoNavBar> {
   void _dragTo(double x, double width) {
     final slot = width / EchoNavBar._items.length;
     final i = _slotAt(x, slot);
-    if (i != (_hover ?? widget.index)) HapticFeedback.selectionClick();
+    if (i != (_hover ?? widget.index)) EchoHaptics.selectionClick(context);
     setState(() {
       _dragX = x.clamp(slot / 2, width - slot / 2);
       _hover = i;
@@ -119,9 +120,9 @@ class _EchoNavBarState extends State<EchoNavBar> {
           child: IgnorePointer(child: child),
         );
         // 已胜出的拖动识别器也可能在 PointerCancel 后触发 onEnd。
-        return Listener(
-          onPointerDown: (_) => _cancelled = false,
-          onPointerCancel: (_) => _cancelled = true,
+        return SinglePointerGuard(
+          onBegin: () => _cancelled = false,
+          onAbort: () => _cancelled = true,
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             onHorizontalDragStart: (d) => _dragTo(d.localPosition.dx, width),
@@ -152,7 +153,7 @@ class _EchoNavBarState extends State<EchoNavBar> {
                               return;
                             }
                             if (i != widget.index) {
-                              HapticFeedback.selectionClick();
+                              EchoHaptics.selectionClick(context);
                             }
                             widget.onSelect(i);
                           },

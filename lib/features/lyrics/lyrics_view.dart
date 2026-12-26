@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/motion.dart';
+import '../../design/motion_transform.dart';
 import 'lyric_line.dart';
 import 'lyric_text.dart';
 import 'lyrics_clock.dart';
@@ -30,6 +31,7 @@ class LyricsView extends StatefulWidget {
     required this.surface,
     required this.fontSize,
     this.wordHighlight = true,
+    this.centered = false,
     this.estimateWordTiming = false,
     this.highlightRomanization = true,
     this.wordEffect = WordEffect.flow,
@@ -45,6 +47,7 @@ class LyricsView extends StatefulWidget {
   final LyricsSurface surface;
   final double fontSize;
   final bool showTranslation, showPronunciation;
+  final bool centered;
   final String translationLanguage;
 
   /// 「设置 → 歌词 → 逐字高亮」。关闭时当前行整行点亮，不逐帧刷新。
@@ -145,11 +148,14 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                     _canPronounce(state.index) &&
                     _pronounced.containsKey(state.index)
                 ? DefaultTextStyle.merge(
-                    textAlign: widget.style.alternateAlign,
+                    textAlign: widget.centered
+                        ? TextAlign.center
+                        : widget.style.alternateAlign,
                     style: _alternateStyle.copyWith(color: widget.surface.ink),
                     child: LyricText(
                       LyricLineState(
                         text: alternate,
+                        centered: widget.centered,
                         index: state.index,
                         offset: state.offset,
                         fontSize: _alternateStyle.fontSize ?? 12,
@@ -162,7 +168,9 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
                   )
                 : Text(
                     alternate,
-                    textAlign: widget.style.alternateAlign,
+                    textAlign: widget.centered
+                        ? TextAlign.center
+                        : widget.style.alternateAlign,
                     style: _alternateStyle,
                   ),
           ),
@@ -357,23 +365,31 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
           ? jump
           : 0;
     });
-    if (_jump != 0) _lag.forward(from: 0);
+    if (_jump != 0) {
+      _lag.duration = Motion.of(context, _scrollTime + _lagStep * _lagRows);
+      _lag.forward(from: 0);
+    } else {
+      _lag.stop();
+    }
     if (!_browsing) _follow();
   }
 
   /// 距当前行 [d] 行（顺着滚动方向往后数）的错峰位移：列表已滚到的进度减去
   /// 这一行晚出发后的进度，差多少就往回补多少。
-  double _lagOffset(int d) {
-    if (_jump == 0 || d < 1 || d > _lagRows) return 0;
-    final total = _lag.duration!.inMicroseconds;
-    final t = _lag.value * total;
+  static double _lagOffset(double progress, int d, double distance) {
+    if (progress == 0 || progress == 1) return 0;
     final run = _scrollTime.inMicroseconds;
+    final step = _lagStep.inMicroseconds;
+    final t = progress * (run + step * _lagRows);
     double at(double start) =>
         Motion.emphasized.transform(((t - start) / run).clamp(0.0, 1.0));
-    final behind = at(0) - at((_lagStep * d).inMicroseconds.toDouble());
+    return distance * (at(0) - at((step * d).toDouble()));
+  }
+
+  double _lagDistance(int current) {
+    if (_jump == 0) return 0;
     final extentFor = _extentFor;
     if (extentFor == null) return 0;
-    final current = widget.clock.value;
     final previous = current - _jump;
     var distance = 0.0;
     for (
@@ -383,7 +399,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     ) {
       distance += extentFor(i);
     }
-    return distance * _jump.sign * behind;
+    return distance * _jump.sign;
   }
 
   void _onActiveRows() {
@@ -413,7 +429,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     if (line.pronunciation?.trim().isNotEmpty != true || line.text.isEmpty) {
       return false;
     }
-    if (line.hasWords) return true;
+    if (line.hasWords || line.romanizationWords.isNotEmpty) return true;
     final end = widget.clock.endOf(i);
     // With no word timestamps the pronunciation switch controls its own
     // estimate. Do not force an estimate onto the original or translation.
@@ -449,14 +465,20 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
       final value = _sung.putIfAbsent(i, () => ValueNotifier(0.0));
       value.value = line.hasWords
           ? line.sungChars(now, lineEnd: end)
+          : end == null || end <= line.at
+          ? 0.0
           : line.text.length *
                 ((now - line.at).inMicroseconds /
-                        (end! - line.at).inMicroseconds)
+                        (end - line.at).inMicroseconds)
                     .clamp(0.0, 1.0);
       if (pronounce) {
         final text = line.pronunciation;
         if (text == null || text.isEmpty) continue;
         final progress = _pronounced.putIfAbsent(i, () => ValueNotifier(0.0));
+        if (line.romanizationWords.isNotEmpty) {
+          progress.value = line.pronouncedChars(now, lineEnd: end);
+          continue;
+        }
         final offsets = _pronunciationOffsets.putIfAbsent(
           i,
           line.pronunciationOffsets,
@@ -497,6 +519,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   }
 
   void _resetCenter(int index) {
+    _lag.stop();
     _shown = index;
     _center = index;
     _jump = 0;
@@ -521,20 +544,15 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  /// 错峰范围内的行随 [_lag] 逐帧平移，行内容本身不重建。
-  Widget _lagged(int d, Widget row) {
-    if (_jump == 0 || d < 1 || d > _lagRows) return row;
-    return AnimatedBuilder(
-      animation: _lag,
-      builder: (context, child) =>
-          Transform.translate(offset: Offset(0, _lagOffset(d)), child: child),
-      child: row,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final style = widget.style;
+    final padding = widget.centered
+        ? style.padding.copyWith(
+            left: style.padding.horizontal / 2,
+            right: style.padding.horizontal / 2,
+          )
+        : style.padding;
     if (widget.lines.isEmpty) {
       return Center(
         child: Text(
@@ -548,7 +566,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     }
     if (widget.lines.first.at.isNegative) {
       return ListView.builder(
-        padding: style.padding,
+        padding: padding,
         itemCount: widget.lines.length,
         itemBuilder: (context, index) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
@@ -556,6 +574,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
             widget.lines[index],
             Text(
               widget.lines[index].text,
+              textAlign: widget.centered ? TextAlign.center : null,
               style: lyricsFontStyle(
                 context,
                 TextStyle(
@@ -572,10 +591,15 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     final current = widget.clock.value;
     final active = widget.clock.activeRows.value;
     final row = style.rowExtent(widget.fontSize);
+    // 行高准备好后整次换行只求一次距离。出入错峰范围时保留同一棵行子树。
+    late final distance = _lagDistance(current);
     Widget buildRow(BuildContext context, int i) {
       final line = widget.lines[i];
+      final d = (i - current) * _jump.sign;
+      final lagged = d >= 1 && d <= _lagRows && distance != 0;
       final state = LyricLineState(
         text: line.text,
+        centered: widget.centered,
         start: line.at,
         index: i,
         offset: i - current,
@@ -592,9 +616,10 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
       return SizedBox(
         key: _rowKeys.putIfAbsent(i, GlobalKey.new),
         height: _extentFor!(i),
-        child: _lagged(
-          (i - current) * _jump.sign,
-          Semantics(
+        child: MotionTransform.slideY(
+          progress: lagged ? _lag : kAlwaysDismissedAnimation,
+          map: lagged ? (t) => _lagOffset(t, d, distance) : null,
+          child: Semantics(
             onTapHint: context.l10n.seekToLyric,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -630,7 +655,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
           slivers: [
             if (center > 0)
               SliverPadding(
-                padding: style.padding.copyWith(top: top, bottom: 0),
+                padding: padding.copyWith(top: top, bottom: 0),
                 sliver: SliverList(
                   delegate: SliverChildBuilderDelegate(
                     (context, i) => buildRow(context, center - 1 - i),
@@ -641,10 +666,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
               ),
             SliverPadding(
               key: _centerSliver,
-              padding: style.padding.copyWith(
-                top: 0,
-                bottom: box.maxHeight - top,
-              ),
+              padding: padding.copyWith(top: 0, bottom: box.maxHeight - top),
               sliver: SliverList(
                 delegate: SliverChildBuilderDelegate(
                   (context, i) => buildRow(context, center + i),

@@ -1,6 +1,7 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/bit_perfect.dart';
 import '../../design/choice_sheet.dart';
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
@@ -285,7 +286,9 @@ class _ToggleRow extends StatelessWidget {
         trailing: EchoSwitch(
           value: value,
           onChanged: set,
-          activeColor: settingsAccent(context),
+          activeColor: row.key == 'bitPerfect'
+              ? BitPerfectBadge.accent(context)
+              : settingsAccent(context),
         ),
       ),
     );

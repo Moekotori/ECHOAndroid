@@ -56,6 +56,13 @@ class _HeadphoneBrandPageState extends State<HeadphoneBrandPage> {
   Future<List<HeadphoneProduct>> _load() =>
       widget.browser.products(widget.source, widget.brand.id);
 
+  void _retry() {
+    final products = _load()..ignore();
+    setState(() {
+      _products = products;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -88,12 +95,16 @@ class _HeadphoneBrandPageState extends State<HeadphoneBrandPage> {
                 duration: Motion.of(context, Motion.medium),
                 child: switch (snap) {
                   AsyncSnapshot(:final data?) => _list(context, data),
-                  AsyncSnapshot(hasError: true) => HpMessage(
-                    key: const ValueKey('error'),
-                    title: context.l10n.hpLoadFailed,
-                    action: context.l10n.hpRetry,
-                    onAction: () => setState(() => _products = _load()),
-                  ),
+                  AsyncSnapshot(
+                    connectionState: ConnectionState.done,
+                    hasError: true,
+                  ) =>
+                    HpMessage(
+                      key: const ValueKey('error'),
+                      title: context.l10n.hpLoadFailed,
+                      action: context.l10n.hpRetry,
+                      onAction: _retry,
+                    ),
                   _ => const Align(
                     key: ValueKey('loading'),
                     alignment: Alignment.topCenter,
@@ -119,11 +130,15 @@ class _HeadphoneBrandPageState extends State<HeadphoneBrandPage> {
     final pad = MediaQuery.paddingOf(context);
     final currentId = s.text('headphonePresetId');
     final kinds = {for (final p in all) ?headphoneKind(p.subtype)};
-    final q = _filter.text.trim().toLowerCase();
+    final raw = _filter.text.trim().toLowerCase();
+    final q = foldHeadphoneName(raw);
+    bool matches(HeadphoneProduct p) => q.isEmpty
+        ? p.name.toLowerCase().contains(raw)
+        : foldHeadphoneName(p.name).contains(q);
     final shown = [
       for (final p in all)
         if ((_kind == null || headphoneKind(p.subtype) == _kind) &&
-            (q.isEmpty || p.name.toLowerCase().contains(q)))
+            (raw.isEmpty || matches(p)))
           p,
     ];
     final groups = <HeadphoneKind?, List<HeadphoneProduct>>{};
@@ -173,7 +188,16 @@ class _HeadphoneBrandPageState extends State<HeadphoneBrandPage> {
     if (all.isEmpty) {
       children.add(HpMessage(title: l10n.hpBrandEmpty));
     } else if (shown.isEmpty) {
-      children.add(HpMessage(title: l10n.hpNoResults(_filter.text.trim())));
+      final hidden = _kind != null && all.any(matches);
+      children.add(
+        HpMessage(
+          title: hidden
+              ? l10n.hpMatchesOtherKind(_filter.text.trim())
+              : l10n.hpNoResults(_filter.text.trim()),
+          action: hidden ? l10n.hpAllKinds : l10n.clearSearch,
+          onAction: hidden ? () => setState(() => _kind = null) : _filter.clear,
+        ),
+      );
     }
     for (final MapEntry(key: kind, value: items) in groups.entries) {
       if (groups.length > 1 || (kind != null && kinds.length > 1)) {

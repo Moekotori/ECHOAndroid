@@ -67,18 +67,27 @@ class _Library implements LocalMusicLibrary {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final close in [false, true]) {
-    testWidgets(close ? '艺人页关闭后不再追页' : '艺人首页可点播，后页失败只重试未完成批次，搜索覆盖末页', (
-      tester,
-    ) async {
+  for (final (close, isBand) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    final label = close
+        ? '艺人页关闭后不再追页'
+        : isBand
+        ? '乐队分页、失败重试和点播续页沿用整组别名'
+        : '艺人首页可点播，后页失败只重试未完成批次，搜索覆盖末页';
+    testWidgets(label, (tester) async {
       final messenger = tester.binding.defaultBinaryMessenger;
       const channel = MethodChannel('app.echo.platform/library');
       final player = _ArtistPlayer();
       final gate = Completer<void>();
       final calls = <int>[];
+      final names = isBand ? const ['Aimer', 'Alternative'] : null;
       var fail = true;
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method != 'collection') return null;
+        expect(call.arguments['bandNames'], names);
         final n = call.arguments['page'] as int;
         calls.add(n);
         if (n > 1) await gate.future;
@@ -131,6 +140,7 @@ void main() {
                   context,
                   library: _Library(),
                   entry: entry,
+                  bandNames: names,
                   settings: const RouteSettings(name: 'artist-test'),
                 ),
                 child: const Text('open'),
@@ -168,6 +178,7 @@ void main() {
         'query': '',
         'parentKind': 'artist',
         'parentId': 'artist:aimer',
+        'bandNames': ?names,
         'cursor': 2,
       });
       final scroll = tester

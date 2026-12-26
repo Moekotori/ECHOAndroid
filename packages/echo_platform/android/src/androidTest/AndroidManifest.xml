@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- The test APK has no user library to publish in the system picker. -->
+        <provider
+            android:name="app.echo.android.data.EchoLibraryDocumentsProvider"
+            tools:node="remove" />
+    </application>
+</manifest>

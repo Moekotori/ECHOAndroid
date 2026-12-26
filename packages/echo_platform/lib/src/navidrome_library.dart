@@ -131,7 +131,14 @@ class NavidromeLyricsData {
 }
 
 class NavidromeAccountData {
-  const NavidromeAccountData(this.rows, this.position, this.index, this.next);
+  const NavidromeAccountData(
+    this.rows,
+    this.position,
+    this.index,
+    this.next, [
+    this.revision,
+  ]);
+  final String? revision;
   final List<NavidromeRow> rows;
   final Duration position;
   final int index;
@@ -274,12 +281,15 @@ class NavidromeLibrary {
       Duration(milliseconds: result['position'] as int),
       result['index'] as int,
       result['next'] as int?,
+      result['revision'] as String?,
     );
   }
 
-  Future<void> savePlayingQueue(String source) => const MethodChannel(
-    'app.echo.platform/playback',
-  ).invokeMethod<void>('saveNavidromeQueue', {'sourceId': source});
+  Future<void> savePlayingQueue(String source, {required String revision}) =>
+      const MethodChannel('app.echo.platform/playback').invokeMethod<void>(
+        'saveNavidromeQueue',
+        {'sourceId': source, 'revision': revision},
+      );
 
   Future<void> resolveReport(String source, String key, bool retry) =>
       _methods.invokeMethod<void>('navidromeResolveReport', {

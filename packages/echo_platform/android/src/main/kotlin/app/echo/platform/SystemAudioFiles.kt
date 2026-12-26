@@ -1,6 +1,13 @@
 package app.echo.platform
 
 import app.echo.android.data.toEchoTrack
+import app.echo.android.data.toLibraryTrackEntity
+import app.echo.android.data.DocumentSiblingFiles
+import app.echo.android.data.TransientCueTracks
+import app.echo.android.lyrics.EchoLyricsParser
+import app.echo.android.model.library.CueSheet
+import app.echo.android.model.library.CueSheetPolicy
+import android.provider.DocumentsContract
 
 import android.app.Activity
 import android.content.Context
@@ -48,20 +55,94 @@ internal class SystemAudioFiles(val context: Context, private val library: Local
     }
 
     suspend fun resolve(uris: List<Uri>, flags: Int): List<EchoTrack> = withContext(Dispatchers.IO) {
-        uris.mapNotNull { request ->
+        val opened = uris.take(MaxFiles).mapNotNull { request ->
             try {
                 val uri = readableAudioUri(request) ?: return@mapNotNull null
-                val track = library.indexedAudio(uri) ?: resolveOne(uri) ?: return@mapNotNull null
                 if (uri.scheme == "content" && flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
                     runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 }
-                track
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null // Other files in a multi-item share may still be playable.
+                fileName(uri) to uri
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        }
+        val explicit = opened.filter { it.first.endsWith(".cue", true) }
+        val audio = opened.filterNot { it.first.endsWith(".cue", true) || isLyric(it.first) }
+        val attachments = opened.filter { isLyric(it.first) }.groupBy({ it.first }, { it.second })
+            .mapNotNull { (name, values) -> values.singleOrNull()?.let { name to it } }.toMap()
+        val sheets = mutableMapOf<Uri, MutableList<CueSheet>>()
+        val sources = audio.toMutableList()
+        // Only match names against sender-provided resources or an existing directory grant.
+        // Never turn a FILE field in a document into an unrestricted path or URL.
+        val cues = if (explicit.isNotEmpty()) explicit else audio.flatMap { (name, uri) ->
+            siblings(uri, listOf(".cue")).filter { it.first.substringBeforeLast('.').equals(name.substringBeforeLast('.'), true) }
+        }.distinctBy { it.second }
+        for ((sheetName, sheetUri) in cues.take(MaxFiles)) {
+            val candidates = (if (explicit.isNotEmpty() && audio.isEmpty()) siblings(sheetUri, cueExtensions) else audio)
+                .groupBy({ it.first }, { it.second }).mapNotNull { (name, list) -> list.singleOrNull()?.let { name to it } }.toMap()
+            val mapped = try {
+                resolver.openInputStream(sheetUri)?.use { TransientCueTracks.readSheet(it, sheetName, candidates.keys) }
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            for ((name, sheet) in mapped.orEmpty()) {
+                val uri = candidates[name] ?: continue
+                sheets.getOrPut(uri) { mutableListOf() }.add(sheet)
+                if (audio.isEmpty() && sources.size < MaxFiles) sources += name to uri
             }
         }
+        val queue = mutableListOf<EchoTrack>()
+        for ((_, uri) in sources.distinctBy { it.second }) {
+            try {
+                val indexed = library.indexedMovements(uri)
+                if (indexed.isNotEmpty()) { queue += indexed; continue }
+                val base = library.indexedAudio(uri) ?: resolveOne(uri) ?: continue
+                val sheet = sheets[uri]?.singleOrNull() ?: try { TransientCueTracks.embedded(resolver, base) }
+                    catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                val tracks = sheet?.let { TransientCueTracks.expand(base, it) }.orEmpty().ifEmpty { listOf(base) }
+                for (track in tracks) {
+                    if (queue.size >= CueSheetPolicy.MaxTracks) break
+                    if (track.id.startsWith(INCOMING_AUDIO_ID_PREFIX) && attachments.isNotEmpty()) {
+                        synchronized(associated) {
+                            if (associated.size >= 64) associated.remove(associated.keys.first())
+                            associated[track.uri.substringBefore('#')] = attachments
+                        }
+                    }
+                    queue += track
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep unrelated files in a multi-item share playable. */ }
+        }
+        queue.take(CueSheetPolicy.MaxTracks)
+    }
+
+    private val associated = linkedMapOf<String, Map<String, Uri>>()
+    private fun isLyric(name: String) = EchoLyricsParser.fileExtensions.any { name.endsWith(it, true) }
+    private val cueExtensions = listOf(".wav", ".wave", ".flac", ".fla", ".tak", ".ape", ".wv", ".tta",
+        ".mp3", ".m4a", ".ogg", ".opus", ".aiff", ".aif")
+
+    private fun siblings(uri: Uri, extensions: List<String>): List<Pair<String, Uri>> = try {
+        if (uri.scheme == "file") {
+            val parent = File(requireNotNull(uri.path)).parentFile?.canonicalFile
+            parent?.listFiles().orEmpty().asSequence().take(4096).filter { file ->
+                file.isFile && extensions.any { file.name.endsWith(it, true) } && file.canonicalFile.parentFile == parent
+            }.map { it.name to Uri.fromFile(it) }.toList()
+        } else {
+            val scoped = if (DocumentsContract.isTreeUri(uri)) uri else {
+                val id = DocumentsContract.getDocumentId(uri)
+                resolver.persistedUriPermissions.asSequence().filter { it.isReadPermission && it.uri.authority == uri.authority &&
+                    DocumentsContract.isTreeUri(it.uri) }.map { DocumentsContract.buildDocumentUriUsingTree(it.uri, id) }
+                    .firstOrNull { DocumentSiblingFiles.directoryKey(it) != null } ?: uri
+            }
+            DocumentSiblingFiles.read(resolver, scoped, extensions)?.takeIf { it.complete }?.files.orEmpty().map { it.name to it.uri }
+        }
+    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
+
+    suspend fun openedLyrics(item: EchoTrackRef): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        val raw = CueSheetPolicy.playbackUri(item.uri)
+        val uri = Uri.parse(raw)
+        if (uri.scheme !in setOf("file", "content") || !item.id.startsWith(INCOMING_AUDIO_ID_PREFIX)) return@withContext null
+        val row = EchoTrack(item.id, item.uri, item.title, item.artist, item.album, fileName = fileName(uri),
+            clipStartMs = item.clipStartMs, clipEndMs = item.clipEndMs, durationMs = item.durationMs,
+            source = LibrarySource.Unknown).toLibraryTrackEntity()
+        val files = synchronized(associated) { associated[raw] }.orEmpty()
+        library.trackLyrics.resolvedLocal(row, files)?.toChannel()
     }
 
     /** Only a device-file handle previously created by our offline-download storage is accepted here. */

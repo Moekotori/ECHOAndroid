@@ -1,9 +1,9 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_switch.dart';
 import '../../design/frosted_header.dart';
 import '../../design/motion.dart';
@@ -214,7 +214,7 @@ class _HeadphoneCorrectionPageState extends State<HeadphoneCorrectionPage>
       );
       return;
     }
-    if (s.flag('haptics')) HapticFeedback.mediumImpact();
+    if (s.flag('haptics')) EchoHaptics.mediumImpact(context);
     applyHeadphonePick(s, pick);
     _afterApply();
   }
@@ -600,15 +600,25 @@ class _HeadphoneCorrectionPageState extends State<HeadphoneCorrectionPage>
             onTap: () => _openProduct(results[i]),
           ),
         ),
-      if (empty)
+      if (browser.searchFailed)
         SliverToBoxAdapter(
           child: HpMessage(
-            title: browser.searchFailed
-                ? l10n.hpLoadFailed
-                : l10n.hpNoResults(query),
-            detail: browser.searchFailed ? null : l10n.hpNoResultsDetail,
-            action: isIosAudioHost ? null : l10n.hpSearchOther(other.label),
-            onAction: isIosAudioHost ? null : () => browser.setSource(other),
+            title: l10n.hpLoadFailed,
+            action: l10n.hpRetry,
+            onAction: browser.retrySearch,
+          ),
+        )
+      else if (empty)
+        SliverToBoxAdapter(
+          child: HpMessage(
+            title: l10n.hpNoResults(query),
+            detail: l10n.hpNoResultsDetail,
+            action: isIosAudioHost
+                ? l10n.clearSearch
+                : l10n.hpSearchOther(other.label),
+            onAction: isIosAudioHost
+                ? _search.clear
+                : () => browser.setSource(other),
           ),
         ),
     ];

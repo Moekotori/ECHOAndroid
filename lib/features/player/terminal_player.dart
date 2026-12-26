@@ -1,6 +1,6 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_haptics.dart';
 import '../library/device_playlist_actions.dart';
 import '../library/share_device_audio.dart';
 import '../library/track.dart';
@@ -10,9 +10,11 @@ import '../lyrics/terminal/terminal_page.dart';
 import '../settings/output_info.dart';
 import '../settings/settings_controller.dart';
 import 'output_verdict.dart';
+import 'play_mode_sheet.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'queue_sheet.dart';
+import 'seek_scrub.dart';
 import 'signal_path_sheet.dart';
 
 /// 选中 Terminal Code 样式时的播放页内容：把本机播放、队列、信号路径和各入口
@@ -52,14 +54,15 @@ class TerminalPlayer extends StatelessWidget {
     final canMode = !player.isRadio && !player.isPodcast;
     void cycleMode() {
       if (!canMode) return;
-      HapticFeedback.selectionClick();
-      player.playMode = player.nextPlayMode;
+      EchoHaptics.selectionClick(context);
+      cyclePlayMode(context, player);
     }
 
     void openSignal() => showSignalPath(context, options);
     void openQueue() => showQueue(context, player);
     final sleep = options.sleep;
     return TerminalLyricsPage(
+      seekTarget: seekIdentity(player),
       track: TerminalTrack(
         id: track.id,
         title: track.title,
@@ -104,6 +107,7 @@ class TerminalPlayer extends StatelessWidget {
       },
       onClose: onClose,
       onCycleMode: cycleMode,
+      onChooseMode: canMode ? () => showPlayModeSheet(context, player) : null,
       onOpenQueue: openQueue,
       onOpenSignal: openSignal,
       onMore: onSettings,

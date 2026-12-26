@@ -1,12 +1,13 @@
-import 'dart:async';
-
 import 'package:echo_link/echo_link.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/commit_slider.dart';
 import '../../design/swap.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../../design/glass.dart';
+import 'remote_controller.dart';
 
 String _time(int ms) =>
     '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
@@ -36,9 +37,8 @@ class PlaybackPanel extends StatefulWidget {
   State<PlaybackPanel> createState() => _PlaybackPanelState();
 }
 
-class _PlaybackPanelState extends State<PlaybackPanel> {
+class _PlaybackPanelState extends State<PlaybackPanel> with VisualTicks {
   double? _drag;
-  Timer? _ticker;
 
   @override
   void didChangeDependencies() {
@@ -49,26 +49,22 @@ class _PlaybackPanelState extends State<PlaybackPanel> {
   @override
   void didUpdateWidget(PlaybackPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.state.playbackKey != widget.state.playbackKey ||
+        widget.onSeek == null) {
+      _drag = null;
+    }
     _syncTicker();
   }
 
   void _syncTicker() {
-    if (widget.state.playing &&
-        widget.progress != null &&
-        TickerMode.valuesOf(context).enabled) {
-      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
-        if (_drag == null) setState(() {});
-      });
-    } else {
-      _ticker?.cancel();
-      _ticker = null;
-    }
+    visualRate = widget.state.playing && widget.progress != null
+        ? VisualRate.seconds
+        : null;
   }
 
   @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
+  void onVisualTick(Duration delta) {
+    if (_drag == null) setState(() {});
   }
 
   @override
@@ -122,7 +118,7 @@ class _PlaybackPanelState extends State<PlaybackPanel> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                s.artist,
+                l10n.pcArtist(s.artist),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 14, color: c.fg2),
@@ -145,17 +141,19 @@ class _PlaybackPanelState extends State<PlaybackPanel> {
             ),
             child: SizedBox(
               height: 24,
-              child: Slider(
+              child: CommitSlider(
+                target: s.playbackKey,
                 value: position,
                 max: max,
                 semanticFormatterCallback: (v) => _time(v.round()),
-                onChanged: widget.onSeek == null || s.durationMs <= 0
+                onPreview: (v) => setState(() => _drag = v),
+                onCancel: () => setState(() => _drag = null),
+                onCommit: widget.onSeek == null || s.durationMs <= 0
                     ? null
-                    : (v) => setState(() => _drag = v),
-                onChangeEnd: (v) {
-                  setState(() => _drag = null);
-                  widget.onSeek?.call(v.round());
-                },
+                    : (v) {
+                        setState(() => _drag = null);
+                        widget.onSeek?.call(v.round());
+                      },
               ),
             ),
           ),

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show mergeSort;
 import '../lyric_line.dart';
 import 'lyrics_markup.dart';
 import 'parsed_lyrics.dart';
+import 'segmented_caption.dart';
 
 /// TTML（Apple Music、AMLL 等）：`<p begin end>` 是一行，内层带 `begin` 的 `<span>` 是逐字；
 /// `ttm:role="x-translation"`/`"x-roman"` 的 span 是翻译和罗马音，`x-bg` 是和声。
@@ -16,7 +17,10 @@ abstract final class TtmlParser {
   );
 
   static bool looksLike(String t) =>
-      _rootTag.hasMatch(t) || (t.contains('<p ') && t.contains('begin='));
+      _rootTag.hasMatch(t) ||
+      t.contains('<timedtext') ||
+      t.contains('<transcript') ||
+      (t.contains('<p ') && t.contains('begin='));
 
   static ParsedLyrics parse(String text) {
     if (text.contains('<!DOCTYPE') || text.contains('<!ENTITY')) {
@@ -26,6 +30,41 @@ abstract final class TtmlParser {
       );
     }
     final root = _XmlReader(text).read();
+    final tag = root.children.whereType<_Element>().firstOrNull?.tag;
+    if (tag == 'timedtext' || tag == 'transcript') {
+      final transcript = tag == 'transcript';
+      final lines = <LyricLine>[];
+      for (final row
+          in root
+              .descendants()
+              .where((e) => e.tag == (transcript ? 'text' : 'p'))
+              .take(10000)) {
+        int? seconds(String key) {
+          final s = double.tryParse(row.attr(key));
+          return s != null && s.isFinite && s.abs() <= 360000
+              ? (s * 1000).round()
+              : null;
+        }
+
+        final start = transcript
+            ? seconds('start')
+            : int.tryParse(row.attr('t'));
+        final duration = transcript
+            ? seconds('dur')
+            : int.tryParse(row.attr('d'));
+        if (start == null || row.children.length > 2000) continue;
+        final line = segmentedCaption(start, duration, [
+          for (final part in row.children)
+            if (part is _Text)
+              (part.value, null)
+            else if (part is _Element)
+              (part.annotationText(), int.tryParse(part.attr('t'))),
+        ]);
+        if (line != null) lines.add(line);
+      }
+      mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
+      return ParsedLyrics(format: LyricsFormat.srv, lines: lines);
+    }
     final metadata = <String, String>{};
     for (final meta in root.descendants().where((e) => e.tag == 'meta')) {
       final key = meta.attr('key');
@@ -68,7 +107,46 @@ abstract final class TtmlParser {
     // 纯文本 TTML 仍然可读，混合文件里的无轴行不能抢占播放时钟。
     final synced = lines.any((line) => !line.at.isNegative);
     if (synced) {
-      lines.removeWhere((line) => line.at.isNegative);
+      final notes = <String>[];
+      LyricLine wrap(LyricLine line, bool prefix) {
+        if (notes.isEmpty) return line;
+        final value = notes.join('\n');
+        notes.clear();
+        final text = prefix ? '$value\n' : '\n$value';
+        final time = prefix
+            ? line.at
+            : line.end ??
+                  line.words.lastOrNull?.end ??
+                  line.words.lastOrNull?.start ??
+                  line.at;
+        final marker = LyricWord(time, text, end: time);
+        return LyricLine(
+          line.at,
+          prefix ? text + line.text : line.text + text,
+          end: line.end,
+          translation: line.translation,
+          romanization: line.romanization,
+          alternates: line.alternates,
+          speaker: line.speaker,
+          background: line.background,
+          words: !line.hasWords
+              ? const []
+              : prefix
+              ? [marker, ...line.words]
+              : [...line.words, marker],
+        );
+      }
+
+      var count = 0;
+      for (final line in lines) {
+        if (line.at.isNegative) {
+          notes.add(line.text);
+        } else {
+          lines[count++] = wrap(line, true);
+        }
+      }
+      lines.length = count;
+      if (notes.isNotEmpty) lines.last = wrap(lines.last, false);
       mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
     }
     return ParsedLyrics(

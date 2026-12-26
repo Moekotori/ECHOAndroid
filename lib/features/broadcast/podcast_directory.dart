@@ -1,10 +1,12 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/action_sheet.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import 'podcast_errors.dart';
 import 'podcast_show_page.dart';
+import 'podcast_tiles.dart';
 
 /// 发现播客里的一个分类：Apple Podcasts 的分类 ID。
 class PodcastCategory {
@@ -44,25 +46,29 @@ String podcastUrlKey(String url) => url
     .replaceFirst(RegExp(r'/+$'), '');
 
 /// 目录节目的订阅状态与动作：读一次我的订阅，认出已订阅的节目；
-/// 点节目时先订阅（未订阅时）再进入节目页，行尾按钮只订阅。
+/// 已订阅时直接进入节目页。目录里点封面不会直接写入订阅，行尾加号仍可一键订阅。
 mixin PodcastSubscribing<T extends StatefulWidget> on State<T> {
   BroadcastLibrary get podcastLibrary;
 
   List<PodcastFeed>? feeds;
   bool feedsFailed = false;
   final _pending = <String>{};
+  int _feedGeneration = 0;
 
   Future<void> loadFeeds() async {
+    final generation = ++_feedGeneration;
     try {
       final list = await podcastLibrary.feeds();
-      if (mounted) {
+      if (mounted && generation == _feedGeneration) {
         setState(() {
           feeds = list;
           feedsFailed = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => feedsFailed = true);
+      if (mounted && generation == _feedGeneration) {
+        setState(() => feedsFailed = true);
+      }
     }
   }
 
@@ -82,7 +88,7 @@ mixin PodcastSubscribing<T extends StatefulWidget> on State<T> {
     setState(() {});
     try {
       final feed = await podcastLibrary.subscribe(show.feedUrl);
-      await loadFeeds();
+      if (mounted) await loadFeeds();
       return feed;
     } catch (error) {
       if (mounted) {
@@ -108,7 +114,30 @@ mixin PodcastSubscribing<T extends StatefulWidget> on State<T> {
   }
 
   Future<void> openShow(PodcastDirectoryShow show) async {
+    if (subscribing(show) || ModalRoute.isCurrentOf(context) == false) return;
+    if (subscribedFeed(show) case final existing?) {
+      await openFeed(existing);
+      return;
+    }
+    final note = [
+      show.author,
+      show.genre,
+    ].where((s) => s.isNotEmpty).join(' · ');
+    final confirmed = await showActionSheet<bool>(
+      context,
+      title: show.title,
+      leading: PodcastCover(url: show.artwork, size: 44),
+      note: note.isEmpty ? null : note,
+      rows: [(true, Icons.add_rounded, context.l10n.podcastSubscribeOpen)],
+    );
+    if (confirmed != true ||
+        !mounted ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
     final feed = await subscribeShow(show);
-    if (feed != null && mounted) await openFeed(feed);
+    if (feed != null && mounted && ModalRoute.isCurrentOf(context) != false) {
+      await openFeed(feed);
+    }
   }
 }

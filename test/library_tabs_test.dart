@@ -24,7 +24,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  test('default order includes genres after artists', () {
+  test('default order includes bands immediately after folders', () {
     expect(LibraryTabLayout.parse('', '').order, [
       LibraryTab.tracks,
       LibraryTab.playlists,
@@ -32,8 +32,14 @@ void main() {
       LibraryTab.artists,
       LibraryTab.genres,
       LibraryTab.folders,
+      LibraryTab.bands,
       LibraryTab.liked,
     ]);
+    final visible = LibraryTabLayout.of(SettingsController()).visible;
+    expect(
+      visible.lastIndexOf(LibraryTab.bands),
+      visible.indexOf(LibraryTab.folders) + 1,
+    );
   });
 
   test(
@@ -62,13 +68,14 @@ void main() {
   );
 
   test('a saved order keeps its arrangement and slots in new tabs', () {
-    // 早先存下的顺序里还没有流派：流派插在艺人后面，不挤到末尾。
+    // 已排过序的旧存档，乐队紧跟文件夹，流派紧跟艺人。
     final layout = LibraryTabLayout.parse(
       'folders,bogus,artists,tracks,playlists,albums,liked',
       '',
     );
     expect(layout.order, [
       LibraryTab.folders,
+      LibraryTab.bands,
       LibraryTab.artists,
       LibraryTab.genres,
       LibraryTab.tracks,
@@ -78,20 +85,32 @@ void main() {
     ]);
   });
 
+  test(
+    'explicitly moved bands keep their position even with folders hidden',
+    () {
+      final layout = LibraryTabLayout.parse(
+        'tracks,bands,playlists,albums,artists,genres,folders,liked',
+        'folders,genres',
+      );
+      expect(layout.visible[1], LibraryTab.bands);
+      expect(layout.visible, isNot(contains(LibraryTab.folders)));
+    },
+  );
+
   test('moving and hiding keep at least one tab visible', () {
     final layout = LibraryTabLayout.parse('', '');
     expect(
       layout.moved(0, 2)[LibraryTabLayout.orderKey],
-      'playlists,albums,tracks,artists,genres,folders,liked',
+      'playlists,albums,tracks,artists,genres,folders,bands,liked',
     );
     expect(
-      layout.moved(6, 0)[LibraryTabLayout.orderKey],
-      'liked,tracks,playlists,albums,artists,genres,folders',
+      layout.moved(7, 0)[LibraryTabLayout.orderKey],
+      'liked,tracks,playlists,albums,artists,genres,folders,bands',
     );
 
     final one = LibraryTabLayout.parse(
       '',
-      'tracks,playlists,albums,artists,genres,liked',
+      'tracks,playlists,albums,artists,bands,genres,liked',
     );
     expect(one.visible, [LibraryTab.folders]);
     expect(one.toggled(LibraryTab.folders), isEmpty);
@@ -108,13 +127,14 @@ void main() {
       LibraryTab.artists,
       LibraryTab.genres,
       LibraryTab.folders,
+      LibraryTab.bands,
     ]);
     // 这一页的标签都关了，就显示它全部的标签。
     final liked = LibraryTabLayout.parse(
       '',
-      'tracks,playlists,albums,artists,genres,folders',
+      'tracks,playlists,albums,artists,bands,genres,folders',
     );
-    expect(liked.visibleWhere((tab) => tab.view != null), hasLength(6));
+    expect(liked.visibleWhere((tab) => tab.view != null), hasLength(7));
   });
 
   testWidgets('phone library lists genres and opens one', (tester) async {

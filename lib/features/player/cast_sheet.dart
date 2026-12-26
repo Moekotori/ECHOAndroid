@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/toast.dart';
@@ -116,7 +116,7 @@ class _CastListState extends State<_CastList> {
 
   void _pick(CastTarget t) {
     if (!t.available || t.needsPairing) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     if (t.isLocal) {
       widget.options.target = t;
       if (widget.options.lanCast case final lan? when lan.active != null) {
@@ -194,7 +194,7 @@ class _LanCastListState extends State<_LanCastList> {
       showEchoToast(context, context.l10n.castUnsupportedSource);
       return;
     }
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() => _connecting = r.id);
     final error = await cast.castTo(r);
     if (!mounted) return;

@@ -10,6 +10,7 @@ import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../library/library_overview_source.dart';
 import '../library/scan_status.dart';
+import '../library/scan_access_prompt.dart';
 import 'settings_rows.dart';
 import 'settings_section.dart';
 
@@ -27,7 +28,8 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
   StreamSubscription<LocalScanSnapshot>? _progress;
   LibraryOverview? _data;
   LocalScanSnapshot? _scan;
-  bool _starting = false;
+  bool _starting = false, _denied = false;
+  bool? _needsAudioSettings;
   int _request = 0;
 
   @override
@@ -37,6 +39,7 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
     if (identical(source, _source)) return;
     _source?.removeListener(_read);
     _source = source;
+    _denied = false;
     _scan = null;
     _data = null;
     _progress?.cancel();
@@ -45,7 +48,12 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
     source.addListener(_read);
     _progress = source.scanProgress.listen((scan) {
       if (!mounted || !identical(source, _source)) return;
-      setState(() => _scan = scan);
+      setState(() {
+        _scan = scan;
+        if (!scan.automatic && (scan.isScanning || scan.isFinished)) {
+          _denied = false;
+        }
+      });
       if (scan.isFinished) unawaited(_read());
     }, onError: (Object _) {});
     unawaited(_read());
@@ -92,11 +100,23 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
   Future<void> _rescan() async {
     final source = _source;
     if (source == null || _starting) return;
-    setState(() => _starting = true);
+    setState(() {
+      _starting = true;
+      _denied = false;
+    });
     final l10n = context.l10n;
     try {
       if (!await source.rescan() && mounted && identical(source, _source)) {
-        showEchoToast(context, l10n.scanPermissionNeeded);
+        if (source is DeviceLibraryOverview) {
+          final needsSettings = await const AppPermissions()
+              .audioNeedsSettingsAfterDenial();
+          if (mounted && identical(source, _source)) {
+            _needsAudioSettings = needsSettings;
+            _denied = _scan?.isScanning != true;
+          }
+        } else {
+          showEchoToast(context, l10n.scanPermissionNeeded);
+        }
       }
     } on Exception {
       if (mounted) showEchoToast(context, l10n.scanFailed);
@@ -227,48 +247,57 @@ class _LibraryOverviewCardState extends State<LibraryOverviewCard> {
             inset: 20,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 10, 12, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: Motion.of(context, Motion.fast),
-                      layoutBuilder: (current, previous) => Stack(
-                        alignment: Alignment.centerLeft,
-                        children: [...previous, ?current],
-                      ),
-                      child: Text(
-                        status,
-                        key: ValueKey(scanning),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 18 / 13,
-                          color: c.fg2,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    height: 32,
-                    child: cancelId != null
-                        ? SettingsSmallButton(
-                            label: l10n.cancel,
-                            onTap: () => _cancel(cancelId),
-                          )
-                        : SettingsSmallButton(
-                            label: _starting ? l10n.loading : l10n.rescan,
-                            onTap:
-                                _starting ||
-                                    (scanning && scan?.automatic != true)
-                                ? null
-                                : _rescan,
+              child: _denied && _source is DeviceLibraryOverview
+                  ? ScanAccessPrompt(
+                      library: (_source as DeviceLibraryOverview).library,
+                      needsSettings: _needsAudioSettings,
+                      retry: _rescan,
+                      onFolderAdded: _source!.changed,
+                    )
+                  : Row(
+                      children: [
+                        Expanded(
+                          child: AnimatedSwitcher(
+                            duration: Motion.of(context, Motion.fast),
+                            layoutBuilder: (current, previous) => Stack(
+                              alignment: Alignment.centerLeft,
+                              children: [...previous, ?current],
+                            ),
+                            child: Text(
+                              status,
+                              key: ValueKey(scanning),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 18 / 13,
+                                color: c.fg2,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
                           ),
-                  ),
-                ],
-              ),
+                        ),
+                        const SizedBox(width: 12),
+                        SizedBox(
+                          height: 32,
+                          child: cancelId != null
+                              ? SettingsSmallButton(
+                                  label: l10n.cancel,
+                                  onTap: () => _cancel(cancelId),
+                                )
+                              : SettingsSmallButton(
+                                  label: _starting ? l10n.loading : l10n.rescan,
+                                  onTap:
+                                      _starting ||
+                                          (scanning && scan?.automatic != true)
+                                      ? null
+                                      : _rescan,
+                                ),
+                        ),
+                      ],
+                    ),
             ),
           ),
         ],

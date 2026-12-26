@@ -1,15 +1,15 @@
-import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/glass.dart';
 import '../../design/icon_button.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
+import '../../design/single_pointer_guard.dart';
 import '../connect/hub/cast_outputs.dart';
 import '../library/track.dart';
 import '../lyrics/lyric_line.dart';
@@ -17,6 +17,7 @@ import 'mini_lyrics.dart';
 import 'output_badge.dart';
 import 'player_controller.dart';
 import 'play_pause_ring.dart';
+import 'seek_scrub.dart';
 import 'spinning_disc.dart';
 import '../../l10n/localization.dart';
 
@@ -63,9 +64,15 @@ class _MiniPlayerState extends State<MiniPlayer>
   /// 可左右滑动的那一段；宽度在拖动时现取，不为它另起一层布局回调。
   final _swipeArea = GlobalKey();
 
-  /// 这次触摸被系统收走（指针取消）。拖动识别器在取消时也走「结束」回调，
-  /// 靠它区分松手和被打断：被打断不切歌、不打开播放页。
-  bool _cancelled = false;
+  /// 切换曲目、投送设备或系统收走触摸后，旧手势不能操作新的播放目标。
+  Object? _swipeOrigin;
+
+  Object _origin(PlayerController player) {
+    final session = widget.cast?.active;
+    return session == null
+        ? seekIdentity(player)
+        : (widget.cast, session.playbackKey);
+  }
 
   @override
   void dispose() {
@@ -74,6 +81,7 @@ class _MiniPlayerState extends State<MiniPlayer>
   }
 
   void _update(DragUpdateDetails d, PlayerController player) {
+    if (_swipeOrigin != _origin(player)) return;
     final width = _swipeArea.currentContext?.size?.width ?? 0;
     if (width <= 0) return;
     final delta = d.primaryDelta! / width;
@@ -94,7 +102,7 @@ class _MiniPlayerState extends State<MiniPlayer>
   }
 
   void _end(DragEndDetails d, PlayerController player) {
-    if (_cancelled) {
+    if (_swipeOrigin != _origin(player)) {
       _settle();
       return;
     }
@@ -106,14 +114,14 @@ class _MiniPlayerState extends State<MiniPlayer>
     final session = cast?.active;
     if (cast != null && session != null) {
       if (forward && session.canNext || back && session.canPrevious) {
-        HapticFeedback.lightImpact();
+        EchoHaptics.trackSwipe(context);
         cast.skip(forward && session.canNext ? 1 : -1);
       }
     } else if (forward && player.hasNext) {
-      HapticFeedback.lightImpact();
+      EchoHaptics.trackSwipe(context);
       player.next();
     } else if (back && player.hasPrevious) {
-      HapticFeedback.lightImpact();
+      EchoHaptics.trackSwipe(context);
       player.previous();
     }
     _settle();
@@ -140,14 +148,9 @@ class _MiniPlayerState extends State<MiniPlayer>
     final playing = session?.playing ?? player.playing;
     final cover = cast?.nowPlaying?.cover ?? track?.cover ?? const CoverArt(0);
     final c = EchoColors.of(context);
-    final output = session != null
-        ? null
-        : switch (player.audioOutput) {
-            LocalAudioOutput.usbReady => context.l10n.exclusiveReady,
-            _ when player.onSystemOutput =>
-              widget.onChooseControls == null ? null : context.l10n.local,
-            _ => player.outputLabel(context.l10n),
-          };
+    final output = session == null
+        ? OutputBadge.forPlayer(context, onTap: widget.onChooseControls)
+        : null;
 
     final canOpen = track != null || session != null;
     return Pressable(
@@ -157,9 +160,9 @@ class _MiniPlayerState extends State<MiniPlayer>
           ? context.l10n.openPlayer
           : context.l10n.selectTrackToPlay,
       // 往上一推就打开播放页，和点按一样。只认往上：往下拉留给外层折叠导航。
-      child: Listener(
-        onPointerDown: (_) => _cancelled = false,
-        onPointerCancel: (_) => _cancelled = true,
+      child: SinglePointerGuard(
+        onBegin: () => _swipeOrigin = _origin(player),
+        onAbort: () => _swipeOrigin = null,
         child: RawGestureDetector(
           // 打开播放页已由点按提供给读屏，这里不再加滚动动作，免得把播放键并进同一个节点。
           excludeFromSemantics: true,
@@ -181,9 +184,9 @@ class _MiniPlayerState extends State<MiniPlayer>
                         _lift += d.delta.dy;
                       }
                       ..onEnd = (d) {
-                        if (_cancelled) return;
+                        if (_swipeOrigin != _origin(player)) return;
                         if (_lift < -18 || (d.primaryVelocity ?? 0) < -300) {
-                          HapticFeedback.selectionClick();
+                          EchoHaptics.selectionClick(context);
                           widget.onOpen();
                         }
                       };
@@ -209,17 +212,12 @@ class _MiniPlayerState extends State<MiniPlayer>
                               ),
                             ),
                           ),
-                          if (widget.onChooseControls case final choose?)
+                          if (output != null)
                             Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                               ),
-                              child: OutputBadge(
-                                label: context.l10n.local,
-                                usb: false,
-                                icon: Icons.smartphone_rounded,
-                                onTap: choose,
-                              ),
+                              child: output,
                             ),
                           ?widget.trailing,
                         ],
@@ -231,6 +229,7 @@ class _MiniPlayerState extends State<MiniPlayer>
                               key: _swipeArea,
                               behavior: HitTestBehavior.translucent,
                               dragStartBehavior: DragStartBehavior.down,
+                              onHorizontalDragStart: (_) => _drag.value = 0,
                               onHorizontalDragUpdate: (d) => _update(d, player),
                               onHorizontalDragEnd: (d) => _end(d, player),
                               onHorizontalDragCancel: _settle,
@@ -277,12 +276,6 @@ class _MiniPlayerState extends State<MiniPlayer>
                                               ? title!
                                               : context.l10n.unknownTrack,
                                           output: output,
-                                          onChooseControls:
-                                              widget.onChooseControls,
-                                          usb:
-                                              session == null &&
-                                              (player.exclusive ||
-                                                  !player.isNative),
                                           // 本机播放、没出错也不在缓冲时才换成歌词。
                                           lyrics:
                                               session == null &&
@@ -389,8 +382,6 @@ class _TitleBlock extends StatelessWidget {
     super.key,
     required this.title,
     required this.output,
-    required this.onChooseControls,
-    required this.usb,
     required this.status,
     this.lyrics,
   });
@@ -398,73 +389,76 @@ class _TitleBlock extends StatelessWidget {
 
   /// 当前曲目与歌词读取入口；读取入口为空时只显示 [status]。
   final (Track, Future<List<LyricLine>> Function(Track)?)? lyrics;
-  final String? output;
-  final VoidCallback? onChooseControls;
-  final bool usb;
+  final OutputBadge? output;
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 22),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            widthFactor: 1,
-            heightFactor: 1,
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -.15,
-                color: c.fg,
-              ),
-            ),
-          ),
+    if (lyrics case (final track, final load?)) {
+      return MiniLyricLine(
+        track: track,
+        load: load,
+        fallback: status,
+        style: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          color: c.fg,
         ),
-        const SizedBox(height: 3),
-        Row(
+        layout: (lyric) => _layout(c, lyric),
+      );
+    }
+    return _layout(c, null);
+  }
+
+  Widget _layout(EchoColors c, Widget? lyric) =>
+      MediaQuery.withClampedTextScaling(
+        maxScaleFactor: lyric == null ? 1.4 : 1.16,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Flexible(
-              child: switch (lyrics) {
-                (final track, final load?) => MiniLyricLine(
-                  track: track,
-                  load: load,
-                  fallback: status,
-                  style: TextStyle(fontSize: 12, color: c.fg2),
-                ),
-                _ => Text(
-                  status,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: c.fg2),
-                ),
-              },
-            ),
-            if (output case final label?) ...[
-              const SizedBox(width: 6),
-              Flexible(
-                child: OutputBadge(
-                  label: label,
-                  usb: usb,
-                  icon: onChooseControls != null && !usb
-                      ? Icons.smartphone_rounded
-                      : null,
-                  onTap: onChooseControls,
-                ),
+            // Keep the output selector below the bar's central tap target even
+            // when a short lyric replaces the track title in the folded dock.
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 22),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                heightFactor: 1,
+                child:
+                    lyric ??
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -.15,
+                        color: c.fg,
+                      ),
+                    ),
               ),
-            ],
+            ),
+            const SizedBox(height: 3),
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    lyric == null ? status : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: c.fg2),
+                  ),
+                ),
+                if (output case final badge?) ...[
+                  const SizedBox(width: 6),
+                  Flexible(child: badge),
+                ],
+              ],
+            ),
           ],
         ),
-      ],
-    );
-  }
+      );
 }
 
 /// 只在往上拖过触摸阈值时接手的竖向拖动；往下的拖动不抢，留给外层。

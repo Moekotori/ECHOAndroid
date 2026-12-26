@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_icons.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -50,7 +50,7 @@ class BackgroundTabsRow extends StatelessWidget {
                         scale: .92,
                         semanticLabel: label,
                         onTap: () {
-                          HapticFeedback.selectionClick();
+                          EchoHaptics.selectionClick(context);
                           settings.set(key, !on);
                         },
                         child: Semantics(

@@ -168,6 +168,8 @@ final class LocalPlaybackSnapshot {
 
   const LocalPlaybackSnapshot({
     this.trackId,
+    this.playlistId,
+    this.playlistMemberId,
     this.queueRevision = 0,
     this.shuffleRevision,
     this.abLoop,
@@ -232,6 +234,8 @@ final class LocalPlaybackSnapshot {
   factory LocalPlaybackSnapshot.fromMap(Map<Object?, Object?> value) =>
       LocalPlaybackSnapshot(
         trackId: value['trackId'] as String?,
+        playlistId: value['playlistId'] as String?,
+        playlistMemberId: value['playlistMemberId'] as int?,
         queueRevision: value['queueRevision'] as int? ?? 0,
         shuffleRevision: value['shuffleRevision'] as int?,
         abLoop: switch (value['abLoop']) {
@@ -330,6 +334,8 @@ final class LocalPlaybackSnapshot {
       );
 
   final String? trackId, title, artist, album;
+  final String? playlistId;
+  final int? playlistMemberId;
   final int queueRevision;
   final int? shuffleRevision;
   final ({int startMs, int endMs})? abLoop;

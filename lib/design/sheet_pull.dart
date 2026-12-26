@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import 'motion.dart';
+import 'motion_transform.dart';
+import 'single_pointer_guard.dart';
 
 /// 弹层里的列表滚到顶后继续往下拉，整个弹层跟手下移；松手拉得够远或甩得够快就关闭，
 /// 否则弹回。往回推时先把弹层推回原位，再让列表滚动。
@@ -28,13 +31,13 @@ class _SheetPullDownState extends State<SheetPullDown>
     implements PullTarget {
   static const _closeDistance = 96.0, _closeVelocity = 800.0;
 
-  double _pull = 0;
+  double get _pull => math.max(0, _back.value);
   bool _closing = false;
   bool _cancelled = false;
   bool _draggingSurface = false;
   late final AnimationController _back = AnimationController.unbounded(
     vsync: this,
-  )..addListener(() => setState(() => _pull = math.max(0, _back.value)));
+  );
 
   /// 同一个实例贯穿始终：换实例会让列表重建滚动位置，打断正在进行的拖动。
   late final _physics = PullHandoffPhysics(
@@ -47,9 +50,9 @@ class _SheetPullDownState extends State<SheetPullDown>
 
   @override
   double pullBy(double offset) {
-    _back.stop();
+    if (_cancelled) return 0;
     final next = _pull + offset;
-    setState(() => _pull = math.max(0, next));
+    _back.value = math.max(0, next);
     return math.min(0, next);
   }
 
@@ -63,7 +66,7 @@ class _SheetPullDownState extends State<SheetPullDown>
       _closing = false;
     }
     if (!mounted) return;
-    _back.value = _pull;
+    if (_pull == 0) return;
     await _back.animateTo(
       0,
       duration: Motion.of(context, const Duration(milliseconds: 380)),
@@ -85,11 +88,15 @@ class _SheetPullDownState extends State<SheetPullDown>
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-    onPointerDown: (_) => _cancelled = false,
-    onPointerCancel: (_) => _cancelled = true,
-    child: Transform.translate(
-      offset: Offset(0, _pull),
+  Widget build(BuildContext context) => SinglePointerGuard(
+    onBegin: () => _cancelled = false,
+    onAbort: () {
+      _cancelled = true;
+      if (pulling) unawaited(releasePull(0));
+    },
+    child: MotionTransform.slideY(
+      progress: _back,
+      map: (value) => math.max(0, value),
       child: ScrollConfiguration(
         // 弹层自己会动，列表顶端不再叠拉伸效果。
         behavior: ScrollConfiguration.of(

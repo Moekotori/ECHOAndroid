@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/choice_sheet.dart';
+import '../../design/colors.dart';
+import '../../design/input_sheet.dart';
+import '../../design/sheet_frame.dart';
 import '../../design/pressable.dart';
 import '../../design/text_sheet.dart';
 import '../../l10n/localization.dart';
@@ -75,20 +78,33 @@ class TagAdvancedFields extends StatelessWidget {
       if (year == 0 ||
           date.year != year ||
           date.month != month ||
-          date.day != day)
+          date.day != day) {
         return null;
+      }
     }
     return values;
   }
 
+  String _valueError(AppLocalizations l, String key) => switch (key) {
+    'TRACKTOTAL' || 'DISCTOTAL' => l.tagExtraTotal,
+    'RELEASEDATE' => l.tagExtraDate,
+    _ => l.tagExtraLength,
+  };
+
   Future<void> _edit(BuildContext context, String key) async {
     final l = context.l10n;
     final initial = draft.extra(key).join('\n');
+    final single =
+        const {'TRACKTOTAL', 'DISCTOTAL', 'RELEASEDATE'}.contains(key) &&
+        !initial.contains('\n');
     final input = await showTextSheet(
       context,
       title: label(l, key),
       initial: initial,
-      note: l.tagAdvancedValuesHint,
+      note: single && initial.isEmpty
+          ? _valueError(l, key)
+          : l.tagAdvancedValuesHint,
+      invalidMessage: _valueError(l, key),
       hint: l.tagEmptyHint,
       maxLength: 32 * 4097,
       maxLines: 6,
@@ -116,15 +132,74 @@ class TagAdvancedFields extends StatelessWidget {
     );
     if (picked == null || !context.mounted) return;
     if (picked != _custom) return _edit(context, picked);
-    final name = await showTextSheet(
+    // 名称和值同屏填写。校验别名后再交给草稿，避免覆盖列表里的已有字段。
+    var name = '', input = '';
+    final existing = shown.map(_normalize).toSet();
+    final result = await showEchoSheet<(String, List<String>)>(
       context,
-      title: l.tagAdvancedAdd,
-      initial: '',
-      hint: l.tagAdvancedName,
-      maxLength: 64,
-      accepts: (input) => _editable(_normalize(input)),
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final c = EchoColors.of(context);
+          final key = _normalize(name);
+          final values = _values(key, input);
+          final error = switch (key) {
+            '' => null,
+            _ when !_extraName.hasMatch(key) => l.tagExtraNameHelp,
+            _ when !_editable(key) => l.tagExtraReserved,
+            _ when existing.contains(key) => l.tagExtraExists,
+            _ when input.contains('\u0000') => l.tagInvalidText,
+            _ when values == null => _valueError(l, key),
+            _ => null,
+          };
+          InputDecoration decoration(String hint) => InputDecoration(
+            counterText: '',
+            hintText: hint,
+            hintStyle: TextStyle(color: c.fg3),
+            filled: true,
+            fillColor: c.fg.withValues(alpha: .06),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
+          );
+          return InputSheet(
+            title: l.tagAdvancedAdd,
+            submit: l.save,
+            error: error,
+            onSubmit:
+                error != null || key.isEmpty || values == null || values.isEmpty
+                ? null
+                : () => Navigator.pop(context, (key, values)),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextField(
+                  autofocus: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textCapitalization: TextCapitalization.characters,
+                  textInputAction: TextInputAction.next,
+                  maxLength: 64,
+                  decoration: decoration(l.tagAdvancedName),
+                  onChanged: (text) => update(() => name = text),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: TextField(
+                  minLines: 2,
+                  maxLines: 5,
+                  maxLength: 32 * 4097,
+                  decoration: decoration(l.tagExtraContent),
+                  onChanged: (text) => update(() => input = text),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
-    if (name != null && context.mounted) await _edit(context, _normalize(name));
+    if (result != null && context.mounted) draft.setExtra(result.$1, result.$2);
   }
 
   String _normalize(String input) {

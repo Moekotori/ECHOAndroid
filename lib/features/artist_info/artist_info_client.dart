@@ -222,6 +222,28 @@ class ArtistInfoClient {
     return parseArtistInfo(artist, wikidata: entity);
   }
 
+  /// Band posters never send local release titles. Prefer the roster's
+  /// verified public identifier and reject similarly named solo acts.
+  Future<ArtistPortraitSource?> bandPortrait(
+    String name,
+    String? id,
+    String locale,
+    bool Function() active,
+  ) async {
+    if (!active()) return null;
+    final artist = id == null || id.isEmpty
+        ? await _identity(name, const [])
+        : await musicBrainz('artist/$id', {'inc': 'aliases+url-rels'});
+    if (!active() ||
+        artist == null ||
+        !const {'Group', 'Orchestra', 'Choir'}.contains(artist['type']) ||
+        (id != null && id.isNotEmpty && artist['id'] != id)) {
+      return null;
+    }
+    final language = const {'zh', 'ja', 'en'}.contains(locale) ? locale : 'en';
+    return (await _withWikipedia(artist, language, null)).portrait;
+  }
+
   _Article? _article(Map<String, dynamic> page, String language) {
     final url = Uri.tryParse(page['fullurl'] as String? ?? '');
     if (url == null ||

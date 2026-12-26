@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
+import '../design/echo_haptics.dart';
 import '../design/echo_wordmark.dart';
 import '../design/motion.dart';
 import '../design/pressable.dart';
@@ -160,7 +160,7 @@ class _Row extends StatelessWidget {
       child: Pressable(
         scale: .98,
         onTap: () {
-          if (!on) HapticFeedback.selectionClick();
+          if (!on) EchoHaptics.selectionClick(context);
           entry.onTap();
         },
         child: Semantics(

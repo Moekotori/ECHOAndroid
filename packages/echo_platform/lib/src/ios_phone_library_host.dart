@@ -11,6 +11,11 @@ import 'local_collections.dart';
 
 /// Foreground opt-in Echo Link publication. Only indexed iOS app files are served.
 class IosPhoneLibraryHost implements PhoneLibraryHost {
+  IosPhoneLibraryHost({this.lyricsForTrack});
+
+  /// Set by the app to share the same parsed, clipped lines as the iOS player.
+  final Future<Map<String, Object?>?> Function(String id)? lyricsForTrack;
+
   static const _channel = MethodChannel('app.echo.platform/ios-audio-files');
   static const _lease = Duration(minutes: 3);
   static final _random = math.Random.secure();
@@ -345,7 +350,12 @@ class IosPhoneLibraryHost implements PhoneLibraryHost {
             result.statusCode = 404;
             return;
           }
-          body = {'lyrics': phoneLyricsPayload(await _lyrics(id))};
+          final provider = lyricsForTrack;
+          body = {
+            'lyrics': provider == null
+                ? phoneLyricsPayload(await _lyrics(id))
+                : await provider(id),
+          };
         default:
           result.statusCode = 404;
           return;

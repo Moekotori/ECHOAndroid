@@ -1,6 +1,6 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import 'terminal_chrome.dart';
 import 'terminal_tone.dart';
@@ -86,7 +86,7 @@ class TerminalPalette extends StatelessWidget {
                 em: em,
                 nameWidth: nameWidth,
                 onTap: () {
-                  HapticFeedback.selectionClick();
+                  EchoHaptics.selectionClick(context);
                   onPick(c);
                 },
               ),

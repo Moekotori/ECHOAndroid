@@ -51,10 +51,12 @@ class LyricText extends StatelessWidget {
   Widget build(BuildContext context) {
     final sweep = line.sweep;
     final base = DefaultTextStyle.of(context);
+    final align = line.centered ? TextAlign.center : base.textAlign;
     final style = lyricsFontStyle(context, base.style);
     if (sweep == null) {
       return Text(
         line.text,
+        textAlign: align,
         style: style == base.style ? null : style,
         maxLines: line.singleLine ? 1 : null,
         softWrap: true,
@@ -69,7 +71,7 @@ class LyricText extends StatelessWidget {
         child: _GlyphText(
           text: line.text,
           style: style,
-          textAlign: base.textAlign ?? TextAlign.start,
+          textAlign: align ?? TextAlign.start,
           layout: lyricTextLayout(context),
           singleLine: line.singleLine,
           restOpacity: restOpacity,
@@ -287,8 +289,11 @@ class RenderLyricGlyphs extends RenderBox {
       _configurePainter(_lit, style);
       _configurePainter(_rest, _restStyle(style));
     }
-    _lit.layout(maxWidth: maxWidth);
-    _rest.layout(maxWidth: maxWidth);
+    final minWidth = _textAlign == TextAlign.center && maxWidth.isFinite
+        ? maxWidth
+        : 0.0;
+    _lit.layout(minWidth: minWidth, maxWidth: maxWidth);
+    _rest.layout(minWidth: minWidth, maxWidth: maxWidth);
     if (_dirty || _glyphWidth != maxWidth) {
       _buildGlyphs();
       _glyphWidth = maxWidth;
@@ -401,7 +406,10 @@ class RenderLyricGlyphs extends RenderBox {
   TextPainter _measureParagraph(double width) {
     final painter = TextPainter();
     _configurePainter(painter, _effectiveStyle);
-    painter.layout(maxWidth: width);
+    painter.layout(
+      minWidth: _textAlign == TextAlign.center && width.isFinite ? width : 0,
+      maxWidth: width,
+    );
     return painter;
   }
 
@@ -451,7 +459,10 @@ class RenderLyricGlyphs extends RenderBox {
   double _progress(_Glyph g, double chars) =>
       ((chars - g.start) / g.length).clamp(0.0, 1.0);
 
-  static double _easeOut(double t) => 1 - math.pow(1 - t, 3).toDouble();
+  static double _easeOut(double t) {
+    final u = 1 - t;
+    return 1 - u * u * u;
+  }
 
   /// 末尾略冲过头再回来，用于「浮现」落到基线。
   static double _easeOutBack(double t) {
@@ -470,7 +481,7 @@ class RenderLyricGlyphs extends RenderBox {
     double alpha,
     double fs,
   ) {
-    if (alpha <= 0) return under.paint(canvas, origin);
+    if (alpha < .5 / 255) return under.paint(canvas, origin);
     if (alpha >= 1) return over.paint(canvas, origin);
     under.paint(canvas, origin);
     canvas.saveLayer(
@@ -521,88 +532,110 @@ class RenderLyricGlyphs extends RenderBox {
     final chars = _sung.value;
     final fs = _fontSize;
     final ink = _effect == WordEffect.ink;
+    final rise = _effect == WordEffect.rise;
 
-    // 扫光的位置：最后一个开始唱的字里，按进度取横坐标。
-    var sweepX = double.negativeInfinity;
-    for (final g in glyphs) {
-      final p = _progress(g, chars);
-      if (p > 0) sweepX = g.left + p * g.size.width;
+    // 字素按原文下标排列，未唱部分是连续的后缀（包括从右往左的文字）。
+    var waiting = 0;
+    while (waiting < glyphs.length && glyphs[waiting].start < chars) {
+      waiting++;
     }
+    var sweepX = double.negativeInfinity;
     final last = glyphs.last;
-    if (chars >= last.start + last.length) sweepX = double.infinity;
+    if (chars >= last.start + last.length) {
+      sweepX = double.infinity;
+    } else if (waiting > 0) {
+      final g = glyphs[waiting - 1];
+      sweepX = g.left + _progress(g, chars) * g.size.width;
+    }
     final feather = fs * .65;
 
     if (_effect == WordEffect.tracer) {
       _paintTracer(canvas, offset, glyphs, sweepX, chars, fs);
     }
 
-    // 墨染：还没唱到的字一起虚焦、略微下沉，只用一个图层。
-    if (ink) {
-      final waiting = [
-        for (final g in glyphs)
-          if (_progress(g, chars) == 0) g,
-      ];
-      if (waiting.isNotEmpty) {
+    // 同一视觉行的未唱部分只合成一次，不为每个字分配列表、图层或滤镜。
+    if ((ink || rise) && waiting < glyphs.length) {
+      final first = glyphs.first;
+      final layer = Paint();
+      if (ink) {
         final blur = fs * .09;
+        layer.imageFilter = ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur);
+      } else {
+        layer.color = const Color(0x73000000);
+      }
+      final drop = fs * (ink ? .08 : .26);
+      canvas.saveLayer(
+        (offset.translate(0, first.dy + drop) &
+                Size(size.width, first.size.height))
+            .inflate(fs),
+        layer,
+      );
+      for (var i = waiting; i < glyphs.length; i++) {
+        final g = glyphs[i];
+        g.rest.paint(canvas, offset.translate(g.left, g.dy + drop));
+      }
+      canvas.restore();
+    }
+
+    // 聚光扫过以后，无光晕的字都停在同一亮度。整段共用一个透明层。
+    var settled = 0;
+    if (_effect == WordEffect.spotlight) {
+      while (settled < waiting) {
+        final g = glyphs[settled];
+        if (chars < _text.length &&
+            (chars < g.start + g.length ||
+                chars - g.start - g.length / 2 < 1.65)) {
+          break;
+        }
+        g.rest.paint(canvas, offset.translate(g.left, g.dy));
+        settled++;
+      }
+      if (settled > 0) {
+        final first = glyphs.first;
         canvas.saveLayer(
-          (offset.translate(glyphs.first.left, glyphs.first.dy) &
-                  Size(
-                    size.width - glyphs.first.left,
-                    glyphs.first.size.height,
-                  ))
+          (offset.translate(0, first.dy) & Size(size.width, first.size.height))
               .inflate(fs),
-          Paint()
-            ..imageFilter = ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+          Paint()..color = const Color.fromRGBO(0, 0, 0, .62),
         );
-        for (final g in waiting) {
-          g.rest.paint(canvas, offset + Offset(g.left, g.dy + fs * .08));
+        for (var i = 0; i < settled; i++) {
+          final g = glyphs[i];
+          g.lit.paint(canvas, offset.translate(g.left, g.dy));
         }
         canvas.restore();
       }
     }
-
-    for (final g in glyphs) {
+    final count = ink || rise ? waiting : glyphs.length;
+    for (var i = settled; i < count; i++) {
+      final g = glyphs[i];
       final p = _progress(g, chars);
-      if (ink && p == 0) continue;
       final e = _easeOut(p);
-      final hold = _holds.contains(g.start) && p > 0 && p < 1;
+      final hold = p > 0 && p < 1 && _holds.contains(g.start);
       final wave = hold ? math.sin(math.pi * p) : 0.0;
-      final origin = offset + Offset(g.left, g.dy);
-      final box = origin & g.size;
       final lift = switch (_effect) {
         WordEffect.ink => fs * .08 * (1 - e),
-        WordEffect.rise || WordEffect.spotlight => 0.0,
+        WordEffect.rise => fs * .26 * (1 - _easeOutBack(e)),
+        WordEffect.spotlight => 0.0,
         _ => -fs * .12 * e,
       };
+      // 只有尾音需要缩放，其余字直接按最终坐标画。
+      final origin = offset.translate(g.left, g.dy + lift);
+      final box = origin & g.size;
+      if (wave > 0) {
+        final center = box.center;
+        canvas
+          ..save()
+          ..translate(center.dx, center.dy)
+          ..scale(1 + .07 * wave)
+          ..translate(-center.dx, -center.dy);
+        _paintGlow(canvas, g, origin, box, fs, wave);
+      }
 
-      canvas.save();
-      final center = box.center;
-      final scale = 1 + .07 * wave;
-      canvas
-        ..translate(center.dx, center.dy + lift)
-        ..scale(scale)
-        ..translate(-center.dx, -center.dy);
-
-      if (wave > 0) _paintGlow(canvas, g, origin, box, fs, wave);
-
-      if (_effect == WordEffect.rise) {
-        // 未唱的字在基线下方更淡地等着；唱到时淡入，略冲过头后落到原位。
-        final drop = fs * .26 * (1 - _easeOutBack(e));
-        canvas.translate(0, drop);
-        if (p == 0) {
-          canvas.saveLayer(
-            box.inflate(fs * .6),
-            Paint()..color = const Color(0x73000000),
-          );
-          g.rest.paint(canvas, origin);
-          canvas.restore();
-        } else {
-          _blend(canvas, g.rest, g.lit, origin, box, e, fs);
-        }
+      if (rise) {
+        _blend(canvas, g.rest, g.lit, origin, box, e, fs);
       } else if (_effect == WordEffect.spotlight) {
         // 离正在唱的位置越近越亮；整行唱完后都回到「唱过」的亮度。
         final d = chars - (g.start + g.length / 2);
-        final focus = chars >= _text.length ? 0.0 : math.exp(-(d * d) / .9);
+        final focus = d.abs() >= 2.4 ? 0.0 : math.exp(-(d * d) / .9);
         final level = math.max(.62 * e, focus);
         if (focus > .05) _paintGlow(canvas, g, origin, box, fs, focus * .8);
         _blend(canvas, g.rest, g.lit, origin, box, level, fs);
@@ -650,7 +683,7 @@ class RenderLyricGlyphs extends RenderBox {
           canvas.restore();
         }
       }
-      canvas.restore();
+      if (wave > 0) canvas.restore();
     }
   }
 

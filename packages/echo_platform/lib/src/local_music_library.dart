@@ -170,13 +170,18 @@ extension LocalMusicSearch on LocalMusicLibrary {
     }
   }
 
-  Future<({List<LocalLyricHit> rows, int? next})> searchLyrics(
+  Future<void> awaitLyricIndex() =>
+      _AndroidLocalMusicLibrary._methods.invokeMethod<void>('awaitLyricIndex');
+
+  Future<({List<LocalLyricHit> rows, int? next, bool indexing})> searchLyrics(
     String query, {
     required int offset,
     required int limit,
     required Future<void> abort,
   }) async {
-    if (!supportsLyricSearch) return (rows: <LocalLyricHit>[], next: null);
+    if (!supportsLyricSearch) {
+      return (rows: <LocalLyricHit>[], next: null, indexing: false);
+    }
     final result = await _searchWindow(
       'searchLyricWindow',
       query,
@@ -185,6 +190,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
       abort,
     );
     return (
+      indexing: result['indexing'] == true,
       rows: (result['rows'] as List)
           .cast<Map<Object?, Object?>>()
           .map(LocalLyricHit.fromMap)

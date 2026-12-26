@@ -1,9 +1,9 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -98,7 +98,7 @@ class _LyricsPreviewState extends State<LyricsPreview>
   }
 
   void _toggle() {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() {
       if (_ticker.isActive) {
         _ticker.stop();
@@ -225,7 +225,7 @@ class _LyricsPreviewState extends State<LyricsPreview>
                           ? _sweep
                           : null,
                       onTap: () {
-                        HapticFeedback.selectionClick();
+                        EchoHaptics.selectionClick(context);
                         _seek(_lines[i].at);
                       },
                     ),

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show mergeSort;
 
 import '../lyric_line.dart';
 import 'ass_parser.dart';
+import 'additional_lyrics.dart';
 import 'awlrc_parser.dart';
 import 'json_lyrics_parser.dart';
 import 'legacy_timed_lyrics_parser.dart';
@@ -27,7 +28,18 @@ abstract final class LyricsParser {
     '.lrc', '.elrc', '.lrcx', '.spl', '.trc', '.snc', //
     '.yrc', '.qrc', '.krc', '.ttml', '.dfxp', '.xml',
     '.srt', '.vtt', '.webvtt', '.ass', '.ssa', '.sbv', '.smi', '.sami',
-    '.json', '.txt',
+    '.echo-lyrics.json', '.lyrics.json', '.lyrics.xml', '.json',
+    '.awlrc',
+    '.eslrc',
+    '.lrc8',
+    '.lrcutf8',
+    '.lrc1',
+    '.lrc2',
+    '.lrcv2',
+    '.lrcn',
+    '.itt', '.ttml2', '.lys', '.lyl', '.lqe', '.ksc', '.mpl2', '.bcc', '.json3',
+    '.srv1', '.srv2', '.srv3', '.ytt', '.lyricsfile.yaml', '.lyricsfile.yml',
+    '.lyrics', '.lyric', '.lyr', '.tlrc', '.rlrc', '.txt',
   ];
 
   static final _lrcTag = RegExp(r'^\[([A-Za-z][\w-]*):(.*)\]$');
@@ -57,6 +69,7 @@ abstract final class LyricsParser {
             LyricLine.timed(
               l.at,
               _monotonic(l.words),
+              romanizationWords: _monotonic(l.romanizationWords),
               end: l.end,
               speaker: l.speaker,
               background: l.background,
@@ -149,7 +162,11 @@ abstract final class LyricsParser {
   static ParsedLyrics _body(String normalized, String? fileName) {
     final name = fileName?.toLowerCase() ?? '';
     bool ext(List<String> e) => e.any(name.endsWith);
-    if (ext(['.json']) || JsonLyricsParser.looksLike(normalized)) {
+    if (AdditionalLyrics.parse(normalized, name) case final result?) {
+      return result;
+    }
+    if (ext(['.json', '.bcc', '.json3']) ||
+        JsonLyricsParser.looksLike(normalized)) {
       return JsonLyricsParser.parse(
         normalized,
         nested: (t, n) => _parse(t, fileName: n),
@@ -177,7 +194,17 @@ abstract final class LyricsParser {
     if (ext(['.sbv']) || SubtitleParsers.looksLikeSbv(text)) {
       return SubtitleParsers.sbv(text);
     }
-    if (ext(['.ttml', '.dfxp']) || TtmlParser.looksLike(text)) {
+    if (ext([
+          '.ttml',
+          '.ttml2',
+          '.itt',
+          '.dfxp',
+          '.srv1',
+          '.srv2',
+          '.srv3',
+          '.ytt',
+        ]) ||
+        TtmlParser.looksLike(text)) {
       return TtmlParser.parse(text);
     }
     if (ext(['.vtt', '.webvtt']) || SubtitleParsers.looksLikeVtt(text)) {

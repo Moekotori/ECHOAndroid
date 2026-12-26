@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/visual_ticks.dart';
@@ -89,7 +89,7 @@ class _PlayPauseRingState extends State<PlayPauseRing> with VisualTicks {
       scale: .86,
       semanticLabel: widget.playing ? context.l10n.pause : context.l10n.play,
       onTap: () {
-        HapticFeedback.lightImpact();
+        EchoHaptics.lightImpact(context);
         widget.onToggle();
       },
       // 进度环单独成层，不连带重录整条播放条和底栏。

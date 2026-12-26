@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/single_pointer_guard.dart';
 
 /// 侧边菜单的弹出路由：从左侧滑入，盖住迷你播放条和底栏。
 ///
@@ -118,17 +119,24 @@ class SideMenuRoute extends PopupRoute<void> {
     return SideMenuFrame(
       animation: Listenable.merge([animation, _dragging]),
       shown: () => _shown,
-      panel: (panel) => Listener(
-        onPointerDown: (_) => _cancelled = false,
-        onPointerCancel: (_) => _cancelled = true,
+      panel: (panel) => SinglePointerGuard(
+        onBegin: () => _cancelled = false,
+        onAbort: () => _cancelled = true,
         child: GestureDetector(
           onHorizontalDragStart: (_) => _startDrag(),
-          onHorizontalDragUpdate: (d) =>
-              controller!.value += d.primaryDelta! / width,
+          onHorizontalDragUpdate: (d) {
+            if (!_cancelled) controller!.value += d.primaryDelta! / width;
+          },
           onHorizontalDragEnd: (d) =>
               _endDrag((d.primaryVelocity ?? 0) / width),
           onHorizontalDragCancel: () => _endDrag(0, cancelled: true),
-          child: panel,
+          // 手指拖着菜单时，第二指落在移动中的菜单项上不能执行该项。
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _dragging,
+            builder: (_, moving, child) =>
+                AbsorbPointer(absorbing: moving, child: child),
+            child: panel,
+          ),
         ),
       ),
       child: child,

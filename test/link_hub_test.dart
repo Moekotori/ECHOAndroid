@@ -45,6 +45,20 @@ Future<HttpServer> _pc({
   server.listen((request) async {
     await request.drain<void>();
     request.response.headers.contentType = ContentType.json;
+    if (request.uri.path == '/echo-link/v2/identity') {
+      expect(request.headers.value('authorization'), isNull);
+      expect(request.headers.value('x-echo-link-version'), '1');
+      request.response.write(
+        jsonEncode({
+          'apiVersion': 2,
+          'deviceId': 'pc-1',
+          'role': 'player',
+          'direct': true,
+        }),
+      );
+      await request.response.close();
+      return;
+    }
     final result = responseStatus == null ? status : responseStatus();
     if (result != 200) {
       request.response.statusCode = result ?? 401;
@@ -52,7 +66,7 @@ Future<HttpServer> _pc({
     } else {
       request.response.write(
         jsonEncode({
-          'device': {'name': '书房 PC'},
+          'device': {'id': 'pc-1', 'name': '书房 PC'},
           'playback': {
             'state': 'paused',
             'positionMs': 1000,
@@ -542,6 +556,106 @@ void main() {
       other.origin.origin,
     ]);
   });
+
+  for (final reason in [
+    'identity',
+    'role',
+    'blocked',
+    'offline',
+    'unauthorized',
+    'status',
+  ]) {
+    test('换地址验证失败保留旧记录和凭据 $reason', () async {
+      final old = _found('Office', 1111);
+      final moved = _found('Office', 3333, direct: true);
+      final credentials = _Credentials();
+      await credentials.save(
+        old.origin,
+        const LinkCredential(
+          token: 'office',
+          authorization: LinkAuthorization.paired,
+        ),
+      );
+      final settings = SettingsController(
+        initial: {
+          'linkAutoReconnect': false,
+          'linkSavedDevices': jsonEncode([
+            SavedLinkDevice(
+              old.origin,
+              'Office',
+              LinkRole.player,
+              true,
+              deviceId: old.id,
+            ).toJson(),
+          ]),
+        },
+      );
+      addTearDown(settings.dispose);
+      final saved = SavedLinkDevices(settings, credentials: credentials);
+      final remote = RemoteController()..setForeground(false);
+      addTearDown(remote.dispose);
+      final feed = StreamController<List<DiscoveredLinkDevice>>();
+      addTearDown(feed.close);
+      var authenticated = 0;
+      final directory = DeviceLinkDirectory(
+        remote: remote,
+        saved: saved,
+        discover: () => feed.stream,
+        session: (target) => CompanionSession(
+          target,
+          credentials: credentials,
+          client: MockClient((request) async {
+            if (request.url.path.endsWith('/identity')) {
+              expect(request.headers['authorization'], isNull);
+              if (reason == 'blocked') return http.Response('{}', 403);
+              return http.Response(
+                jsonEncode({
+                  'apiVersion': 2,
+                  'direct': true,
+                  'deviceId': reason == 'identity' ? 'Other' : old.id,
+                  'role': reason == 'role' ? 'bridge' : 'player',
+                }),
+                200,
+              );
+            }
+            authenticated++;
+            expect(request.headers['authorization'], 'Bearer office');
+            if (reason == 'offline') throw http.ClientException('unreachable');
+            if (reason == 'unauthorized') return http.Response('{}', 401);
+            return http.Response(
+              jsonEncode({
+                'device': {'id': 'Other', 'name': 'Other'},
+                'playback': {
+                  'state': 'paused',
+                  'positionMs': 0,
+                  'durationMs': 8,
+                },
+              }),
+              200,
+            );
+          }),
+        ),
+      );
+      addTearDown(directory.dispose);
+      directory.rescan();
+      feed.add([moved]);
+      await pumpEventQueue();
+      final result = await directory.connect(directory.peers.single.id);
+      expect(
+        result,
+        reason == 'offline'
+            ? LinkAddResult.unreachable
+            : LinkAddResult.needsPairing,
+      );
+      expect(
+        authenticated,
+        ['identity', 'role', 'blocked'].contains(reason) ? 0 : 1,
+      );
+      expect(saved.entries.single.origin, old.origin);
+      expect(credentials.byOrigin.keys, [old.origin.origin]);
+      expect(remote.hasSession, isFalse);
+    });
+  }
 
   test('已保存的电脑换了地址时并进原来那一行，点一下即连，无需重新配对', () async {
     final server = await _pc();

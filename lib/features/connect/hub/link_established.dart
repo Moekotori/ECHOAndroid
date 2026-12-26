@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/colors.dart';
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import 'hub_widgets.dart';
 
@@ -85,7 +85,7 @@ class _LinkEstablishedState extends State<LinkEstablished>
   void _onTick() {
     if (!_buzzed && _t >= _arrive.begin) {
       _buzzed = true;
-      HapticFeedback.lightImpact();
+      EchoHaptics.lightImpact(context);
     }
   }
 

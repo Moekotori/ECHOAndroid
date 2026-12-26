@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/action_sheet.dart';
 import '../../design/colors.dart';
+import '../../design/empty_state.dart';
 import '../../design/icon_button.dart';
 import '../../design/pressable.dart';
 import '../../design/search_field.dart';
@@ -167,21 +168,32 @@ class _SourceResultsState extends State<_SourceResults> {
   void open(int number) {
     setState(() {
       page = number;
-      results = load();
+      results = load()..ignore();
     });
   }
 
   void search(String value) {
     FocusScope.of(context).unfocus();
-    query = value.trim();
+    final term = value.trim();
+    if (term == query && page == 1) return;
+    query = term;
     open(1);
   }
 
-  /// 清空搜索框后回到音源的浏览首页。
-  void cleared(String value) {
-    if (value.isNotEmpty || query.isEmpty) return;
-    query = '';
-    open(1);
+  // 草稿只在本机显示，提交后再发给当前音源。清空已提交的搜索时恢复浏览。
+  void changed(String value) {
+    if (value.trim().isEmpty && query.isNotEmpty) {
+      query = '';
+      open(1);
+    } else {
+      setState(() {});
+    }
+  }
+
+  void clearSearch() {
+    input.clear();
+    FocusScope.of(context).unfocus();
+    changed('');
   }
 
   Future<void> submit(
@@ -254,7 +266,7 @@ class _SourceResultsState extends State<_SourceResults> {
                 hint: l.pluginSourceSearchHint,
                 maxLength: 256,
                 onSubmitted: search,
-                onChanged: cleared,
+                onChanged: changed,
               ),
             ),
           ),
@@ -262,11 +274,31 @@ class _SourceResultsState extends State<_SourceResults> {
           future: results,
           // 读取中、失败与结果之间淡入淡出；换页或换搜索词时结果整块交替。
           builder: (context, snapshot) => SliverToBoxAdapter(
-            child: Swap(
-              resize: true,
-              alignment: Alignment.topCenter,
-              child: _state(context, snapshot),
-            ),
+            child: input.text.trim() != query
+                ? PluginBody(
+                    sliver: false,
+                    top: 12,
+                    children: [
+                      PluginCard(
+                        children: [
+                          PluginRow(
+                            leading: const PluginTile.icon(
+                              Icons.search_rounded,
+                            ),
+                            label: l.pluginSearchPrompt(widget.title),
+                            chevron: true,
+                            onTap: () => search(input.text),
+                          ),
+                        ],
+                      ),
+                    ],
+                  )
+                : Swap(
+                    key: ValueKey((query, page)),
+                    resize: true,
+                    alignment: Alignment.topCenter,
+                    child: _state(context, snapshot),
+                  ),
           ),
         ),
       ],
@@ -314,9 +346,22 @@ class _SourceResultsState extends State<_SourceResults> {
       top: 8,
       children: [
         if (data.tracks.isEmpty && data.collections.isEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: PluginFootnote(l.libraryNoEntries),
+          EchoEmptyState(
+            dense: true,
+            title: query.isEmpty
+                ? l.libraryNoEntries
+                : l.searchNoResultsTitle(query),
+            detail: query.isEmpty ? null : l.searchNoResultsDetail,
+            action: page > 1
+                ? l.previousPage
+                : query.isEmpty
+                ? l.retry
+                : l.clearSearch,
+            onAction: page > 1
+                ? () => open(page - 1)
+                : query.isEmpty
+                ? () => open(1)
+                : clearSearch,
           ),
         if (data.tracks.isNotEmpty)
           Padding(
@@ -374,7 +419,8 @@ class _SourceResultsState extends State<_SourceResults> {
             children: [for (final track in data.tracks) _row(track, data)],
           ),
         ],
-        if (page > 1 || data.hasMore)
+        if (data.hasMore ||
+            page > 1 && (data.tracks.isNotEmpty || data.collections.isNotEmpty))
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Row(

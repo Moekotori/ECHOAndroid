@@ -124,8 +124,19 @@ class _NativeQueueListState extends State<NativeQueueList>
       ? null
       : _shuffleOrder;
 
-  int? get _currentPosition =>
-      _order == null ? widget.player.nativeState.queueIndex : 0;
+  int? get _currentPosition {
+    if (_order != null) return 0;
+    // The engine and controller can report an edit in separate frames.
+    // A playlist index is not a scroll position in the shuffled view.
+    if (!_showOriginal &&
+        widget.player.playMode == PlayMode.shuffle &&
+        (_busy ||
+            _reading != null ||
+            _snapshot?.revision != widget.player.nativeState.queueRevision)) {
+      return _current ?? 0;
+    }
+    return widget.player.nativeState.queueIndex;
+  }
 
   List<int>? _traversal(LocalQueueSnapshot snapshot) {
     final state = widget.player.nativeState;
@@ -238,10 +249,16 @@ class _NativeQueueListState extends State<NativeQueueList>
       final snapshot = _snapshot;
       if (!state.shuffle) _showOriginal = false;
       final previous = _shuffleOrder;
-      _shuffleOrder = snapshot == null ? null : _traversal(snapshot);
-      if (previous != null || _shuffleOrder != null) _filter();
       final changed =
           snapshot == null || snapshot.revision != state.queueRevision;
+      // Keep the last verified ordering on the old, disabled rows while the
+      // native edit is in flight. It never indexes the replacement snapshot.
+      _shuffleOrder = changed && state.shuffle
+          ? previous
+          : snapshot == null
+          ? null
+          : _traversal(snapshot);
+      if (previous != null || _shuffleOrder != null) _filter();
       final verifyOrder =
           state.shuffle &&
           snapshot != null &&
@@ -309,6 +326,7 @@ class _NativeQueueListState extends State<NativeQueueList>
           _loadFailed = false;
           _filter();
         });
+        _reading = null;
         _followCurrent();
       }
     } on Exception {
@@ -362,6 +380,17 @@ class _NativeQueueListState extends State<NativeQueueList>
           _leaving = null;
           _edits++;
         });
+        // If the engine installed its shuffle order during the edit, the
+        // listener could not start a read while the rows were locked.
+        final state = widget.player.nativeState;
+        if (!_loadFailed &&
+            pageActive &&
+            state.shuffle &&
+            (_snapshot?.shuffleRevision != state.shuffleRevision ||
+                _snapshot?.revision != state.queueRevision)) {
+          await _load(reuse: _snapshot?.revision == state.queueRevision);
+        }
+        if (mounted) _followCurrent();
       }
     }
   }
@@ -439,6 +468,10 @@ class _NativeQueueListState extends State<NativeQueueList>
     final snapshot = _snapshot;
     if (snapshot == null || _busy) return;
     final l = context.l10n;
+    // Capture the visible occurrences, including repeats and shuffle order,
+    // against the same revision used by the menu and the write below.
+    final matches = _matches;
+    FocusScope.of(context).unfocus();
     final action = await showActionSheet<String>(
       context,
       title: l.playQueue,
@@ -452,7 +485,21 @@ class _NativeQueueListState extends State<NativeQueueList>
                   Icons.format_list_numbered_rounded,
                   l.originalQueueOrder,
                 ),
-        ('save', Icons.playlist_add_rounded, l.addToPlaylist),
+        if (matches != null &&
+            matches.isNotEmpty &&
+            matches.length < snapshot.tracks.length)
+          (
+            'matches',
+            Icons.playlist_add_rounded,
+            l.queueAddMatches(matches.length),
+          ),
+        (
+          'save',
+          Icons.queue_music_rounded,
+          matches == null
+              ? l.addToPlaylist
+              : l.queueAddAll(snapshot.tracks.length),
+        ),
         if (!_editsLocked && snapshot.tracks.length > 1)
           ('shuffle', Icons.shuffle_rounded, l.reshuffleQueue),
         (
@@ -477,11 +524,12 @@ class _NativeQueueListState extends State<NativeQueueList>
       setState(() => _message = l.queueChanged);
       return;
     }
-    if (action == 'save') {
+    if (action == 'save' || action == 'matches') {
       try {
-        await chooseDevicePlaylist(context, [
-          for (final track in snapshot.tracks) track.id,
-        ], fromQueue: true);
+        final ids = action == 'matches'
+            ? [for (final i in matches!) snapshot.tracks[i].id]
+            : [for (final track in snapshot.tracks) track.id];
+        await chooseDevicePlaylist(context, ids, fromQueue: true);
       } on Exception {
         if (mounted) setState(() => _message = l.libraryActionFailed);
       }
@@ -532,6 +580,7 @@ class _NativeQueueListState extends State<NativeQueueList>
     final smartState = widget.player.nativeState;
     if (tracks.isNotEmpty) {
       _scroll ??= ScrollController(
+        keepScrollOffset: false,
         initialScrollOffset: _offsetOf(_currentPosition ?? 0),
       );
     }

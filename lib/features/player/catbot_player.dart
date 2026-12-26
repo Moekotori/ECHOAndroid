@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../library/track.dart';
 import '../lyrics/catbot/catbot_page.dart';
 import '../lyrics/lyric_line.dart';
@@ -10,9 +10,11 @@ import '../settings/output_info.dart';
 import '../settings/settings_controller.dart';
 import 'catbot_live_signal.dart';
 import 'output_verdict.dart';
+import 'play_mode_sheet.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'queue_sheet.dart';
+import 'seek_scrub.dart';
 
 /// 选中 CatBot:3 样式时的播放页内容：把本机播放、队列、输出判定和原生频谱交给
 /// [CatbotLyricsPage]。界面一律英文，曲目文字保持原样。
@@ -90,6 +92,7 @@ class _CatbotPlayerState extends State<CatbotPlayer> {
         !output.direct;
     final canMode = !player.isRadio && !player.isPodcast;
     return CatbotLyricsPage(
+      seekTarget: seekIdentity(player),
       track: CatbotTrack(
         id: track.id,
         title: track.title,
@@ -118,10 +121,11 @@ class _CatbotPlayerState extends State<CatbotPlayer> {
         widget.clock.sync();
       },
       onClose: widget.onClose,
+      onChooseMode: canMode ? () => showPlayModeSheet(context, player) : null,
       onCycleMode: () {
         if (!canMode) return;
-        HapticFeedback.selectionClick();
-        player.playMode = player.nextPlayMode;
+        EchoHaptics.selectionClick(context);
+        cyclePlayMode(context, player);
       },
       onOpenQueue: () => showQueue(context, player),
       onMore: widget.onSettings,

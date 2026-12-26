@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/colors.dart';
 import '../../design/echo_switch.dart';
 import '../../design/motion.dart';
+import '../../design/single_pointer_guard.dart';
 import '../../l10n/localization.dart';
 import '../balance/channel_slider.dart';
 import 'player_controller.dart';
@@ -23,7 +24,17 @@ class PlaybackSpeedControl extends StatefulWidget {
 
 class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
   double? _drag;
-  int? _pointer;
+  Object? _gesture;
+  bool _cancelled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (PlayerScope.of(context).nativeState.speedLocked) {
+      _gesture = null;
+      _drag = null;
+    }
+  }
 
   /// 打开开关但还没拖动时速度仍是 1.00×，靠它保持展开。
   bool _opened = false;
@@ -39,21 +50,30 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
     void setRate(double rate) =>
         player.setPlaybackSpeed(rate, nightcore: player.nightcore);
     // 等这次触摸的手势全部结算完（轻点会在抬手时才定位）再下发。
-    void commit(int pointer) => scheduleMicrotask(() {
-      if (!mounted || _pointer != pointer) return;
-      _pointer = null;
-      final rate = _drag;
-      if (rate == null) return;
-      setState(() => _drag = null);
-      if (rate != player.speed) setRate(rate);
-    });
+    void finish() {
+      final gesture = _gesture;
+      scheduleMicrotask(() {
+        if (!mounted || gesture == null || _gesture != gesture) return;
+        _gesture = null;
+        final rate = _drag;
+        if (rate == null) return;
+        setState(() => _drag = null);
+        if (!_cancelled &&
+            player == PlayerScope.read(context) &&
+            rate != player.speed) {
+          setRate(rate);
+        }
+      });
+    }
+
     void cancel() {
-      _pointer = null;
+      _cancelled = true;
       if (_drag != null) setState(() => _drag = null);
     }
 
     void toggle(bool v) {
       cancel();
+      _gesture = null;
       setState(() => _opened = v);
       if (!v && (player.speed != 1 || player.nightcore)) {
         player.setPlaybackSpeed(1, nightcore: false);
@@ -119,11 +139,13 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
                           Text('0.5×', style: bound),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Listener(
-                              onPointerDown: (event) =>
-                                  _pointer = event.pointer,
-                              onPointerUp: (event) => commit(event.pointer),
-                              onPointerCancel: (_) => cancel(),
+                            child: SinglePointerGuard(
+                              onBegin: () {
+                                _gesture = Object();
+                                _cancelled = false;
+                              },
+                              onFinish: finish,
+                              onAbort: cancel,
                               child: ChannelSlider(
                                 value: value,
                                 min: .5,
@@ -137,9 +159,9 @@ class _PlaybackSpeedControlState extends State<PlaybackSpeedControl> {
                                 valueText: (v) => '${v.toStringAsFixed(2)}×',
                                 onChanged: (v) {
                                   // 读屏的增减动作没有触摸抬起事件，直接下发。
-                                  if (_pointer == null) {
+                                  if (_gesture == null) {
                                     setRate(v);
-                                  } else {
+                                  } else if (!_cancelled) {
                                     setState(() => _drag = v);
                                   }
                                 },

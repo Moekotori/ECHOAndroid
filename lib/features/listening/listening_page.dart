@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
+import '../../design/commit_slider.dart';
 import '../../design/swap.dart';
 
 import '../../l10n/localization.dart';
@@ -33,6 +34,10 @@ class _ListeningPageState extends State<ListeningPage> {
     super.initState();
     _subscription = widget.service.states.listen((state) {
       setState(() {
+        if (state.room?.id != _state?.room?.id ||
+            state.serverName != _state?.serverName) {
+          _volume = null;
+        }
         if (state.room != null || state.connection == 'Offline') {
           _lockedRoom = null;
           _roomPassword.clear();
@@ -294,13 +299,17 @@ class _ListeningPageState extends State<ListeningPage> {
                           child: Text(l.listenResume),
                         ),
                       Text(l.listenVolume),
-                      Slider(
+                      CommitSlider(
+                        target: (service, state.serverName, room.id),
                         value: _volume ?? state.volume,
-                        onChanged: (v) => setState(() => _volume = v),
-                        onChangeEnd: (v) async {
-                          await _run(() => service.setVolume(v));
-                          if (mounted) setState(() => _volume = null);
-                        },
+                        onPreview: (v) => setState(() => _volume = v),
+                        onCancel: () => setState(() => _volume = null),
+                        onCommit: _busy
+                            ? null
+                            : (v) async {
+                                await _run(() => service.setVolume(v));
+                                if (mounted) setState(() => _volume = null);
+                              },
                       ),
                       if (room.members.isNotEmpty)
                         ListTile(

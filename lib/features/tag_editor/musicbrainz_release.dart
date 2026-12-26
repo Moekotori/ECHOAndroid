@@ -66,8 +66,9 @@ class MusicBrainzReleases {
   }
 
   Future<List<MusicBrainzTrack>> tracks(MusicBrainzRelease release) async {
-    if (!_id.hasMatch(release.id))
+    if (!_id.hasMatch(release.id)) {
       throw const FormatException('Invalid release ID');
+    }
     final result = await _get('release/${release.id}', {
       'inc': 'recordings+artist-credits+media',
     });

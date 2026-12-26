@@ -39,7 +39,12 @@ class CatbotFrame extends ChangeNotifier {
     null => null,
   };
 
+  void pressScrub() => _scrub.press();
+
+  void cancelPreview() => _scrub.cancelPreview();
+
   void beginScrub(double fraction) {
+    if (duration <= Duration.zero || !_scrub.check()) return;
     _scrub.start(fraction);
     notifyListeners();
   }

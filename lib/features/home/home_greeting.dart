@@ -47,7 +47,8 @@ class HomeGreeting extends StatelessWidget {
               child: Text(
                 l10n.homeListeningSummary(
                   l10n.formatMinutes(total),
-                  l10n.trackCount(week!.tracks),
+                  // 窄屏换行时，让数量和单位留在同一行。
+                  l10n.trackCount(week!.tracks).replaceAll(' ', '\u00a0'),
                 ),
                 style: TextStyle(fontSize: 14, height: 20 / 14, color: c.fg2),
               ),

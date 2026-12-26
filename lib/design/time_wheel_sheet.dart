@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'echo_haptics.dart';
 import 'pressable.dart';
 import 'sheet_frame.dart';
 
@@ -165,7 +165,7 @@ class _Wheel extends StatelessWidget {
         overAndUnderCenterOpacity: .35,
         physics: const FixedExtentScrollPhysics(),
         onSelectedItemChanged: (i) {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           onChanged(i % count);
         },
         childDelegate: ListWheelChildLoopingListDelegate(

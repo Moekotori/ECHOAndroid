@@ -1,8 +1,8 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/sheet_frame.dart';
@@ -20,6 +20,7 @@ import 'album_page.dart';
 import 'device_album_catalog.dart';
 import 'device_playlist_actions.dart';
 import 'track_rating.dart';
+import 'track_playlists.dart';
 import 'package:echo_platform/echo_platform.dart' show LocalCollections;
 import 'artist_page.dart';
 import 'format_badge.dart';
@@ -32,6 +33,7 @@ enum _Action {
   queue,
   favorite,
   playlist,
+  memberships,
   album,
   artist,
   swapOutput,
@@ -66,7 +68,7 @@ Future<void> showTrackMenu(
   bool inAlbum = false,
   bool inArtist = false,
 }) async {
-  HapticFeedback.selectionClick();
+  EchoHaptics.selectionClick(context);
   final c = EchoColors.of(context);
   final device = ConnectedDevice.of(context);
   final onPc = playsOnPc(context, source.kind);
@@ -97,14 +99,11 @@ Future<void> showTrackMenu(
         canSend: onSendTrack != null,
         canShare: onShare != null,
         canCast: onCastTrack != null,
-        canEditTags:
-            tags != null &&
-            !track.id.startsWith('file:') &&
-            (tags.isPreview ||
-                TagEditorHost.targetFor(track) == TagWriteTarget.file),
+        canEditTags: tags != null && !track.id.startsWith('file:'),
         canVersions: onVersions != null,
         canHide: onHide != null,
         canRate: local,
+        canShowPlaylists: catalog is DeviceAlbumCatalog,
         source: source,
         queueable: !onPc,
         album: catalog != null && !inAlbum && track.album.isNotEmpty,
@@ -156,6 +155,10 @@ Future<void> showTrackMenu(
       } else {
         showEchoToast(context, context.l10n.addToPlaylistUnavailable);
       }
+    case _Action.memberships:
+      if (catalog is DeviceAlbumCatalog) {
+        await showTrackPlaylists(context, catalog.library, track);
+      }
     case _Action.removeFromPlaylist:
       // 移除时那一行会收起，等菜单退完再开始，免得被挡住。
       await afterSheetCloses(context);
@@ -192,9 +195,7 @@ Future<void> showTrackMenu(
         context,
         track: track,
         values: values,
-        target: tags.isPreview
-            ? TagEditorHost.targetFor(track)
-            : TagWriteTarget.file,
+        target: TagEditorHost.targetFor(track),
         onSave: (draft) => tags.save(track, draft),
         genres: tags.genres,
         pickCover: tags.pickCover,
@@ -248,13 +249,14 @@ class _TrackMenu extends StatefulWidget {
     required this.canVersions,
     required this.canHide,
     required this.canRate,
+    required this.canShowPlaylists,
   });
 
   final Track track;
   final LibrarySource source;
   final Future<bool>? readFavorite;
   final bool queueable, album, artist, canRemove, canSend, canCast, canShare;
-  final bool canEditTags, canVersions, canHide, canRate;
+  final bool canEditTags, canVersions, canHide, canRate, canShowPlaylists;
   final String? swapLabel;
 
   @override
@@ -316,7 +318,7 @@ class _TrackMenuState extends State<_TrackMenu>
   }
 
   void _toggleDetails() {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() {
       _details = !_details;
       _detailsBuilt = true;
@@ -346,7 +348,7 @@ class _TrackMenuState extends State<_TrackMenu>
   }
 
   void _pick(_Action a) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     Navigator.of(context).pop(a);
   }
 
@@ -427,6 +429,12 @@ class _TrackMenuState extends State<_TrackMenu>
                           icon: Icons.playlist_remove,
                           label: context.l10n.libraryRemoveFromPlaylist,
                           onTap: () => _pick(_Action.removeFromPlaylist),
+                        ),
+                      if (widget.canShowPlaylists)
+                        _Row(
+                          icon: Icons.library_music_outlined,
+                          label: context.l10n.playlistMembership,
+                          onTap: () => _pick(_Action.memberships),
                         ),
                       if (widget.canShare)
                         _Row(

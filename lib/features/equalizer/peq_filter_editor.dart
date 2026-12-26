@@ -1,10 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:echo_platform/echo_platform.dart' show PlaybackParametricBand;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/text_sheet.dart';
@@ -64,7 +64,7 @@ class PeqFilterEditor extends StatelessWidget {
                   ],
                   index: math.max(0, peqTypes.indexOf(band.type)),
                   onChanged: (i) {
-                    if (haptics) HapticFeedback.selectionClick();
+                    if (haptics) EchoHaptics.selectionClick(context);
                     _set(type: peqTypes[i]);
                   },
                 ),
@@ -101,6 +101,7 @@ class PeqFilterEditor extends StatelessWidget {
                   start: band.frequencyHz,
                   step: (v, up) => v * math.pow(2, (up ? 1 : -1) / 6),
                   editInitial: peqPlain(band.frequencyHz, 0),
+                  rangeHint: l10n.peqFrequencyHint,
                   parse: (t) => _within(t, 20, 20000),
                   onTyped: (v) => _set(hz: v),
                 ),
@@ -118,13 +119,14 @@ class PeqFilterEditor extends StatelessWidget {
                     if (haptics &&
                         next.truncate() != band.gainDb.truncate() &&
                         next != band.gainDb) {
-                      HapticFeedback.selectionClick();
+                      EchoHaptics.selectionClick(context);
                     }
                     _set(gain: next);
                   },
                   start: band.gainDb,
                   step: (v, up) => v + (up ? .5 : -.5),
                   editInitial: peqPlain(band.gainDb, 1),
+                  rangeHint: l10n.peqGainHint,
                   parse: (t) => _within(t, -eqMaxGain, eqMaxGain),
                   onTyped: (v) => _set(gain: v),
                 ),
@@ -139,6 +141,7 @@ class PeqFilterEditor extends StatelessWidget {
                   start: band.q,
                   step: (v, up) => v * (up ? 1.1 : 1 / 1.1),
                   editInitial: peqPlain(band.q, 2),
+                  rangeHint: l10n.peqQualityHint,
                   parse: (t) => _within(t, .1, 12),
                   onTyped: (v) => _set(q: v),
                 ),
@@ -166,11 +169,12 @@ class _Scrub extends StatefulWidget {
     required this.step,
     required this.format,
     required this.editInitial,
+    required this.rangeHint,
     required this.parse,
     required this.onTyped,
   });
 
-  final String label, value, editInitial;
+  final String label, value, editInitial, rangeHint;
 
   /// 当前数值，滑动从这里起算。
   final double start;
@@ -197,6 +201,8 @@ class _ScrubState extends State<_Scrub> {
       context,
       title: widget.label,
       initial: widget.editInitial,
+      note: widget.rangeHint,
+      invalidMessage: widget.rangeHint,
       maxLength: 8,
       accepts: (t) => widget.parse(t) != null,
     );

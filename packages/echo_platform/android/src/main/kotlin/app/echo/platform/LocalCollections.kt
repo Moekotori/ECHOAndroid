@@ -14,6 +14,9 @@ import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.data.ListeningHistoryRepository
 import app.echo.android.data.escapeSqlLikeArgument
 import app.echo.android.data.setPlaylistArtwork
+import app.echo.android.data.createOrderedLocalPlaylist
+import app.echo.android.data.smartPlaylistQuery
+import app.echo.android.data.FilePlaylistStore
 import app.echo.android.model.library.PlaylistTrackOrder
 import app.echo.android.model.library.PlaylistTrackSort
 import app.echo.android.model.connect.EchoPhoneCatalogQuery
@@ -34,13 +37,17 @@ internal class LocalCollections(
 ) {
     private val catalog = EchoSharedLocalCatalog(database)
     private val folders = LocalFolderCatalog(database)
+    private val bands = LocalBandCatalog(database)
     private val local = EchoSharedLocalLibrary(database)
     private val history = ListeningHistoryRepository(database)
     private val listening = LocalListeningReport(database)
+    val events = LocalHistoryEvents(database, history)
     private val recorder = LocalListeningRecorder(local, history, repository, MobileCloudLibrary.get(context))
-    private val members = LocalPlaylistMembers(database, repository)
+    private val members = LocalPlaylistMembers(database, repository, ::playlistCoverId)
+    private val layout = PlaylistLayout(database, repository, ::playlistCoverId)
+    private val recovery = PlaylistHistory(database)
 
-    val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists")
+    val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists", "mobile_playlist_layout")
     private val artworkIo = Dispatchers.IO.limitedParallelism(2)
     private val localArtwork = LocalArtwork(context)
 
@@ -56,11 +63,18 @@ internal class LocalCollections(
             val parent = call.argument<String>("parentKind")
             val parentId = call.argument<String>("parentId")
             require(number in 1..100_000)
+            val bandNames = call.argument<List<String>>("bandNames")
+            val bandConflicts = call.argument<List<String>>("bandConflicts").orEmpty()
             val browse = call.argument<Map<String, Any?>>("collectionBrowse")?.let(::localBrowseOptions)
             val playlist = if (kind == "songs" && parent == "playlist" && parentId != null) {
                 members.page(parentId, query, browse, number)
             } else null
             when {
+                kind == "bands" && call.hasArgument("afterArtist") ->
+                    bands.candidates(requireNotNull(call.argument<String>("afterArtist")))
+                kind == "bands" -> bands.groups(requireNotNull(call.argument("bandGroups")), bandConflicts)
+                kind == "songs" && parent == "artist" && bandNames != null ->
+                    trackPage(bands.tracks(bandNames, number, bandConflicts))
                 playlist != null -> trackPage(playlist.rows.map { it.second } to playlist.total,
                     playlist.rows.map { it.first }, playlist.revision)
                 parent == "playlist" && parentId != null && app.echo.android.data.FilePlaylistStore.owns(parentId) ->
@@ -75,12 +89,20 @@ internal class LocalCollections(
                 kind == "songs" && parent == "folder" -> trackPage(folders.tracks(number, query, requireNotNull(parentId)))
                 kind in homeKinds && parent == null && parentId == null -> trackPage(homeTracks(kind, number, query))
                 else -> page(EchoPhoneCatalogQuery(kind, number, query, parent, parentId),
-                    call.argument<String>("groupSort") ?: "name", call.argument<Boolean>("descending") == true)
+                    call.argument<String>("groupSort") ?: "name", call.argument<Boolean>("descending") == true,
+                    call.argument<String>("playlistScope").orEmpty(), call.argument("playlistFolder"))
             }
         }
         "homeFeed" -> homeFeed()
-        "pinnedPlaylists" -> pinnedPlaylists()
+        "pinnedPlaylists" -> layout.pinned()
+        "playlistFolders" -> layout.folders()
+        "playlistHistory" -> recovery.list()
+        "trackPlaylists" -> layout.containing(requireNotNull(call.argument("trackId")))
+        "playlistSelection" -> members.selection(requireNotNull(call.argument("id")), call.argument<String>("query").orEmpty(),
+            call.argument<Map<String, Any?>>("browse")?.let(::localBrowseOptions))
         "monthlyListeningRecap" -> listening.monthlyRecap(requireNotNull(call.argument<Int>("monthsAgo")))
+        "listeningEvents", "deleteListeningEvent", "pruneListeningEvents", "clearListeningEvents" -> events.call(call)
+        "listeningEventTrack" -> local.publishedTrack(requireNotNull(call.argument<String>("id")))?.let { describe(listOf(it)).single() }
         "listeningReport" -> listening.report(requireNotNull(call.argument<String>("range")))
         "listeningRanking" -> listening.ranking(
             requireNotNull(call.argument<String>("range")),
@@ -90,7 +112,8 @@ internal class LocalCollections(
         )
         "isFavorite" -> database.playlistDao().isFavorite(requireNotNull(call.argument<String>("trackId")))
         "playlistQueueTracks" -> members.eligible(requireNotNull(call.argument<List<String>>("trackIds")))
-        "playlistTargets" -> members.targets(call.argument<List<String>>("trackIds").orEmpty())
+        "playlistTargets" -> members.targets(call.argument<List<String>>("trackIds").orEmpty(),
+            call.argument<String>("query").orEmpty(), call.argument<Int>("offset") ?: 0, call.argument("exclude"))
         "playlistContains" -> members.contained(
             requireNotNull(call.argument<String>("id")), call.argument<List<String>>("trackIds").orEmpty(),
         )
@@ -99,14 +122,39 @@ internal class LocalCollections(
         else -> error("Unknown library request")
     }
 
+    @Suppress("UNCHECKED_CAST")
+    suspend fun playlistSongs(id: String, query: String, options: Map<String, Any?>?): List<PlaylistSong> =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val browse = options?.let(::localBrowseOptions)
+                val row = database.playlistDao().getPlaylist(id)
+                val editable = row != null && app.echo.android.model.library.EchoPlaylist(id, row.name, source = row.source).canEdit
+                if (editable && !FilePlaylistStore.owns(id)) {
+                    val snapshot = members.selection(id, query, browse)
+                    val ids = snapshot.getValue("trackIds") as List<String>
+                    val keys = snapshot.getValue("memberIds") as List<Long>
+                    return@withTransaction ids.mapIndexed { i, track -> PlaylistSong(track, keys[i]) }
+                }
+                val tracks = when {
+                    id == "local:liked" && browse == null -> database.playlistDao().listFavoriteTracksForBrowse(10_001, 0)
+                    id == "local:liked" && browse != null -> catalog.browsedTracks("liked", 1, query, null, null, browse.sort, browse.filter, 10_001).first
+                    else -> playlistExportOrder(id, query, options, true).orEmpty()
+                }
+                tracks.map { PlaylistSong(it.id, null) }
+            }
+        }
+
     suspend fun playlistExportOrder(id: String, query: String, options: Map<String, Any?>?, inPage: Boolean): List<LibraryTrackEntity>? {
         val browse = options?.let(::localBrowseOptions)
         val limit = 10_001
         if (app.echo.android.data.FilePlaylistStore.owns(id)) return filePage(id, 1, query, browse, limit).first
+        if (browse == null && id.startsWith("local:rule:")) return database.trackDao().queryTracks(smartPlaylistQuery(id, limit))
         if (browse == null) return if (inPage) database.playlistDao().listPlaylistTracksForBrowse(id, limit, 0) else null
         members.page(id, query, browse, 1, limit)?.let { return it.rows.map { row -> row.second } }
         return database.withTransaction {
             val sorted = catalog.browsedTracks("songs", 1, query, "playlist", id, browse.sort, browse.filter, limit).first
+            // Smart rules define the membership. They have no stored occurrences to expand.
+            if (id.startsWith("local:rule:")) return@withTransaction sorted
             val occurrences = database.playlistDao().getPlaylistTrackIds(id).groupingBy { it }.eachCount()
             buildList {
                 for (row in sorted) {
@@ -119,6 +167,9 @@ internal class LocalCollections(
 
     private suspend fun filePage(id: String, page: Int, query: String, browse: LocalBrowseOptions?, pageSize: Int = 50) =
         withContext(Dispatchers.IO) {
+            if (browse == null && query.isBlank() && pageSize == 50) {
+                filePlaylists.manualWindow(id, (page - 1) * pageSize, pageSize)?.let { return@withContext it }
+            }
             val rows = if (browse == null) filePlaylists.readOrdered(id) else {
                 val (key, descending) = when (browse.sort.name) {
                     "Title" -> PlaylistTrackSort.Title to false
@@ -178,28 +229,21 @@ internal class LocalCollections(
         )
     }
 
-    private suspend fun page(query: EchoPhoneCatalogQuery, sort: String, descending: Boolean): Map<String, Any?> {
-        val result = if (query.kind == "playlists") catalog.mobilePlaylists(query, sort, descending) else catalog.page(query)
+    private suspend fun page(query: EchoPhoneCatalogQuery, sort: String, descending: Boolean, scope: String, folder: String?): Map<String, Any?> {
+        val result = if (query.kind == "playlists") catalog.mobilePlaylists(query, sort, descending, scope, folder) else catalog.page(query)
         val rows = if (query.kind == "songs" || query.kind == "liked") {
             val ids = result.entries.map { it.id }
             if (ids.isEmpty()) emptyMap() else database.trackDao().getTracksByIds(ids).associateBy { it.id }
         } else emptyMap()
         val tracks = describe(rows.values.toList()).associateBy { it["id"] }
         val ids = result.entries.map { it.id }
-        val managed = if (query.kind == "playlists" && ids.isNotEmpty()) withContext(Dispatchers.IO) {
-            database.query(SimpleSQLiteQuery("SELECT id, name, source, artworkUri FROM library_playlists WHERE id IN (${ids.joinToString { "?" }})",
-                ids.toTypedArray())).use { cursor -> buildMap {
-                while (cursor.moveToNext()) {
-                    val row = app.echo.android.model.library.EchoPlaylist(cursor.getString(0), cursor.getString(1), source = cursor.getString(2))
-                    put(row.id, (row.canEdit && !row.isFilePlaylist) to playlistCoverId(row.id, cursor.getString(3)))
-                }
-            } }
-        } else emptyMap()
+        val managed = if (query.kind == "playlists") layout.describe(ids) else emptyMap()
         val entries = result.entries.map { entry ->
                 val edit = managed[entry.id]
                 mapOf("id" to entry.id, "title" to entry.title, "subtitle" to entry.subtitle,
-                    "count" to entry.count, "coverId" to (edit?.second ?: entry.coverId),
-                    "track" to tracks[entry.id], "editable" to (edit?.first == true && !entry.id.startsWith("local:rule:")))
+                    "count" to entry.count, "coverId" to (edit?.get("coverId") ?: entry.coverId),
+                    "folder" to edit?.get("folder"), "pinned" to edit?.get("pinned"),
+                    "track" to tracks[entry.id], "editable" to (edit?.get("editable") == true))
         }
         return mapOf(
             "total" to result.total,
@@ -228,20 +272,40 @@ internal class LocalCollections(
             }
             "create" -> repository.createLocalPlaylist(value("name"))?.id
             "rename" -> repository.renameLocalPlaylist(value("id"), value("name"))
-            "delete" -> repository.deleteLocalPlaylist(value("id"))
+            "delete" -> recovery.protect(value("id"), "delete") { repository.deleteLocalPlaylist(value("id")) }
+            "createWithTracks" -> members.create(value("name"), requireNotNull(call.argument<List<String>>("trackIds")))
+            "layout" -> layout.set(value("id"), call.argument("folder"), call.argument("pinned"))
+            "restorePlaylist" -> recovery.restore(requireNotNull(call.argument<Number>("event")).toLong(), call.argument("name"))
+            "forgetPlaylist" -> recovery.discard(requireNotNull(call.argument<Number>("event")).toLong())
+            "copyView" -> database.withTransaction {
+                val id = value("id")
+                val rows = requireNotNull(playlistExportOrder(id, call.argument<String>("query").orEmpty(), call.argument("browse"), true))
+                require(rows.isNotEmpty() && rows.size <= 10_000)
+                if (FilePlaylistStore.owns(id)) filePlaylists.createFromTracks(value("name"), rows).id
+                else repository.createOrderedLocalPlaylist(value("name"), rows.map { it.id }, preserveOccurrences = true)?.id
+            }
+            "transfer" -> recovery.protect(value("id"), "move") {
+                members.transfer(value("id"), requireNotNull(call.argument<List<Number>>("memberIds")).map { it.toLong() },
+                    requireNotNull(call.argument<Number>("revision")).toLong(), call.argument("target"), call.argument("name"))
+            }
             "add" -> {
                 checkNotNull(local.track(value("trackId")))
                 repository.addTrackToLocalPlaylist(value("id"), value("trackId"))
             }
             "saveQueue" -> members.saveQueue(call.argument("id"), call.argument("name"),
                 requireNotNull(call.argument<List<String>>("trackIds")))
+            "addFavorites" -> members.addFavorites(requireNotNull(call.argument<List<String>>("trackIds")))
             "addMany" -> members.add(value("id"), requireNotNull(call.argument<List<String>>("trackIds")))
             "moveMember" -> members.move(value("id"), requireNotNull(call.argument<Number>("memberId")).toLong(),
                 requireNotNull(call.argument<Number>("anchorId")).toLong(), requireNotNull(call.argument<Number>("revision")).toLong())
             "moveFileMember" -> filePlaylists.move(value("id"), value("trackId"), targetId = value("anchorId"))
-            "remove" -> repository.removeTrackFromLocalPlaylist(value("id"), value("trackId"))
-            "removeMembers" -> members.remove(value("id"), requireNotNull(call.argument<List<Number>>("memberIds")).map { it.toLong() },
-                requireNotNull(call.argument<Number>("revision")).toLong())
+            "remove" -> recovery.protect(value("id"), "remove") {
+                repository.removeTrackFromLocalPlaylist(value("id"), value("trackId"))
+            }
+            "removeMembers" -> recovery.protect(value("id"), "remove") {
+                members.remove(value("id"), requireNotNull(call.argument<List<Number>>("memberIds")).map { it.toLong() },
+                    requireNotNull(call.argument<Number>("revision")).toLong())
+            }
             else -> throw IllegalArgumentException("Unknown collection action")
         }
     }
@@ -302,7 +366,8 @@ internal class LocalCollections(
             mapOf("id" to track.id, "title" to track.title, "artist" to track.artist, "album" to track.album,
                 "albumArtist" to track.albumArtist, "albumId" to track.albumKey.takeIf { it.isNotBlank() },
                 "durationMs" to track.durationMs, "mimeType" to track.mimeType,
-                "fileName" to track.fileName, "folder" to track.relativePath, "sampleRateHz" to track.sampleRateHz, "pinyinTitle" to track.pinyinTitle,
+                "fileName" to track.fileName, "folder" to track.relativePath, "sizeBytes" to track.sizeBytes,
+                "sampleRateHz" to track.sampleRateHz, "pinyinTitle" to track.pinyinTitle,
                 "channelCount" to track.dsdChannelCount,
                 "mqa" to track.mqa, "rating" to track.rating,
                 "clipStartMs" to track.clipStartMs, "clipEndMs" to track.clipEndMs,
@@ -339,18 +404,9 @@ internal class LocalCollections(
     private fun removeUnusedPlaylistCover(uri: String?) {
         val file = customCover(uri) ?: return
         val inUse = database.query(SimpleSQLiteQuery(
-            "SELECT 1 FROM library_playlists WHERE artworkUri = ? LIMIT 1", arrayOf(uri),
+            "SELECT 1 FROM library_playlists WHERE artworkUri = ? UNION ALL SELECT 1 FROM mobile_playlist_history WHERE artwork = ? LIMIT 1", arrayOf(uri, uri),
         )).use { it.moveToFirst() }
         if (!inUse) file.delete()
-    }
-
-    private suspend fun pinnedPlaylists(): List<Map<String, Any?>> = withContext(Dispatchers.IO) {
-        database.experienceDao().observeHomePins().first().mapNotNull { id ->
-            database.playlistDao().getPlaylist(id)?.let { row ->
-                mapOf("id" to id, "title" to row.name, "subtitle" to "", "count" to row.trackCount,
-                    "coverId" to playlistCoverId(id, row.artworkUri))
-            }
-        }
     }
 
     private suspend fun artwork(id: String, size: Int): ByteArray? = withContext(artworkIo) {

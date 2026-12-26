@@ -1,18 +1,29 @@
+import 'package:echo_mobile/design/theme.dart' show systemFontFamily;
 import 'package:echo_mobile/features/lyrics/backdrops/aurora_backdrop.dart';
+import 'package:echo_mobile/features/lyrics/hyperlane/hyperlane_look.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_appearance.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/features/lyrics/styles/aurora_style.dart';
-import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/features/lyrics/styles/jizura_style.dart';
+import 'package:echo_mobile/features/lyrics/styles/terminal_style.dart';
+import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('内置歌词样式不覆盖系统字体和缺字回退', () {
     for (final style in LyricsAppearance.styles) {
+      // Terminal 的独立正文样式不继承主题，需显式使用同一个系统字族。
+      for (final current in [true, false]) {
+        final text = style.lineTextStyle(22, current: current);
+        expect(
+          text.fontFamily,
+          style is TerminalLyrics ? systemFontFamily : null,
+          reason: style.name,
+        );
+        expect(text.fontFamilyFallback, isNull, reason: style.name);
+      }
       for (final text in [
-        style.lineTextStyle(22, current: true),
-        style.lineTextStyle(22, current: false),
         style.alternateTextStyle(22),
         ?style.lineCaptionStyle,
       ]) {
@@ -25,6 +36,23 @@ void main() {
   test('背景由样式自带', () {
     final aurora = LyricsAppearance.resolve(style: '流光');
     expect(aurora.backdrop, isA<AuroraBackdrop>());
+  });
+
+  test('样式分类完整且互斥，Hyperlane 使用 PC 端存档 ID', () {
+    final all = LyricsStyleGroup.all.styles;
+    final grouped = LyricsStyleGroup.values
+        .where((group) => group != LyricsStyleGroup.all)
+        .expand((group) => group.styles);
+    expect(grouped, unorderedEquals(all));
+    expect(all.map((s) => s.name).toSet(), hasLength(all.length));
+    final scenes = LyricsStyleGroup.hyperlane.styles;
+    expect(scenes.map((s) => s.name), HyperlaneLook.values.map((s) => s.name));
+    for (final style in scenes) {
+      final settings = SettingsController(initial: {'lyricsStyle': style.name});
+      addTearDown(settings.dispose);
+      expect(LyricsAppearance.of(settings).style, same(style));
+      expect(style.ownsPlayer, isTrue);
+    }
   });
 
   test('未知或已删除的样式回到流光', () {
@@ -52,6 +80,10 @@ void main() {
       '消息',
       'Terminal Code',
       'CatBot:3',
+      'hyperlaneSp',
+      'starflow',
+      'prismFlip',
+      'mirrorPulse',
       'type_poster',
       'scrapbook',
       'halftone',

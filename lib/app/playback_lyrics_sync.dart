@@ -4,6 +4,7 @@ import 'package:echo_platform/echo_platform.dart';
 
 import '../features/library/track.dart';
 import '../features/lyrics/lyric_line.dart';
+import '../features/player/lyrics_source.dart';
 import '../features/player/player_controller.dart';
 import '../features/settings/settings_controller.dart';
 
@@ -17,7 +18,8 @@ class PlaybackLyricsSync {
   static const _platform = PlaybackLyricsPresentation();
   (bool, bool, bool, int)? _options;
   String? _sharedPriority;
-  (String, String, bool, bool, String, bool)? _lyricsFor;
+  ({String id, LyricsSource source, String language, bool translation})?
+  _lyricsFor;
   var _request = 0;
 
   void start({required bool background}) {
@@ -35,12 +37,6 @@ class PlaybackLyricsSync {
 
   void setBackground(bool background) =>
       unawaited(_quiet(() => _platform.setBackground(background)));
-
-  void refresh(String trackId) {
-    if (_lyricsFor?.$1 != trackId) return;
-    _lyricsFor = null;
-    _sync();
-  }
 
   void _sync() {
     final options = (
@@ -81,12 +77,10 @@ class PlaybackLyricsSync {
     final enabled = options.$1 || options.$2 || options.$3;
     final key = enabled && track != null && id != null
         ? (
-            id,
-            priority,
-            settings.flag('onlineLyrics'),
-            player.nativeState.sourceMetadataReady,
-            settings.text('lyricsTranslationLanguage'),
-            settings.flag('outsideTranslation'),
+            id: id,
+            source: lyricsSource(track, player, settings),
+            language: settings.text('lyricsTranslationLanguage'),
+            translation: settings.flag('outsideTranslation'),
           )
         : null;
     if (key == _lyricsFor) return;
@@ -101,9 +95,9 @@ class PlaybackLyricsSync {
         final lines = await load(track);
         if (request != _request) return;
         await _platform.setLyrics(
-          key.$1,
-          _presentationLines(lines, key.$5),
-          notificationTranslation: key.$6,
+          key.id,
+          _presentationLines(lines, key.language),
+          notificationTranslation: key.translation,
         );
       }),
     );
@@ -123,12 +117,18 @@ class PlaybackLyricsSync {
     var remaining = limit - lead.length;
     final rows = <Map<String, Object?>>[];
     for (final (i, line) in lead.indexed) {
+      // Keep a single gap marker so the system card can retain the previous
+      // lyric while floating lyrics still clear at the exact end time.
+      final text = line.text.trim();
+      if (text.isEmpty && (rows.isEmpty || rows.last['text'] == '')) {
+        continue;
+      }
       rows.add({
         'atMs': line.at.inMilliseconds,
-        'text': line.text,
-        'translation': line.translationFor(language),
+        'text': text,
+        'translation': line.secondaryCaption(language),
       });
-      if (remaining == 0 || line.text.trim().isEmpty) continue;
+      if (remaining == 0 || text.isEmpty) continue;
       final next = lead.elementAtOrNull(i + 1)?.at;
       final end =
           line.end ?? (next == null ? line.words.lastOrNull?.end : null);

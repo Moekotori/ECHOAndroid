@@ -61,6 +61,7 @@ class TerminalBlock extends StatelessWidget {
     this.onTap,
     this.child,
     this.expand = false,
+    this.bodyFirst = false,
   });
 
   final TerminalTone tone;
@@ -75,6 +76,7 @@ class TerminalBlock extends StatelessWidget {
 
   /// 正文填满剩余高度（放在 `Expanded` 里时用）。
   final bool expand;
+  final bool bodyFirst;
 
   /// 标题行加结果行的高度（含 CJK 回退字体的余量），放不下时整块不显示，不截半行。
   static double headHeight(double em) => em * 1.45 + 2 + em * .9 * 1.45 + 4;
@@ -107,7 +109,7 @@ class TerminalBlock extends StatelessWidget {
           padding: EdgeInsets.only(left: em * .8, top: 2),
           child: Row(
             children: [
-              termText('⎿', em * .9, t.muted),
+              termText('└', em * .9, t.muted),
               SizedBox(width: em * .6),
               Expanded(
                 child: AnimatedSwitcher(
@@ -130,6 +132,9 @@ class TerminalBlock extends StatelessWidget {
       ],
     );
     return Column(
+      verticalDirection: bodyFirst
+          ? VerticalDirection.up
+          : VerticalDirection.down,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (onTap == null)
@@ -258,19 +263,16 @@ class TerminalWelcome extends StatelessWidget {
                 weight: FontWeight.w600,
               ),
               SizedBox(height: em * .2),
-              SizedBox(
-                height: em * .8 * 1.45 * 2,
-                child: ClipRect(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final e in events.take(2))
-                        TerminalArrive(
-                          key: ValueKey(e.id),
-                          child: _EventLine(event: e, tone: t, em: em),
-                        ),
-                    ],
-                  ),
+              ClipRect(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final e in events.take(2))
+                      TerminalArrive(
+                        key: ValueKey(e.id),
+                        child: _EventLine(event: e, tone: t, em: em),
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -280,30 +282,36 @@ class TerminalWelcome extends StatelessWidget {
           left: 8,
           right: 8,
           top: 0,
-          child: Row(
+          child: Stack(
+            alignment: Alignment.centerLeft,
             children: [
-              Container(width: em * .9, height: 1, color: frame),
-              ColoredBox(
-                color: t.bg,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: em * .45),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      termText(
-                        'ECHO Code',
-                        em,
-                        t.accent,
-                        weight: FontWeight.w600,
-                      ),
-                      SizedBox(width: em * .45),
-                      termText('mobile', em * .76, t.muted),
-                    ],
+              Container(height: 1, color: frame),
+              Padding(
+                padding: EdgeInsets.only(left: em * .9),
+                child: ColoredBox(
+                  color: t.bg,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: em * .45),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Flexible(
+                          child: termText(
+                            'ECHO Code',
+                            em,
+                            t.accent,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        SizedBox(width: em * .45),
+                        termText('mobile', em * .76, t.muted),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              Expanded(child: Container(height: 1, color: frame)),
             ],
           ),
         ),
@@ -323,11 +331,14 @@ class _EventLine extends StatelessWidget {
     children: [
       termText(event.time, em * .76, tone.muted),
       SizedBox(width: em * .55),
-      termText(event.mark, em * .76, switch (event.mark) {
-        '!' => tone.error,
-        '♥' || '›' || '/' => tone.accent,
-        _ => tone.ok,
-      }),
+      if (event.mark == '✓')
+        Icon(Icons.check_rounded, size: em, color: tone.ok)
+      else
+        termText(
+          event.mark,
+          em * .76,
+          event.mark == '!' ? tone.error : tone.accent,
+        ),
       SizedBox(width: em * .55),
       Expanded(child: termText(event.message, em * .8, tone.text)),
     ],
@@ -354,7 +365,7 @@ class TerminalUpNext extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = tone;
-    final rowH = em * .86 * 1.45 + 2;
+    final rowH = MediaQuery.textScalerOf(context).scale(em * .86) * 1.45 + 2;
     return TerminalBlock(
       tone: t,
       em: em,

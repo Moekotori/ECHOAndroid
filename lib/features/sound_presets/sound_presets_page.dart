@@ -1,8 +1,8 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/presence.dart';
 import '../../design/echo_switch.dart';
 import '../../design/motion.dart';
@@ -53,7 +53,7 @@ class _SoundPresetsPageState extends State<SoundPresetsPage> {
 
   void _pick(SettingsController s, PlaybackSoundPreset preset) {
     final bypassed = _effectsOff(s);
-    if (s.flag('haptics')) HapticFeedback.selectionClick();
+    if (s.flag('haptics')) EchoHaptics.selectionClick(context);
     s.setAll({
       'soundPreset': preset.id,
       // 被 Bit-Perfect 旁路时只记下选择，不替用户打开。

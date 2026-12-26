@@ -8,6 +8,9 @@ import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/library/device_track_selection.dart';
 import 'package:echo_mobile/features/library/library_tag_batch.dart';
 import 'package:echo_mobile/features/library/smart_playlist_page.dart';
+import 'package:echo_mobile/features/library/track.dart';
+import 'package:echo_mobile/features/library/track_tile.dart';
+import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
@@ -172,6 +175,51 @@ Future<void> openRules(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('手机列表可独立切换时长、大小和文件夹', (tester) async {
+    await start(tester);
+    final prefs = SettingsController();
+    addTearDown(prefs.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appLocalizationDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('zh'),
+        home: Scaffold(
+          body: SettingsScope(
+            settings: prefs,
+            child: TrackTile(
+              track: const Track(
+                id: 'id',
+                title: 'Song',
+                artist: 'Singer',
+                album: 'Album',
+                duration: Duration(seconds: 181),
+                quality: AudioQuality.lossless('FLAC'),
+                cover: CoverArt(1),
+                indexKey: 'S',
+                folder: 'Music/Test',
+                sizeBytes: 12500000,
+              ),
+              isCurrent: false,
+              playing: false,
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('3:01'), findsOneWidget);
+    expect(find.textContaining('Music/Test'), findsNothing);
+    prefs.setAll({
+      'showTrackDuration': false,
+      'showTrackSize': true,
+      'showTrackFolder': true,
+    });
+    await tester.pump();
+    expect(find.text('3:01'), findsNothing);
+    expect(find.textContaining('12.5 MB · Music/Test'), findsOneWidget);
+  });
+
   testWidgets('智能歌单固定保存入口避让底栏、横屏和软键盘，提交一次', (t) async {
     final calls = <MethodCall>[];
     await library(t, rules: calls);

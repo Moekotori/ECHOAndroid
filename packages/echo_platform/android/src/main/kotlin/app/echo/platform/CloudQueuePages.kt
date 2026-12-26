@@ -12,14 +12,25 @@ import kotlinx.coroutines.withContext
 internal fun cloudQueueItem(id: String, row: Map<*, *>): MediaItem {
     val key = requireNotNull(row["key"] as? String)
     require(key.length in 1..8192)
+    val cue = CloudCueKey.parse(key)
     return EchoTrackRef(
-        id = cloudTrackId(id, key), uri = cloudMediaUri(id, key),
+        id = cloudTrackId(id, key), uri = cue?.uri(id) ?: cloudMediaUri(id, key),
+        clipStartMs = cue?.startMs ?: 0L, clipEndMs = cue?.endMs ?: 0L, trackNumber = cue?.number,
         title = (row["title"] as? String)?.ifEmpty { null } ?: row["name"] as? String ?: key, artist = row["artist"] as? String ?: "",
         album = row["album"] as? String, sourceId = "cloud",
         artworkUri = (row["coverKey"] as? String)?.takeIf { it.length in 1..4096 }
             ?.let { cloudArtworkUri(id, it) },
         durationMs = (row["durationMs"] as? Number)?.toLong()?.coerceAtLeast(0) ?: 0,
     ).toMediaItem().buildUpon().setMimeType(row["mime"] as? String).build()
+}
+
+/** Cursor positions count occurrences, including repeated songs. Read only this slice of the snapshot. */
+internal fun queueWindow(page: Map<String, Any?>, revision: String?, offset: Int): Pair<List<Map<*, *>>, Int?>? {
+    if (revision.isNullOrEmpty() || revision != page["revision"]) return null
+    val rows = page["entries"] as List<*>
+    if (offset !in rows.indices) return null
+    val end = minOf(offset + 100, rows.size)
+    return rows.subList(offset, end).map { it as Map<*, *> } to end.takeIf { it < rows.size }
 }
 
 /** Holds only the active listing's parameters, never a signed playback URL.
@@ -29,6 +40,8 @@ internal class CloudQueuePages(
     private val cloud: MobileCloudLibrary,
     private val id: String,
     private val source: Map<String, Any?>,
+    private val snapshot: Map<String, Any?>? = if (source["view"] == "queue")
+        cloud.queueSnapshot(id, source["revision"] as? String) else null,
 ) {
     private val view = requireNotNull(source["view"] as? String)
     private val query = source["query"] as? String ?: ""
@@ -39,21 +52,19 @@ internal class CloudQueuePages(
         var cursor = requireNotNull(source["cursor"])
         val seen = mutableSetOf<Any>()
         while (seen.add(cursor)) {
-            val page = read(cursor)
+            val page = snapshot ?: read(cursor)
             if (view == "playlistTracks" && page["revision"] != source["revision"]) break
-            val rows = (page["entries"] as List<*>).filterIsInstance<Map<*, *>>()
-            // A server queue is already a snapshot. Keep the selected occurrence
-            // and do not accidentally repeat the first 1,000 songs.
-            val window = if (view == "queue") rows.drop(cursor as Int).take(100) else rows
+            val (window, next) = if (view == "queue") {
+                queueWindow(page, source["revision"] as? String, cursor as Int) ?: break
+            } else {
+                (page["entries"] as List<*>).filterIsInstance<Map<*, *>>() to page["next"]
+            }
             val items = window.filter { it["id"] != null }.map { cloudQueueItem(id, it) }
-            val next = if (view == "queue") {
-                ((cursor as Int) + window.size).takeIf { it < rows.size }
-            } else page["next"]
             val following = next?.takeIf {
                 it !in seen && (it !is Int || it > (cursor as Int)) && (it !is String || it.isNotEmpty())
             }
             if (items.isNotEmpty()) {
-                val pages = following?.let { CloudQueuePages(cloud, id, source + ("cursor" to it)) }
+                val pages = following?.let { CloudQueuePages(cloud, id, source + ("cursor" to it), page.takeIf { view == "queue" }) }
                 return@withContext EchoLibraryQueuePage(emptyList(), pages?.let { it::load }, mediaItems = items)
             }
             // A directory may have pages consisting entirely of subfolders.

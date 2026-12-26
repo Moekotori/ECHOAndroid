@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import '../../../design/pressable.dart';
 import '../../../l10n/localization.dart';
 import '../../player/player_glyphs.dart';
+import '../../player/seek_scrub.dart';
 import 'chat_tone.dart';
 
 /// 底部「输入框」：两端是上一首、下一首，中间是可拖动的进度条；
@@ -38,24 +39,45 @@ class ChatComposer extends StatefulWidget {
   State<ChatComposer> createState() => _ChatComposerState();
 }
 
-class _ChatComposerState extends State<ChatComposer> {
+class _ChatComposerState extends State<ChatComposer>
+    with SeekBarGestures<ChatComposer> {
   /// 拖动中的目标位置（0–1）。松手才跳转，拖动时消息列表不跟着来回跳。
-  double? _drag;
+  double? get _drag => seekPreview;
+
+  @override
+  Object get seekTarget => (widget.position, widget.duration);
+  final _seconds = ValueNotifier((0, 0));
+
+  @override
+  void initState() {
+    super.initState();
+    widget.position.addListener(_syncLabels);
+    _syncLabels();
+  }
+
+  @override
+  void didUpdateWidget(ChatComposer old) {
+    super.didUpdateWidget(old);
+    if (widget.position != old.position) {
+      old.position.removeListener(_syncLabels);
+      widget.position.addListener(_syncLabels);
+    }
+    _syncLabels();
+  }
+
+  void _syncLabels() {
+    final now = widget.position.value;
+    _seconds.value = (now.inSeconds, (widget.duration - now).inSeconds);
+  }
+
+  @override
+  void dispose() {
+    widget.position.removeListener(_syncLabels);
+    _seconds.dispose();
+    super.dispose();
+  }
 
   bool get _seekable => widget.duration > Duration.zero;
-
-  void _dragTo(Offset local, double width) {
-    if (!_seekable || width <= 0) return;
-    setState(() => _drag = (local.dx / width).clamp(0.0, 1.0));
-  }
-
-  void _commit() {
-    final d = _drag;
-    if (d == null) return;
-    HapticFeedback.selectionClick();
-    widget.onSeek(widget.duration * d);
-    setState(() => _drag = null);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -157,16 +179,11 @@ class _ChatComposerState extends State<ChatComposer> {
       letterSpacing: .4,
       fontFeatures: [FontFeature.tabularFigures()],
     );
-    return ValueListenableBuilder<Duration>(
-      valueListenable: widget.position,
-      builder: (context, p, _) {
+    return ValueListenableBuilder(
+      valueListenable: _seconds,
+      builder: (context, _, _) {
         final total = widget.duration;
-        final f =
-            _drag ??
-            (_seekable
-                ? (p.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0)
-                : 0.0);
-        final shown = _drag == null ? p : total * f;
+        final shown = _drag == null ? widget.position.value : total * _drag!;
         return Row(
           children: [
             SizedBox(
@@ -182,31 +199,27 @@ class _ChatComposerState extends State<ChatComposer> {
             ),
             const SizedBox(width: 4),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, box) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragStart: (d) =>
-                      _dragTo(d.localPosition, box.maxWidth),
-                  onHorizontalDragUpdate: (d) =>
-                      _dragTo(d.localPosition, box.maxWidth),
-                  onHorizontalDragEnd: (_) => _commit(),
-                  onHorizontalDragCancel: () => setState(() => _drag = null),
-                  onTapUp: (d) {
-                    _dragTo(d.localPosition, box.maxWidth);
-                    _commit();
-                  },
-                  child: SizedBox(
-                    height: 46,
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween(end: _drag == null ? 0 : 1),
-                      duration: Motion.of(
-                        context,
-                        const Duration(milliseconds: 240),
-                      ),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, grab, _) => CustomPaint(
+              child: seekBar(
+                enabled: _seekable,
+                onSeek: (f) {
+                  EchoHaptics.selectionClick(context);
+                  widget.onSeek(widget.duration * f);
+                },
+                child: SizedBox(
+                  height: 46,
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(end: _drag == null ? 0 : 1),
+                    duration: Motion.of(
+                      context,
+                      const Duration(milliseconds: 240),
+                    ),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, grab, _) => RepaintBoundary(
+                      child: CustomPaint(
                         painter: _BarPainter(
-                          f,
+                          widget.position,
+                          total,
+                          _drag,
                           grab,
                           tone.accent,
                           tone.ink.withValues(alpha: .1),
@@ -272,13 +285,31 @@ class _Skip extends StatelessWidget {
 
 /// 输入框里的进度条。拖动时变粗，并出现一根细针标出目标位置。
 class _BarPainter extends CustomPainter {
-  const _BarPainter(this.f, this.grab, this.accent, this.rest);
-  final double f, grab;
+  _BarPainter(
+    this.position,
+    this.total,
+    this.drag,
+    this.grab,
+    this.accent,
+    this.rest,
+  ) : super(repaint: drag == null ? position : null);
+  final ValueListenable<Duration> position;
+  final Duration total;
+  final double? drag;
+  final double grab;
   final Color accent, rest;
 
   @override
   void paint(Canvas canvas, Size s) {
     final y = s.height / 2;
+    final f =
+        drag ??
+        (total > Duration.zero
+            ? (position.value.inMicroseconds / total.inMicroseconds).clamp(
+                0.0,
+                1.0,
+              )
+            : 0.0);
     final x = s.width * f;
     final p = Paint()
       ..strokeWidth = 3.5 + 2.5 * grab
@@ -299,5 +330,10 @@ class _BarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BarPainter old) =>
-      old.f != f || old.grab != grab || old.accent != accent;
+      old.position != position ||
+      old.total != total ||
+      old.drag != drag ||
+      old.grab != grab ||
+      old.accent != accent ||
+      old.rest != rest;
 }

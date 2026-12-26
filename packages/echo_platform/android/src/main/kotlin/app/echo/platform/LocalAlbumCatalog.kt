@@ -152,6 +152,13 @@ internal class LocalAlbumCatalog(
     suspend fun tracks(albumKey: String): List<Map<String, Any?>> =
         describe(trackWindow(albumKey, 0, maxAlbumTracks))
 
+    suspend fun playlistTrackIds(albumKey: String) = withContext(Dispatchers.IO) {
+        database.query(SimpleSQLiteQuery(
+            "SELECT t.id FROM visible_library_tracks t WHERE t.albumKey = ? AND $local ORDER BY $trackOrder, t.id LIMIT 10001",
+            arrayOf(albumKey),
+        )).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    }
+
     suspend fun trackWindow(albumKey: String, offset: Int, limit: Int): List<LibraryTrackEntity> =
         withContext(Dispatchers.IO) {
             database.trackDao().queryTracks(SimpleSQLiteQuery(

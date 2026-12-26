@@ -1,13 +1,14 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../l10n/localization.dart';
 
 import '../../../design/adaptive_layout.dart';
 import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../lyric_line.dart';
 import '../lyrics_clock.dart';
 import 'terminal_blocks.dart';
@@ -29,6 +30,7 @@ export 'terminal_commands.dart' show TerminalCommand;
 class TerminalLyricsPage extends StatefulWidget {
   const TerminalLyricsPage({
     super.key,
+    this.seekTarget,
     required this.track,
     required this.lines,
     required this.clock,
@@ -44,6 +46,7 @@ class TerminalLyricsPage extends StatefulWidget {
     required this.onSeek,
     required this.onClose,
     required this.onCycleMode,
+    this.onChooseMode,
     required this.onOpenQueue,
     required this.onOpenSignal,
     required this.onMore,
@@ -62,6 +65,7 @@ class TerminalLyricsPage extends StatefulWidget {
 
   /// 换行通知与歌词时间；播放位置取 `clock.position()`。
   final LyricsClock clock;
+  final Object? seekTarget;
   final bool playing;
   final Duration duration;
   final List<TerminalTrack> upNext;
@@ -76,6 +80,7 @@ class TerminalLyricsPage extends StatefulWidget {
   /// 输入框里的斜杠命令；`/cost` 由页面自己追加。
   final List<TerminalCommand> commands;
   final VoidCallback onToggle, onPrevious, onNext, onClose;
+  final VoidCallback? onChooseMode;
   final VoidCallback onCycleMode, onOpenQueue, onOpenSignal;
 
   /// 右上角「⋯」：和其他样式一样打开播放页菜单；斜杠命令只从输入框进。
@@ -100,18 +105,17 @@ const _verbs = [
   'Crooning',
   'Resonating',
 ];
-const _spinner = ['·', '✢', '✶', '✻', '✽', '✻', '✶', '✢'];
+const _spinner = ['·', '+', '×', '*', '×', '+'];
 const _browseIdle = Duration(seconds: 6);
 
 enum _Lyrics { loading, none, plain, synced }
 
 class _TerminalLyricsPageState extends State<TerminalLyricsPage>
-    with SingleTickerProviderStateMixin {
+    with VisualTicks {
   /// 动效时钟（秒）：只在播放时走，每帧通知；暂停时整页静止。
   final _phase = ValueNotifier(0.0);
   final _pet = ValueNotifier<double?>(null);
-  late final Ticker _ticker = createTicker(_tick);
-  Duration _lastTick = Duration.zero;
+  VisualRate _rate = VisualRate.motion;
   DateTime? _petAt;
 
   final _events = <TerminalEvent>[];
@@ -136,6 +140,15 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
     _event('✓', widget.playing ? 'playback playing' : 'playback paused');
     if (!widget.lyricsLoading) _lyricsEvent();
     widget.clock.addListener(_onLine);
+    _syncTicker();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _rate = Motion.reduced(context)
+        ? VisualRate.progress
+        : VisualRate.animation(context);
     _syncTicker();
   }
 
@@ -165,7 +178,6 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
   @override
   void dispose() {
     widget.clock.removeListener(_onLine);
-    _ticker.dispose();
     _idle?.cancel();
     _phase.dispose();
     _pet.dispose();
@@ -199,18 +211,12 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
   }
 
   void _syncTicker() {
-    final run = widget.playing || _petAt != null;
-    if (run && !_ticker.isActive) {
-      _lastTick = Duration.zero;
-      _ticker.start();
-    } else if (!run && _ticker.isActive) {
-      _ticker.stop();
-    }
+    visualRate = widget.playing || _petAt != null ? _rate : null;
   }
 
-  void _tick(Duration elapsed) {
-    final dt = (elapsed - _lastTick).inMicroseconds / 1e6;
-    _lastTick = elapsed;
+  @override
+  void onVisualTick(Duration delta) {
+    final dt = delta.inMicroseconds / 1e6;
     _usage.advance(widget.clock.position(), widget.playing);
     if (_petAt case final at?) {
       final s = DateTime.now().difference(at).inMicroseconds / 1e6;
@@ -227,7 +233,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
 
   void _petCat() {
     if (Motion.reduced(context)) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     if (_petAt == null) setState(() => _event('♥', 'cat petted · purring'));
     _petAt = DateTime.now();
     _syncTicker();
@@ -282,6 +288,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
     final tone = TerminalTone.of(Theme.of(context).brightness);
     final size = MediaQuery.sizeOf(context);
     final em = (size.width / 30).clamp(12.5, 15.0);
+    final scaledEm = math.max(em, MediaQuery.textScalerOf(context).scale(em));
     final pad = MediaQuery.paddingOf(context);
     final bottom = pad.bottom + 10;
     final split = useLandscapeLayout(context, minWidth: 520);
@@ -330,9 +337,14 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
         onPet: _petCat,
       ),
     );
+    final short = size.height - pad.vertical < scaledEm * 39;
+    final echo = TerminalBoot(order: 2, child: _echo(tone, em));
     final lyrics = [
-      TerminalBoot(order: 2, child: _echo(tone, em)),
-      TerminalBoot(order: 3, child: _lyrics(tone, em, rows)),
+      if (!split || !short) echo,
+      TerminalBoot(
+        order: 3,
+        child: _lyrics(tone, em, scaledEm, rows, split && short),
+      ),
     ];
     final info = TerminalBoot(order: 4, child: _info(tone, em));
     final controls = [
@@ -347,13 +359,20 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
           position: widget.clock.position,
           duration: widget.duration,
           onSeek: _seek,
-          track: widget.track.id,
+          track: widget.seekTarget ?? widget.track.id,
         ),
       ),
       SizedBox(height: em * .4),
       TerminalBoot(order: 6, child: _prompt(tone, em)),
       SizedBox(height: em * .6),
-      TerminalBoot(order: 6, child: _keys(tone, em, compact: split)),
+      TerminalBoot(
+        order: 6,
+        child: _keys(
+          tone,
+          em,
+          compact: split || size.width - pad.horizontal - 32 < scaledEm * 25,
+        ),
+      ),
     ];
     final page = Padding(
       padding: EdgeInsets.fromLTRB(
@@ -378,8 +397,9 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
                       padding: EdgeInsets.zero,
                       children: [
                         welcome,
+                        if (short) echo,
                         SizedBox(height: em * .7),
-                        SizedBox(height: em * 13, child: info),
+                        SizedBox(height: scaledEm * 13, child: info),
                       ],
                     ),
                   ),
@@ -403,10 +423,37 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
               ),
             )
           else ...[
-            welcome,
-            ...lyrics,
-            SizedBox(height: em * .9),
-            Expanded(child: info),
+            // 竖屏内容区可以完整滚动。进度条和播放键始终留在屏幕内。
+            Expanded(
+              child: CustomScrollView(
+                primary: false,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!short) welcome,
+                        ...lyrics,
+                        if (short) welcome,
+                        SizedBox(height: em * .9),
+                      ],
+                    ),
+                  ),
+                  SliverLayoutBuilder(
+                    builder: (context, box) => SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: math.max(
+                          box.viewportMainAxisExtent -
+                              box.precedingScrollExtent,
+                          scaledEm * (_cost ? 13 : 9),
+                        ),
+                        child: info,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             ...controls,
           ],
         ],
@@ -498,7 +545,13 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
     );
   }
 
-  Widget _lyrics(TerminalTone t, double em, int rows) {
+  Widget _lyrics(
+    TerminalTone t,
+    double em,
+    double scaledEm,
+    int rows,
+    bool bodyFirst,
+  ) {
     final lines = widget.lines;
     final state = _state;
     final translation =
@@ -506,7 +559,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
         lines.any((l) => l.translationFor('')?.isNotEmpty ?? false);
     final listH = TerminalLyricsList.heightFor(
       rows,
-      em,
+      scaledEm,
       translation: translation,
       pronunciation:
           widget.pronunciation &&
@@ -563,6 +616,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
         child: SizedBox(
           height: listH,
           child: TerminalLyricsList(
+            focusFirst: bodyFirst,
             lines: lines,
             clock: widget.clock,
             frame: _phase,
@@ -586,6 +640,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
         tone: t,
         em: em,
         title: 'Lyrics',
+        bodyFirst: bodyFirst,
         call: call,
         result: result,
         dot: state == _Lyrics.none ? t.muted : t.ok,
@@ -631,7 +686,9 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
                 key: const ValueKey('info'),
                 builder: (context, box) {
                   // 高度不够时整块省掉，不让「Queue」标题被状态行切成半截。
-                  final head = TerminalBlock.headHeight(em);
+                  final head = TerminalBlock.headHeight(
+                    MediaQuery.textScalerOf(context).scale(em),
+                  );
                   final h = box.maxHeight;
                   final signal = !h.isFinite || h >= head;
                   final queue = !h.isFinite || h >= head * 2 + em * .7;
@@ -700,7 +757,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
               child: termText(
                 running
                     ? _spinner[(phase / .12).floor() % _spinner.length]
-                    : '✻',
+                    : '*',
                 em,
                 t.accent,
               ),
@@ -763,7 +820,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
-        HapticFeedback.selectionClick();
+        EchoHaptics.selectionClick(context);
         setState(() => _palette = !_palette);
       },
       child: AnimatedContainer(
@@ -812,7 +869,8 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
       TerminalKey(
         tone: t,
         em: em,
-        label: compact ? '|◀' : '|◀ prev',
+        icon: compact ? Icons.skip_previous_rounded : null,
+        label: '|< prev',
         semantics: context.l10n.previousTrack,
         onTap: widget.onPrevious,
       ),
@@ -821,9 +879,10 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
         tone: t,
         em: em,
         accent: true,
-        label: compact
-            ? (widget.playing ? 'Ⅱ' : '▶')
-            : (widget.playing ? '|| pause' : '▶ play'),
+        icon: compact
+            ? (widget.playing ? Icons.pause_rounded : Icons.play_arrow_rounded)
+            : null,
+        label: widget.playing ? '|| pause' : '> play',
         semantics: widget.playing ? context.l10n.pause : context.l10n.play,
         onTap: widget.onToggle,
       ),
@@ -831,7 +890,8 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
       TerminalKey(
         tone: t,
         em: em,
-        label: compact ? '▶|' : 'next ▶|',
+        icon: compact ? Icons.skip_next_rounded : null,
+        label: 'next >|',
         semantics: context.l10n.nextTrack,
         onTap: widget.onNext,
       ),
@@ -847,6 +907,7 @@ class _TerminalLyricsPageState extends State<TerminalLyricsPage>
                 ? context.l10n.terminalFollowPlayback
                 : context.l10n.terminalChangeMode,
             onTap: _cursor != null ? _follow : widget.onCycleMode,
+            onLongPress: _cursor == null ? widget.onChooseMode : null,
           ),
         ),
       ),

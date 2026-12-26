@@ -9,6 +9,7 @@ import '../library/device_library_page.dart';
 import '../library/track_tile.dart';
 import '../player/player_controller.dart';
 import '../player/player_selector.dart';
+import '../../design/cover_art.dart';
 import 'home_section.dart';
 import 'section_header.dart';
 
@@ -159,11 +160,13 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
                           track,
                           queue: rows.map(displayDeviceTrack).toList(),
                           startIndex: index,
-                          continuation: rows.length < 10 ? null : {
-                            'kind': section.name,
-                            'cursor': 1,
-                            'skip': rows.length,
-                          },
+                          continuation: rows.length < 10
+                              ? null
+                              : {
+                                  'kind': section.name,
+                                  'cursor': 1,
+                                  'skip': rows.length,
+                                },
                         ),
                       ),
                     ),
@@ -175,7 +178,25 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
                 SectionHeader(title: l10n.myPlaylists),
                 for (final playlist in feed.pinned)
                   ListTile(
-                    leading: const Icon(Icons.playlist_play),
+                    leading: playlist.coverId == null
+                        ? const Icon(Icons.playlist_play)
+                        : SizedBox.square(
+                            dimension: 44,
+                            child: CoverImage(
+                              CoverArt(
+                                playlist.id.hashCode,
+                                localTrackId: playlist.coverId,
+                              ),
+                              radius: 8,
+                            ),
+                          ),
+                    subtitle: playlist.folder.isEmpty
+                        ? null
+                        : Text(
+                            playlist.folder,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                     title: Text(playlist.title),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(

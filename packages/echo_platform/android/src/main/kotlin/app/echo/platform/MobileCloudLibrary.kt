@@ -17,6 +17,7 @@ import org.json.JSONObject
 
 internal class MobileCloudLibrary private constructor(context: Context) {
     private val resolver = context.contentResolver
+    private val cueFiles = CloudCueFiles(context.applicationContext, this)
     private val catalogs = java.util.concurrent.ConcurrentHashMap<String, CloudMediaCatalog>()
     private val offline = NavidromeOffline(context)
     private val favoriteDownloads = NavidromeFavoriteDownloads(context)
@@ -89,6 +90,19 @@ internal class MobileCloudLibrary private constructor(context: Context) {
     }
 
     fun navidrome(id: String): MobileNavidrome = source(id).navidrome()
+
+    // Keep one bounded server snapshot so native pagination cannot splice in a different queue.
+    @Volatile private var lastQueue: Pair<String, Map<String, Any?>>? = null
+
+    suspend fun readAccount(id: String, view: String, offset: Int): Map<String, Any?> {
+        val result = navidrome(id).account(id, view, offset)
+        if (view == "queue") lastQueue = if ((result["entries"] as List<*>).size > MobileNavidrome.playbackQueueLimit)
+            id to result else null
+        return result
+    }
+
+    fun queueSnapshot(id: String, revision: String?): Map<String, Any?>? =
+        lastQueue?.takeIf { it.first == id && revision != null && it.second["revision"] == revision }?.second
 
     fun offlineMedia(uri: Uri): Uri? {
         if (uri.scheme != "echo-cloud" || uri.query != null || uri.fragment != null) return null
@@ -287,25 +301,44 @@ internal class MobileCloudLibrary private constructor(context: Context) {
         if (id.startsWith("onedrive:")) {
             requireOneDrive(id)
             val directory = oneDrive.browse(id, folder, cursor)
-            return CloudDirectory(
-                directory.folders.map { CloudEntry.folder(requireNotNull(it.id), it.name) } + directory.tracks.map {
+            val rows = directory.folders.map { CloudEntry.folder(requireNotNull(it.id), it.name) } +
+                directory.tracks.map {
                     CloudEntry(
                         key = requireNotNull(Uri.parse(it.contentUri).lastPathSegment),
                         name = it.fileName ?: it.title, folder = false, mime = it.mimeType, title = it.title,
                         artist = it.artist, album = it.album, durationMs = it.durationMs,
                     )
-                },
-                directory.next,
-            )
+                }
+            val siblings = rows + directory.companions.mapNotNull { (key, name) ->
+                CloudEntry.sibling(key, name, null)?.takeIf { it.companionFile }
+            }
+            return cueFiles.expand(id, CloudDirectory(rows, directory.next, siblings), folder, cursor)
         }
         val source = source(id)
-        return when (source.kind) {
+        val page = when (source.kind) {
             "googleDrive" -> google.browse(source.user, folder, cursor)
             in CloudMediaCatalog.kinds -> media(source).browse(folder, cursor)
             "webDav", "alist" -> source.webDav().browse(folder, cursor)
             "smb" -> source.smb().browse(folder, cursor)
             "sshfs" -> CloudDocumentTree(resolver, Uri.parse(source.endpoint)).browse(folder, cursor)
             else -> throw IllegalArgumentException()
+        }
+        return if (page.siblings.isEmpty()) page else if (source.kind == "googleDrive") {
+            cueFiles.expand(id, page, folder, cursor)
+        } else cueFiles.expand(id, page)
+    }
+
+    suspend fun resourceLyrics(track: app.echo.android.model.playback.EchoTrackRef, priority: String) =
+        cueFiles.lyrics(track, priority)?.toChannel()
+
+    suspend fun siblingEntries(id: String, key: String): List<CloudEntry> {
+        if (id.startsWith("onedrive:")) return emptyList()
+        val source = source(id)
+        val parent = key.substringBeforeLast('/', "").ifEmpty { null }
+        return when (source.kind) {
+            "webDav", "alist" -> source.webDav().browse(parent, null).siblings
+            "smb" -> source.smb().browse(parent, null).siblings
+            else -> emptyList()
         }
     }
 
@@ -347,6 +380,7 @@ internal class MobileCloudLibrary private constructor(context: Context) {
             if (current.any { it.id == id }) {
                 if (id.startsWith(MobileNavidrome.prefix)) {
                     favoriteDownloads.remove(id)
+                    if (lastQueue?.first == id) lastQueue = null
                     offline.removeSource(id)
                 }
                 replace(current.filterNot { it.id == id })

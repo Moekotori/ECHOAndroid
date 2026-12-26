@@ -107,7 +107,9 @@ class LegacyPlayerLyrics extends LyricsStyle {
     if (scrapbook) {
       // 当前句用荧光笔涂底，句前标一个音符。
       return Align(
-        alignment: AlignmentDirectional.centerStart,
+        alignment: line.centered
+            ? Alignment.center
+            : AlignmentDirectional.centerStart,
         child: Stack(
           clipBehavior: Clip.none,
           children: [

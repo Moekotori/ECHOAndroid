@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/page_activity.dart';
 import '../../design/pressable.dart';
@@ -141,7 +142,7 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
 
   void _like(PlayerController p, Track t) {
     if (!_canFavorite(p, t)) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     unawaited(toggleDeviceFavorite(context, t.id));
   }
 
@@ -192,8 +193,8 @@ class _PhosphorPlayerState extends State<PhosphorPlayer>
       onMode: player.isRadio || player.isPodcast
           ? null
           : () {
-              HapticFeedback.selectionClick();
-              player.playMode = player.nextPlayMode;
+              EchoHaptics.selectionClick(context);
+              cyclePlayMode(context, player);
             },
       onModes: () => showPlayModeSheet(context, player),
       onQueue: () => showQueue(context, player),

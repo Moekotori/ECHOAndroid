@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import '../../../design/visual_ticks.dart';
 import '../lyric_line.dart';
@@ -45,6 +46,7 @@ class CatbotTrack {
 class CatbotLyricsPage extends StatefulWidget {
   const CatbotLyricsPage({
     super.key,
+    this.seekTarget,
     required this.track,
     required this.cover,
     required this.lines,
@@ -59,6 +61,7 @@ class CatbotLyricsPage extends StatefulWidget {
     required this.onSeek,
     required this.onClose,
     required this.onCycleMode,
+    this.onChooseMode,
     required this.onOpenQueue,
     required this.onMore,
     this.tone,
@@ -70,6 +73,7 @@ class CatbotLyricsPage extends StatefulWidget {
   final Widget cover;
   final List<LyricLine> lines;
   final LyricsClock clock;
+  final Object? seekTarget;
   final CatbotSignal signal;
   final bool playing;
   final Duration duration;
@@ -81,6 +85,7 @@ class CatbotLyricsPage extends StatefulWidget {
   final CatbotTone? tone;
   final bool lyricsLoading, translation;
   final VoidCallback onToggle, onPrevious, onNext, onClose;
+  final VoidCallback? onChooseMode;
   final VoidCallback onCycleMode, onOpenQueue, onMore;
   final ValueChanged<Duration> onSeek;
 
@@ -89,7 +94,8 @@ class CatbotLyricsPage extends StatefulWidget {
 }
 
 class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
-  late final _frame = CatbotFrame(widget.signal)..track = widget.track.id;
+  late final _frame = CatbotFrame(widget.signal)
+    ..track = widget.seekTarget ?? widget.track.id;
   var _elapsed = 0.0;
   var _reduced = false;
   var _rate = VisualRate.motion;
@@ -106,7 +112,7 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
   void didUpdateWidget(CatbotLyricsPage old) {
     super.didUpdateWidget(old);
     _frame.signal = widget.signal;
-    _frame.track = widget.track.id;
+    _frame.track = widget.seekTarget ?? widget.track.id;
     _updateFrame();
   }
 
@@ -136,7 +142,6 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
   @override
   Widget build(BuildContext context) {
     final t = widget.tone ?? CatbotTone.of(Theme.of(context).brightness);
-    final track = widget.track;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: t.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       // 播放页的整页路由里没有 Material，这里自带一层，文字和按钮水波才有默认样式。
@@ -156,29 +161,9 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
                 _Readout(frame: _frame, tone: t),
                 const SizedBox(height: 6),
                 Expanded(
-                  child: _OrbitPanel(
-                    frame: _frame,
-                    tone: t,
-                    track: track,
-                    cover: widget.cover,
+                  child: LayoutBuilder(
+                    builder: (context, box) => _stage(t, box),
                   ),
-                ),
-                const SizedBox(height: 8),
-                _InstrumentPanel(
-                  frame: _frame,
-                  tone: t,
-                  track: track,
-                  onSeek: widget.onSeek,
-                ),
-                const SizedBox(height: 8),
-                CatbotDeck(
-                  lines: widget.lines,
-                  clock: widget.clock,
-                  frame: _frame,
-                  tone: t,
-                  playing: widget.playing,
-                  translation: widget.translation,
-                  loading: widget.lyricsLoading,
                 ),
                 _Transport(
                   tone: t,
@@ -188,6 +173,7 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
                   onPrevious: widget.onPrevious,
                   onNext: widget.onNext,
                   onCycleMode: widget.onCycleMode,
+                  onChooseMode: widget.onChooseMode,
                   onOpenQueue: widget.onOpenQueue,
                 ),
               ],
@@ -195,6 +181,82 @@ class _CatbotLyricsPageState extends State<CatbotLyricsPage> with VisualTicks {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _stage(CatbotTone tone, BoxConstraints box) {
+    final orbit = _OrbitPanel(
+      frame: _frame,
+      tone: tone,
+      track: widget.track,
+      cover: widget.cover,
+    );
+    final split = box.maxWidth >= 500 && box.maxWidth > box.maxHeight;
+    final font = MediaQuery.textScalerOf(context).scale(14);
+    // 正常竖屏中，仪表、歌词和间距约占 390，封面再留至少 160。
+    final compact =
+        split ||
+        box.maxHeight < 550 + (font - 14).clamp(0, double.infinity) * 12;
+    final panels = [
+      _InstrumentPanel(
+        frame: _frame,
+        tone: tone,
+        track: widget.track,
+        onSeek: compact ? null : widget.onSeek,
+      ),
+      const SizedBox(height: 8),
+      CatbotDeck(
+        lines: widget.lines,
+        clock: widget.clock,
+        frame: _frame,
+        tone: tone,
+        playing: widget.playing,
+        translation: widget.translation,
+        loading: widget.lyricsLoading,
+      ),
+    ];
+    if (!compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: orbit),
+          const SizedBox(height: 8),
+          ...panels,
+        ],
+      );
+    }
+    // 短屏只滚动内容，进度和播放键保持可用。横屏把封面留在左侧。
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            primary: false,
+            reverse: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!split) ...[
+                  SizedBox(height: box.maxWidth.clamp(160, 208), child: orbit),
+                  const SizedBox(height: 8),
+                ],
+                ...panels,
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        CatbotWaveform(frame: _frame, tone: tone, onSeek: widget.onSeek),
+      ],
+    );
+    if (!split) return body;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: orbit),
+        const SizedBox(width: 8),
+        Expanded(child: body),
+      ],
     );
   }
 }
@@ -270,7 +332,12 @@ class _Readout extends StatelessWidget {
         Text(v, style: value),
       ],
     );
-    Widget rule() => Container(width: .8, height: 9, color: tone.i(.22));
+    Widget rule() => Container(
+      width: .8,
+      height: 9,
+      margin: const EdgeInsets.symmetric(horizontal: 5),
+      color: tone.i(.22),
+    );
     return SizedBox(
       height: 18,
       child: Padding(
@@ -549,7 +616,7 @@ class _InstrumentPanel extends StatelessWidget {
   final CatbotFrame frame;
   final CatbotTone tone;
   final CatbotTrack track;
-  final ValueChanged<Duration> onSeek;
+  final ValueChanged<Duration>? onSeek;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
@@ -571,7 +638,8 @@ class _InstrumentPanel extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             SizedBox(
-              height: 32,
+              height: (MediaQuery.textScalerOf(context).scale(26) * 1.15 + 2)
+                  .clamp(32, double.infinity),
               child: _RollingTitle(track.title, frame: frame, tone: tone),
             ),
             Row(
@@ -587,7 +655,17 @@ class _InstrumentPanel extends StatelessWidget {
                 ),
                 if (track.quality != null) ...[
                   const SizedBox(width: 10),
-                  Text(track.quality!, style: catbotText(11.5, tone.p(.94))),
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: Text(
+                        track.quality!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: catbotText(11.5, tone.p(.94)),
+                      ),
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -595,8 +673,10 @@ class _InstrumentPanel extends StatelessWidget {
             Container(height: .8, color: tone.i(.14)),
             const SizedBox(height: 12),
             CatbotSpectrum(frame: frame, tone: tone),
-            const SizedBox(height: 8),
-            CatbotWaveform(frame: frame, tone: tone, onSeek: onSeek),
+            if (onSeek != null) ...[
+              const SizedBox(height: 8),
+              CatbotWaveform(frame: frame, tone: tone, onSeek: onSeek),
+            ],
           ],
         ),
       ),
@@ -675,12 +755,14 @@ class _Transport extends StatelessWidget {
     required this.onPrevious,
     required this.onNext,
     required this.onCycleMode,
+    this.onChooseMode,
     required this.onOpenQueue,
   });
 
   final CatbotTone tone;
   final bool playing;
   final String mode;
+  final VoidCallback? onChooseMode;
   final VoidCallback onToggle, onPrevious, onNext, onCycleMode, onOpenQueue;
 
   @override
@@ -714,6 +796,7 @@ class _Transport extends StatelessWidget {
                   color: soft,
                   tone: tone,
                   onTap: onCycleMode,
+                  onLongPress: onChooseMode,
                 ),
               ),
               Expanded(
@@ -789,6 +872,7 @@ class _Key extends StatefulWidget {
     required this.color,
     required this.tone,
     required this.onTap,
+    this.onLongPress,
     this.label,
     this.size = 21,
   });
@@ -799,6 +883,7 @@ class _Key extends StatefulWidget {
   final Color color;
   final CatbotTone tone;
   final double size;
+  final VoidCallback? onLongPress;
   final VoidCallback onTap;
 
   @override
@@ -812,6 +897,7 @@ class _KeyState extends State<_Key> {
   Widget build(BuildContext context) => _Pressable(
     tooltip: widget.tooltip,
     onTap: widget.onTap,
+    onLongPress: widget.onLongPress,
     onDown: (down) => setState(() => _down = down),
     // 图标都压在同一条中线上，小字挂在图标下方，不把图标顶高。
     child: AnimatedScale(
@@ -945,29 +1031,34 @@ class _Pressable extends StatelessWidget {
     required this.onTap,
     required this.onDown,
     required this.child,
+    this.onLongPress,
   });
 
   final String tooltip;
   final VoidCallback onTap;
   final ValueChanged<bool> onDown;
+  final VoidCallback? onLongPress;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => Tooltip(
     message: tooltip,
+    triggerMode: onLongPress == null ? null : TooltipTriggerMode.manual,
     excludeFromSemantics: true,
     child: Semantics(
       button: true,
       label: tooltip,
       excludeSemantics: true,
       onTap: onTap,
+      onLongPress: onLongPress,
       child: GestureDetector(
+        onLongPress: onLongPress,
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) => onDown(true),
         onTapCancel: () => onDown(false),
         onTapUp: (_) => onDown(false),
         onTap: () {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           onTap();
         },
         child: Center(child: child),

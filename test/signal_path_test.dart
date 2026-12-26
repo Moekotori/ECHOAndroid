@@ -9,9 +9,9 @@ import 'package:echo_mobile/l10n/generated/app_localizations.dart';
 import 'package:echo_mobile/l10n/localization.dart'
     show appLocalizationDelegates;
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 信号路径按输出和设置排出环节；输出格式只取上报值，系统混音不推测。
 void main() {

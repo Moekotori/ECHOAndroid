@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/theme.dart' show systemFontFamily;
+
 /// Terminal Code 的配色，取自 PC 端同名样式，随应用深浅色切换。
 @immutable
 class TerminalTone {
@@ -55,6 +57,7 @@ class TerminalTone {
 
 TextStyle terminalText(double size, Color color, {FontWeight? weight}) =>
     TextStyle(
+      fontFamily: systemFontFamily,
       fontSize: size,
       height: 1.45,
       color: color,

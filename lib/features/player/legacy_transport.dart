@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
 import '../lyrics/styles/legacy_lyrics_look.dart';
@@ -68,7 +68,7 @@ class LegacyTransport extends StatelessWidget {
       return Pressable(
         semanticLabel: label,
         onTap: () {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           action();
         },
         child: content,

@@ -179,6 +179,7 @@ void main() {
         }
       });
       await show(t, DeviceFoldersPage(library: library));
+      expect(find.textContaining('match cover images by filename'), findsOneWidget);
       await t.tap(find.text('Choose folder'));
       await t.pumpAndSettle();
       await t.tap(find.text('Cancel'));

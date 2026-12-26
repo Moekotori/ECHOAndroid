@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'motion.dart';
+import 'motion_transform.dart';
 
 /// 按下缩小、松开带轻微回弹的点击区域。整个应用的点击反馈都走这里。
 class Pressable extends StatefulWidget {
@@ -38,16 +39,31 @@ class _PressableState extends State<Pressable>
     reverseCurve: Motion.spring.flipped,
   );
 
-  void _down() => _c.forward();
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _c
+      ..duration = Motion.of(context, const Duration(milliseconds: 110))
+      ..reverseDuration = Motion.of(context, const Duration(milliseconds: 460));
+    _scale.reverseCurve = Motion.springOf(context).flipped;
+    if (Motion.reduced(context)) _c.reset();
+  }
+
+  void _down() {
+    if (_c.duration != Duration.zero) _c.forward();
+  }
 
   void _up() {
     if (_c.value < .6 && _c.status == AnimationStatus.forward) {
       _c
-          .animateTo(1, duration: const Duration(milliseconds: 70))
-          .whenCompleteOrCancel(() {
+          .animateTo(
+            1,
+            duration: Motion.of(context, const Duration(milliseconds: 70)),
+          )
+          .then<void>((_) {
             if (mounted) _c.reverse();
           });
-    } else {
+    } else if (!_c.isDismissed) {
       _c.reverse();
     }
   }
@@ -72,12 +88,9 @@ class _PressableState extends State<Pressable>
         onTapCancel: enabled ? _up : null,
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
-        child: AnimatedBuilder(
-          animation: _scale,
-          builder: (context, child) => Transform.scale(
-            scale: 1 - (1 - widget.scale) * _scale.value,
-            child: child,
-          ),
+        child: MotionTransform.scale(
+          progress: _scale,
+          map: (value) => 1 - (1 - widget.scale) * value,
           child: widget.child,
         ),
       ),

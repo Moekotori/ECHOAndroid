@@ -21,6 +21,9 @@ class SampleRemote implements RemoteSession, PcQueueTarget {
     }
     return RemotePlayback(
       device: device,
+      trackId: _queue.isEmpty ? null : _queue[_index].id,
+      canPrevious: _queue.length > 1,
+      canNext: _queue.length > 1,
       title: _title,
       artist: _artist,
       playing: _clock.isRunning,

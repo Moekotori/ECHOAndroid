@@ -21,12 +21,13 @@ internal class CloudEntry(
     val key: String,
     val name: String,
     val folder: Boolean,
-    private val mime: String? = null,
+    val mime: String? = null,
     private val title: String = name.substringBeforeLast('.', name),
     private val artist: String? = null,
     private val album: String? = null,
     private val durationMs: Long = 0,
     private val coverKey: String? = null,
+    val companionFile: Boolean = false,
 ) {
     fun toChannel(sourceId: String): Map<String, Any?> = mapOf(
         "key" to key, "name" to name, "folder" to folder, "mime" to mime,
@@ -37,6 +38,12 @@ internal class CloudEntry(
     companion object {
         fun folder(key: String, name: String) = CloudEntry(key, name, true)
 
+        fun sibling(key: String, name: String, mime: String?): CloudEntry? =
+            if (LocalAudioFileTypes.isCueSheet(name, mime) ||
+                app.echo.android.lyrics.EchoLyricsParser.fileExtensions.any { name.endsWith(it, true) })
+                CloudEntry(key, name, false, mime, companionFile = true)
+            else audio(key, name, mime)
+
         fun audio(key: String, name: String, mime: String?): CloudEntry? =
             if (LocalAudioFileTypes.isSupported(name, mime)) {
                 CloudEntry(key, name, false, LocalAudioFileTypes.resolvedMimeType(name, mime))
@@ -44,7 +51,8 @@ internal class CloudEntry(
     }
 }
 
-internal class CloudDirectory(val entries: List<CloudEntry>, val next: String? = null) {
+internal class CloudDirectory(val entries: List<CloudEntry>, val next: String? = null,
+    val siblings: List<CloudEntry> = emptyList()) {
     fun toChannel(sourceId: String) = mapOf("entries" to entries.map { it.toChannel(sourceId) }, "next" to next)
 }
 
@@ -55,9 +63,10 @@ internal class CloudStream(
 )
 
 internal fun cloudTrackId(sourceId: String, key: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+    val cue = CloudCueKey.parse(key)
+    val digest = MessageDigest.getInstance("SHA-256").digest((cue?.source ?: key).toByteArray())
     val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
-    return "cloud:$sourceId:$encoded"
+    return "cloud:$sourceId:$encoded" + (cue?.let { "#cue:${it.number}" } ?: "")
 }
 
 internal fun cloudArtworkUri(source: String, key: String): String = Uri.Builder().scheme("echo-cloud")

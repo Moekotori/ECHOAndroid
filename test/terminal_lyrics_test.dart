@@ -1,6 +1,7 @@
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_appearance.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
+import 'package:echo_mobile/features/lyrics/terminal/terminal_chrome.dart';
 import 'package:echo_mobile/features/lyrics/terminal/terminal_page.dart';
 import 'package:echo_mobile/preview/sample_lyrics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,12 +16,14 @@ void main() {
 
   Future<void> pump(
     WidgetTester tester, {
+    Size? size,
     List<LyricLine> lines = const [],
     bool loading = false,
     List<String>? ran,
+    List<Duration>? seeks,
   }) async {
-    tester.view.physicalSize = const Size(1080, 2340);
-    tester.view.devicePixelRatio = 2.75;
+    tester.view.physicalSize = size ?? const Size(1080, 2340);
+    tester.view.devicePixelRatio = size == null ? 2.75 : 1;
     addTearDown(tester.view.reset);
     final clock = LyricsClock(
       lines: lines,
@@ -48,7 +51,7 @@ void main() {
             onToggle: () {},
             onPrevious: () {},
             onNext: () {},
-            onSeek: (_) {},
+            onSeek: (to) => seeks?.add(to),
             onClose: () {},
             onCycleMode: () {},
             onOpenQueue: () {},
@@ -59,6 +62,48 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('Terminal Code 按下后第二指介入，点按与拖动都不提交', (tester) async {
+    final seeks = <Duration>[];
+    await pump(tester, seeks: seeks);
+    final rect = tester.getRect(find.byType(TerminalPlayhead));
+    final at = rect.bottomCenter - const Offset(0, 12);
+    for (final drag in [false, true]) {
+      final first = await tester.startGesture(at);
+      final second = await tester.startGesture(const Offset(8, 8));
+      await second.up();
+      if (drag) await first.moveBy(const Offset(50, 0));
+      await first.up();
+      await tester.pump();
+      expect(seeks, isEmpty);
+    }
+    await tester.tapAt(at);
+    await tester.pump();
+    expect(seeks, [const Duration(seconds: 90)]);
+  });
+
+  for (final size in [
+    const Size(320, 568),
+    const Size(568, 320),
+    const Size(390, 844),
+  ]) {
+    testWidgets('Terminal Code 大字体 $size 保留歌词和播放进度', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final seeks = <Duration>[];
+      await pump(tester, size: size, lines: sampleLyrics, seeks: seeks);
+      expect(tester.takeException(), isNull);
+      expect(
+        find.textContaining('Synced ${sampleLyrics.length} lines'),
+        findsOneWidget,
+      );
+      final rect = tester.getRect(find.byType(TerminalPlayhead));
+      expect(rect.bottom, lessThanOrEqualTo(size.height));
+      await tester.tapAt(rect.bottomCenter - const Offset(0, 12));
+      await tester.pump();
+      expect(seeks, [const Duration(seconds: 90)]);
+    });
   }
 
   testWidgets('shows reading, empty and synced lyrics states', (tester) async {

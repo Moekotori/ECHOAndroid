@@ -384,10 +384,42 @@ class DeviceLinkDirectory extends LinkDirectory {
         return LinkAddResult.needsPairing;
       }
       if (entry != null && moved != null) {
-        final next = await saved!.move(entry, moved.origin, current: current);
-        if (!current()) return LinkAddResult.superseded;
-        if (next == null) return LinkAddResult.needsPairing;
-        target = next.target;
+        final candidate = session(
+          LinkTarget.relocated(
+            moved.origin,
+            previous: entry.origin,
+            deviceId: entry.deviceId!,
+            role: entry.role,
+            paired: entry.paired,
+          ),
+        );
+        try {
+          await candidate.connect().timeout(const Duration(seconds: 15));
+          if (!current()) return LinkAddResult.superseded;
+          final next = await saved!.move(
+            entry,
+            candidate,
+            current: () => current() && _movedTo(entry)?.origin == moved.origin,
+          );
+          if (!current()) return LinkAddResult.superseded;
+          if (next == null) return LinkAddResult.needsPairing;
+          _autoChecked = true;
+          pause();
+          remote.open(candidate, sample: false, connected: true);
+          return await _outcome(candidate, pairing: false);
+        } on Object catch (error) {
+          if (!current()) return LinkAddResult.superseded;
+          if (error is LinkException &&
+              (error.authorizationRejected ||
+                  error.status == 404 ||
+                  error.code == 'identity_mismatch' ||
+                  error.code == 'credential_missing')) {
+            return LinkAddResult.needsPairing;
+          }
+          return LinkAddResult.unreachable;
+        } finally {
+          if (!identical(remote.companion, candidate)) candidate.close();
+        }
       }
     } finally {
       if (current()) _connectionCheck = null;

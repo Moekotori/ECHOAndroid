@@ -96,7 +96,7 @@ class _RadioCategoryPageState extends State<RadioCategoryPage> {
   Future<void> _play(BroadcastStation station) async {
     final player = PlayerScope.read(context);
     if (player.track?.id == station.mediaId) {
-      player.toggle();
+      player.toggle(selectPhone: true);
       return;
     }
     try {

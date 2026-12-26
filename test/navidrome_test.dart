@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:echo_mobile/design/theme.dart';
@@ -266,6 +267,168 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'Navidrome searches all pages and preserves the query on cancel',
+    (t) async {
+      final player = PlayerController();
+      addTearDown(player.dispose);
+      final writes = <MethodCall>[];
+      final reads = <String>[];
+      final latePage = Completer<Object?>();
+      _mockCloud((call) async {
+        if (call.method == 'navidromeChange') {
+          writes.add(call);
+          return 'created';
+        }
+        if (call.arguments['view'] == 'playlistTracks') {
+          return {
+            'entries': [
+              {
+                'key': 'track-1',
+                'id': 'cloud:navidrome-test:track-1',
+                'name': 'First',
+                'title': 'First',
+                'durationMs': 90000,
+              },
+            ],
+          };
+        }
+        final q = call.arguments['query'] as String;
+        reads.add(q);
+        if (q == 'Old') return latePage.future;
+        return {
+          if (q.isEmpty) 'next': 60,
+          'entries': [
+            if (q.isEmpty) {'key': 'home', 'name': 'Home playlist'},
+            if (q == 'Train')
+              {'key': 'other', 'name': 'Train locked', 'owner': 'someone else'},
+            if (q == 'Train')
+              {'key': 'smart', 'name': 'Train smart', 'readOnly': true},
+            if (q == 'Run')
+              {'key': 'run', 'name': 'Run far away', 'owner': 'listener'},
+          ],
+        };
+      });
+      await t.pumpWidget(
+        _testApp(
+          const NavidromePage(
+            library: NavidromeLibrary(),
+            source: CloudSource(
+              id: 'navidrome-test',
+              name: 'Music at home',
+              provider: CloudProvider.navidrome,
+              username: 'listener',
+            ),
+            detail: NavidromeView.playlistTracks,
+            parent: NavidromeRow(key: 'p1', name: 'Cloud list'),
+          ),
+          player: player,
+        ),
+      );
+      await t.pumpAndSettle();
+      Future<void> open() async {
+        await t.tap(find.byType(PopupMenuButton<String>).last);
+        await t.pumpAndSettle();
+        await t.tap(find.text('Add to playlist'));
+        await t.pumpAndSettle();
+        expect(find.text('Home playlist'), findsOneWidget);
+        expect(find.text('Music at home'), findsOneWidget);
+      }
+
+      final input = find.byType(TextField).last;
+      await open();
+      await t.enterText(input, 'Old');
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Home playlist'), findsNothing);
+      await t.enterText(input, 'Train');
+      await t.pump(const Duration(milliseconds: 300));
+      latePage.complete({
+        'entries': [
+          {'key': 'old', 'name': 'Late result'},
+        ],
+      });
+      await t.pumpAndSettle();
+      expect(find.text('Late result'), findsNothing);
+      expect(find.text('Train locked'), findsNothing);
+      expect(find.text('Train smart'), findsNothing);
+      expect(find.text('No editable playlists found'), findsOneWidget);
+      await t.tap(find.text('New playlist'));
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(input).controller!.text, 'Train');
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(writes, isEmpty);
+      expect(t.widget<TextField>(input).controller!.text, 'Train');
+      await t.enterText(input, 'Run');
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Run far away'));
+      await t.pumpAndSettle();
+      expect(writes.single.arguments['action'], 'addSong');
+      expect(writes.single.arguments['key'], 'run');
+      expect(writes.single.arguments['song'], 'track-1');
+      expect(reads, ['', 'Old', 'Train', 'Run']);
+      await open();
+      await t.enterText(input, 'Train');
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pumpAndSettle();
+      await t.tap(find.text('New playlist'));
+      await t.pumpAndSettle();
+      expect(writes, hasLength(1));
+      await t.tap(find.text('Create'));
+      await t.pumpAndSettle();
+      expect(writes, hasLength(2));
+      expect(writes.last.arguments['action'], 'createPlaylist');
+      expect(writes.last.arguments['name'], 'Train');
+      expect(writes.last.arguments['song'], 'track-1');
+      expect(writes.last.arguments['id'], 'navidrome-test');
+    },
+  );
+
+  testWidgets('server playlist edits only save a valid changed draft', (
+    t,
+  ) async {
+    final saved = <String>[];
+    await t.pumpWidget(
+      _testApp(
+        Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                final data = await navidromePlaylistOptions(
+                  context,
+                  'One',
+                  '',
+                  false,
+                );
+                if (data != null) saved.add(data.comment);
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Open'));
+    await t.pumpAndSettle();
+    bool enabled() =>
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+            .onPressed !=
+        null;
+    expect(enabled(), isFalse);
+    await t.enterText(find.byType(TextFormField).first, '  ');
+    await t.pump();
+    expect(enabled(), isFalse);
+    await t.enterText(find.byType(TextFormField).first, 'One');
+    await t.enterText(find.byType(TextFormField).last, 'Only the comment');
+    await t.pumpAndSettle();
+    expect(enabled(), isTrue);
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(saved, ['Only the comment']);
+  });
+
   testWidgets('only offers editable playlists and retries the same offset', (
     tester,
   ) async {
@@ -302,11 +465,11 @@ void main() {
         Scaffold(
           body: Builder(
             builder: (context) => TextButton(
-              onPressed: () async => picked = await pickNavidromePlaylist(
+              onPressed: () async => picked = (await pickNavidromePlaylist(
                 context,
                 const NavidromeLibrary(),
                 _testSource,
-              ),
+              ))?.id,
               child: const Text('Open picker'),
             ),
           ),
@@ -488,6 +651,7 @@ void main() {
           ],
           'index': current,
           'position': 12000,
+          'revision': 'server-queue-1',
         },
       );
       await tester.pumpWidget(

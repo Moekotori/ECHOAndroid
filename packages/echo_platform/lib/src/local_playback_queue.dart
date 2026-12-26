@@ -28,6 +28,18 @@ final class LocalPlaybackQueue {
 
   static const _channel = MethodChannel('app.echo.platform/playback');
 
+  Future<void> playlist(
+    String id,
+    String action, {
+    String query = '',
+    Map<String, Object?>? browse,
+  }) => _channel.invokeMethod<void>('playlistQueue', {
+    'id': id,
+    'action': action,
+    'query': query,
+    'browse': ?browse,
+  });
+
   Future<void> enqueueAlbum(String albumId, {required bool next}) => _channel
       .invokeMethod<void>('enqueueAlbum', {'albumId': albumId, 'next': next});
 
@@ -46,27 +58,56 @@ final class LocalPlaybackQueue {
 
   Future<void> playLinkHandoff(
     List<LocalLinkTrack> tracks, {
+    String? sourceQueueId,
+    Map<String, Object?>? continuation,
     required int positionMs,
     required bool playing,
     required String order,
     required double rate,
   }) => _channel.invokeMethod<void>('playLinkHandoff', {
-    'tracks': [for (final track in tracks) track.playbackArguments],
+    'tracks': [
+      for (final (index, track) in tracks.indexed)
+        {
+          ...track.playbackArguments,
+          if (index == 0) 'sourceQueueId': ?sourceQueueId,
+        },
+    ],
+    'continuation': ?continuation,
     'positionMs': positionMs,
     'playing': playing,
     'order': order,
     'rate': rate,
   });
 
-  Future<List<String>> linkHandoffWindow({
+  Future<
+    ({List<String> ids, int startIndex, String? sourceQueueId, bool partial})
+  >
+  linkHandoffWindow({
     required int revision,
     required int index,
     required String source,
-  }) async => (await _channel.invokeListMethod<String>('linkHandoffWindow', {
-    'revision': revision,
-    'index': index,
-    'source': source,
-  }))!;
+  }) async {
+    final result = await _channel.invokeMethod<Object>('linkHandoffWindow', {
+      'revision': revision,
+      'index': index,
+      'source': source,
+    });
+    if (result is List) {
+      return (
+        ids: result.cast<String>(),
+        startIndex: 0,
+        sourceQueueId: null,
+        partial: false,
+      );
+    }
+    final map = result as Map;
+    return (
+      ids: (map['trackIds'] as List).cast<String>(),
+      startIndex: map['startIndex'] as int,
+      sourceQueueId: map['sourceQueueId'] as String?,
+      partial: map['partial'] == true,
+    );
+  }
 
   Future<void> pauseHandoff({
     required int revision,

@@ -117,6 +117,12 @@ val mediaPatches = listOf(
     file("patches/paged-playback.patch"),
     file("patches/local-scan-integrity.patch"),
     file("patches/library-recovery-sync.patch"),
+    file("patches/mobile-recovery-visibility.patch"),
+    file("patches/rescan-folder-artwork.patch"),
+    file("patches/smart-outro-silence.patch"),
+    file("patches/mobile-transfer-integrity.patch"),
+    file("patches/lyrics-cue-program.patch"),
+    file("patches/mobile-playlists.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

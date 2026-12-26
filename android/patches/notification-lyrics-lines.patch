@@ -1,8 +1,7 @@
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
-index b942656a..1ffd4ef5 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoQueueSessionPlayer.kt
-@@ -14,7 +14,18 @@ internal class EchoQueueSessionPlayer(
+@@ -14,7 +14,18 @@
      private val enginePolicy: EchoPlaybackEnginePolicy? = null,
      private val onRepeatChanged: () -> Unit,
  ) : ForwardingSimpleBasePlayer(player) {
@@ -23,52 +22,129 @@ index b942656a..1ffd4ef5 100644
      override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
          if (repeatMode != queue.requestedRepeatMode) {
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt b/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
-index 2db79a1a..7c15b39d 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoSystemMediaPresentation.kt
-@@ -7,6 +7,37 @@ import androidx.media3.session.MediaConstants
+@@ -1,12 +1,116 @@
+ package app.echo.android.playback
+ 
+ import android.os.Bundle
++import app.echo.android.model.lyrics.EchoLyricDisplaySnapshot
++import java.text.BreakIterator
++import java.util.Locale
+ import androidx.media3.common.MediaMetadata
+ import androidx.media3.common.util.UnstableApi
+ import androidx.media3.session.MediaConstants
  
  /** Shared by system media controls, OEM music islands and legacy media descriptions. */
  internal object EchoSystemMediaPresentation {
-+    data class Caption(val title: String?, val subtitle: String)
++    data class Caption(val title: String, val translation: String?, val nextAtMs: Long? = null)
++
++    // Keep the previous sung line only between verses. Floating lyrics and
++    // widgets still receive the unmodified snapshot (including empty lines).
++    fun cardLine(snapshot: EchoLyricDisplaySnapshot) =
++        snapshot.current ?: snapshot.previous?.takeIf { snapshot.next != null && it.text.isNotBlank() }
 +
 +    fun caption(mediaId: String?): Caption? {
 +        val runtime = EchoPlaybackProcessRuntime
 +        val document = runtime.notificationLyrics.value
 +        val snapshot = runtime.lyricDisplaySnapshot.value
 +        if (mediaId.isNullOrBlank() || document?.trackId != mediaId) return null
-+        val line = snapshot.current ?: return null
-+        val original = notificationText(null, line.text, runtime.lyricsOptions.value.notificationEnabled,
-+            mediaId, snapshot.trackId) ?: return null
-+        return caption(original.toString(), line.translation, document.showTranslation)
++        if (!runtime.lyricsOptions.value.notificationEnabled || snapshot.trackId != mediaId) return null
++        return cardCaption(snapshot, document.showTranslation)
 +    }
 +
-+    // Android 16 SystemUI uses DISPLAY_TITLE and ARTIST, while legacy clients use
-+    // DISPLAY_SUBTITLE. Change only the session's metadata copy, never the queue item.
-+    fun sessionMetadata(metadata: MediaMetadata, caption: Caption): MediaMetadata =
-+        metadata.buildUpon()
-+            .setDisplayTitle(caption.title ?: metadata.displayTitle ?: metadata.title)
-+            .setSubtitle(caption.subtitle)
-+            .setArtist(caption.subtitle)
-+            .build()
++    // SystemUI ellipsizes long fields. Advance by readable phrases on the same
++    // playback clock as line changes. Never replace the widget/overlay text.
++    fun cardCaption(snapshot: EchoLyricDisplaySnapshot, translated: Boolean): Caption? {
++        if (!snapshot.isPlaying) return null
++        val line = cardLine(snapshot) ?: return null
++        val full = caption(line.text, line.translation, translated) ?: return null
++        val titles = phrases(full.title)
++        val subtitles = full.translation?.let(::phrases)
++        val count = maxOf(titles.size, subtitles?.size ?: 0)
++        if (count == 1) return full
++        val end = line.endMs ?: snapshot.next?.startMs
++        val minStep = (850 * snapshot.speed.coerceIn(0.1f, 4f)).toLong()
++        val step = ((end?.minus(line.startMs) ?: Long.MAX_VALUE) / count)
++            .coerceIn(minStep, maxOf(minStep, 2200L))
++        val index = if (snapshot.current == null) count - 1 else
++            ((snapshot.positionMs - line.startMs).coerceAtLeast(0L) / step)
++                .coerceAtMost((count - 1).toLong()).toInt()
++        val next = (line.startMs + (index + 1) * step).takeIf {
++            index + 1 < count && (end == null || it < end)
++        }
++        return Caption(titles[index * titles.size / count],
++            subtitles?.let { it[index * it.size / count] }, next)
++    }
 +
-+    // Preserve the track title for single-language lyrics. System surfaces with
-+    // only a title and a subtitle need one field per language in bilingual mode.
++    private fun phrases(text: String): List<String> {
++        // Approximate the space available for latin and full-width glyphs.
++        // Keep graphemes intact and balance the tail instead of orphaning it.
++        val budget = 32
++        if (text.length <= budget / 2) return listOf(text)
++        val iterator = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
++        val cuts = mutableListOf(0)
++        val widths = mutableListOf(0)
++        var boundary = iterator.next()
++        while (boundary != BreakIterator.DONE) {
++            val units = if (text[cuts.last()].code < 0x2e80) 1 else 2
++            widths.add(widths.last() + units)
++            cuts.add(boundary)
++            boundary = iterator.next()
++        }
++        val result = mutableListOf<String>()
++        var start = 0
++        while (widths.last() - widths[start] > budget) {
++            val remaining = widths.last() - widths[start]
++            val pages = (remaining + budget - 1) / budget
++            val target = (remaining + pages - 1) / pages
++            var best = start + 1
++            var score = Int.MAX_VALUE
++            for (end in start + 1 until cuts.lastIndex) {
++                val width = widths[end] - widths[start]
++                if (width > budget) break
++                val at = cuts[end]
++                val natural = text[at].isWhitespace() || text[at - 1] in "，。！？、；,.!?-"
++                val cost = kotlin.math.abs(width - target) + if (natural) 0 else 8
++                if (cost < score) {
++                    best = end
++                    score = cost
++                }
++            }
++            text.substring(cuts[start], cuts[best]).trim().takeIf { it.isNotEmpty() }?.let(result::add)
++            start = best
++            while (start < cuts.lastIndex && text[cuts[start]].isWhitespace()) start++
++        }
++        text.substring(cuts[start]).trim().takeIf { it.isNotEmpty() }?.let(result::add)
++        return result
++    }
++
++    // Some system players prefer TITLE over DISPLAY_TITLE, or ARTIST over
++    // DISPLAY_SUBTITLE. Keep both pairs consistent on the session copy only.
++    fun sessionMetadata(metadata: MediaMetadata, caption: Caption): MediaMetadata {
++        val detail = caption.translation ?: listOfNotNull(metadata.title, metadata.artist)
++            .filter { it.isNotBlank() }.distinct().joinToString(" · ")
++        return metadata.buildUpon()
++            .setTitle(caption.title)
++            .setDisplayTitle(caption.title)
++            .setSubtitle(detail)
++            .setArtist(detail)
++            .build()
++    }
++
 +    fun caption(text: String, translation: String?, translated: Boolean): Caption? {
-+        val original = EchoNotificationLyricPolicy.clampText(text).ifBlank { return null }
-+        val secondary = translation?.let(EchoNotificationLyricPolicy::clampText)
-+        return if (translated && !secondary.isNullOrBlank() && secondary != original)
-+            Caption(original, secondary) else Caption(null, original)
++        val original = text.trim().ifBlank { return null }
++        val secondary = translation?.trim()?.takeIf { translated && it.isNotEmpty() && it != original }
++        return Caption(original, secondary)
 +    }
 +
      fun notificationText(
          artist: CharSequence?,
          lyric: String?,
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt b/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
-index c527435d..034816e5 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoMediaNotificationProvider.kt
-@@ -17,17 +17,12 @@ internal class EchoMediaNotificationProvider(context: Context) : MediaNotificati
+@@ -17,17 +17,12 @@
  
      private val delegate = object : DefaultMediaNotificationProvider(context) {
          override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? =
@@ -85,16 +161,15 @@ index c527435d..034816e5 100644
 -                currentMediaId = currentMediaId,
 -                lyricMediaId = snapshot.trackId,
 -            )
-+            return EchoSystemMediaPresentation.caption(currentMediaId)?.subtitle
++            return EchoSystemMediaPresentation.caption(currentMediaId)?.let { it.translation ?: metadata.subtitle }
 +                ?: metadata.radioNowPlayingOrNull()?.artist ?: metadata.artist
          }
      }
  
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
-index cc8c1b85..8be334b0 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
-@@ -287,6 +287,12 @@ class EchoPlaybackService : MediaLibraryService() {
+@@ -297,6 +297,12 @@
              onSnapshot = { snapshot ->
                  val previous = EchoPlaybackProcessRuntime.lyricDisplaySnapshot.value
                  EchoPlaybackProcessRuntime.setLyricDisplaySnapshot(snapshot)
@@ -107,12 +182,13 @@ index cc8c1b85..8be334b0 100644
                  if (previous.isPlaying != snapshot.isPlaying &&
                      EchoPlaybackProcessRuntime.lyricsOptions.value.systemStatusBarEnabled) {
                      mediaSession?.let { onUpdateNotification(it, false) }
-@@ -297,7 +303,10 @@ class EchoPlaybackService : MediaLibraryService() {
+@@ -307,7 +313,11 @@
              EchoPlaybackProcessRuntime.lyricsOptions
                  .map { Triple(it.notificationEnabled, it.systemStatusBarEnabled, it.statusHideTranslation) }
                  .distinctUntilChanged()
 -                .collect { mediaSession?.let { onUpdateNotification(it, false) } }
-+                .collect {
++                .collect { (enabled, _, _) ->
++                    notificationLyrics?.setCardEnabled(enabled)
 +                    sessionPlayer.refreshLyrics()
 +                    mediaSession?.let { onUpdateNotification(it, false) }
 +                }
@@ -120,10 +196,9 @@ index cc8c1b85..8be334b0 100644
          serviceScope.launch {
              combine(
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
-index 29b0f122..159534fc 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricPolicy.kt
-@@ -12,6 +12,7 @@ data class EchoNotificationLyricLine(
+@@ -12,6 +12,7 @@
  data class EchoNotificationLyricDocument(
      val trackId: String,
      val lines: List<EchoNotificationLyricLine>,
@@ -132,10 +207,45 @@ index 29b0f122..159534fc 100644
  
  object EchoNotificationLyricPolicy {
 diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
-index 20dddb84..abf1d96c 100644
 --- a/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
 +++ b/core/playback/src/main/java/app/echo/android/playback/EchoNotificationLyricController.kt
-@@ -139,6 +139,8 @@ internal class EchoNotificationLyricController(
+@@ -27,6 +27,15 @@
+     private var lastSnapshotKey: String? = null
+     private var lastPublishElapsedRealtime = 0L
+     private var outputDelayMs = 0
++    private var cardEnabled = false
++    private var nextCaptionMs: Long? = null
++
++    fun setCardEnabled(enabled: Boolean) {
++        if (cardEnabled == enabled) return
++        cardEnabled = enabled
++        lastSnapshotKey = null
++        refresh()
++    }
+ 
+     fun setOutputDelayMs(delayMs: Int) {
+         val normalized = delayMs.coerceIn(0, 2_000)
+@@ -104,8 +113,9 @@
+                     publishCurrentSnapshot()
+                 }
+                 if (!player.isPlaying) break
+-                val nextStart = EchoNotificationLyricPolicy.nextStartMs(lines, lyricPositionMs())
+-                    ?: break
++                val nextLine = EchoNotificationLyricPolicy.nextStartMs(lines, lyricPositionMs())
++                val nextStart = minOf(nextLine ?: Long.MAX_VALUE, nextCaptionMs ?: Long.MAX_VALUE)
++                if (nextStart == Long.MAX_VALUE) break
+                 delay(
+                     EchoNotificationLyricPolicy.delayMs(
+                         lyricPositionMs(),
+@@ -135,10 +145,16 @@
+             speed = player.playbackParameters.speed,
+             publishedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+         )
++        nextCaptionMs = if (cardEnabled) {
++            EchoSystemMediaPresentation.cardCaption(snapshot, document?.showTranslation == true)?.nextAtMs
++        } else null
+         val key = listOf(
++            nextCaptionMs.toString(),
              snapshot.trackId.orEmpty(),
              snapshot.currentStartMs.toString(),
              snapshot.current?.text.orEmpty(),
@@ -145,13 +255,45 @@ index 20dddb84..abf1d96c 100644
              snapshot.speed.toString(),
          ).joinToString("\u0000")
 diff --git a/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt b/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
-index 4856e8b7..b1ca9044 100644
 --- a/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
 +++ b/core/playback/src/test/java/app/echo/android/playback/EchoSystemMediaPresentationTest.kt
-@@ -6,6 +6,34 @@ import org.junit.Assert.assertNull
+@@ -6,6 +6,79 @@
  import org.junit.Test
  
  class EchoSystemMediaPresentationTest {
++    @Test fun pausedCardUsesTrackTagsAndResumesAtTheCurrentPhrase() {
++        val text = "An opening phrase with enough words to fit on several pages of a narrow card"
++        val rows = EchoNotificationLyricPolicy.document("id", listOf(0L to text, 9000L to "New"))!!.lines
++        fun at(ms: Long, playing: Boolean) = EchoSystemMediaPresentation.cardCaption(
++            EchoNotificationLyricPolicy.snapshot("id", null, rows, ms, playing, 1f, 0L), true)
++        val first = at(0L, true)!!
++        assertEquals("An opening phrase with enough", first.title)
++        assertNull(at(0, false))
++        val next = at(first.nextAtMs!!, true)!!
++        val last = at(8700, true)!!
++        assertEquals(text, listOf(first.title, next.title, last.title).joinToString(" "))
++        assertNull(at(8700, true)!!.nextAtMs)
++        assertEquals("New", at(9000, true)!!.title)
++        assertEquals(first, at(0, true))
++    }
++
++    @Test fun longTranslationMovesIndependentlyWhileOriginalAndEmojiStayIntact() {
++        val text = "一二三四五六七八九十一二三四五六🎵结尾"
++        val line = app.echo.android.model.lyrics.EchoLyricLine(startMs = 1000L, text = "A", translation = text)
++        val snapshot = app.echo.android.model.lyrics.EchoLyricDisplaySnapshot(
++            current = line, positionMs = 1000L, isPlaying = true)
++        val first = EchoSystemMediaPresentation.cardCaption(snapshot, true)!!
++        val last = EchoSystemMediaPresentation.cardCaption(snapshot.copy(positionMs = first.nextAtMs!!), true)!!
++        assertEquals("A", first.title)
++        assertEquals("A", last.title)
++        assertEquals(text, first.translation!! + last.translation!!)
++        org.junit.Assert.assertTrue(last.translation!!.endsWith("🎵结尾"))
++        org.junit.Assert.assertTrue(last.translation!!.length >= 8)
++        org.junit.Assert.assertFalse(first.translation!!.last().isHighSurrogate())
++        assertNull(last.nextAtMs)
++        assertNull(EchoSystemMediaPresentation.cardCaption(snapshot, false)!!.nextAtMs)
++    }
++
 +    @Test fun systemCardAndLegacyDescriptionShareTheSecondLineWithoutChangingQueueTags() {
 +        val song = MediaMetadata.Builder().setTitle("Song").setArtist("Artist")
 +            .setAlbumTitle("Album").build().withSystemMediaDescription()
@@ -161,19 +303,31 @@ index 4856e8b7..b1ca9044 100644
 +        assertEquals("译文", bilingual.subtitle)
 +        assertEquals("译文", bilingual.artist)
 +        assertEquals("Album", bilingual.albumTitle)
-+        assertEquals("Song", bilingual.title)
-+        val single = presentation.sessionMetadata(song, EchoSystemMediaPresentation.Caption(null, "Line"))
-+        assertEquals("Song", single.displayTitle)
-+        assertEquals("Line", single.artist)
++        assertEquals("Line", bilingual.title)
++        assertEquals("Song", song.title)
++        val single = presentation.sessionMetadata(song, EchoSystemMediaPresentation.Caption("Line", null))
++        assertEquals("Line", single.displayTitle)
++        assertEquals("Song · Artist", single.artist)
 +        assertEquals("Artist", song.artist)
 +        assertEquals("Artist", song.subtitle)
++    }
++
++    @Test fun cardsBridgeTheInterludeButDoNotCarryTextPastTheOutroOrIntoTheIntro() {
++        val lines = listOf(1000L to "One", 2000L to "", 3000L to "Two", 4000L to "")
++        val rows = EchoNotificationLyricPolicy.document("id", lines)!!.lines
++        fun at(ms: Long) = EchoSystemMediaPresentation.cardLine(
++            EchoNotificationLyricPolicy.snapshot("id", null, rows, ms, false, 1f, 0L))?.text
++        assertNull(at(0))
++        assertEquals("One", at(2500))
++        assertEquals("Two", at(3000))
++        assertNull(at(4100))
 +    }
 +
 +    @Test fun translatedLyricsUseSeparateSystemFieldsAndSkipDuplicateOrEmptyText() {
 +        val presentation = EchoSystemMediaPresentation
 +        assertEquals(EchoSystemMediaPresentation.Caption("First", "第一句"),
 +            presentation.caption(" First ", " 第一句 ", true))
-+        val single = EchoSystemMediaPresentation.Caption(null, "First")
++        val single = EchoSystemMediaPresentation.Caption("First", null)
 +        assertEquals(single, presentation.caption("First", "第一句", false))
 +        assertEquals(single, presentation.caption("First", "First", true))
 +        assertEquals(single, presentation.caption("First", " ", true))

@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
+import '../../design/echo_haptics.dart';
 import '../../design/page_memory.dart';
 
-import 'package:echo_link/echo_link.dart' show LinkException;
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show Drag;
@@ -13,7 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/adaptive_layout.dart';
 import '../../design/toast.dart';
 import '../connect/connected_device.dart';
-import '../connect/link_song_actions.dart';
+import '../connect/phone_handoff.dart';
 import '../library/device_playlist_actions.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
@@ -22,6 +22,7 @@ import '../../design/cover_tint.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/sheet_pull.dart';
+import '../../design/single_pointer_guard.dart';
 import '../duo/duo_display.dart';
 import '../library/track.dart';
 import '../lyrics/backdrops/ambient_backdrop.dart';
@@ -37,10 +38,12 @@ import '../lyrics/lyrics_clock.dart';
 import '../lyrics/word_effect.dart';
 import '../lyrics/lyrics_view.dart';
 import '../lyrics/lyrics_style.dart';
+import '../lyrics/lyrics_surface.dart';
 import '../lyrics/styles/aurora_style.dart';
 import '../lyrics/styles/catbot_style.dart';
 import '../lyrics/styles/chat_style.dart';
 import '../lyrics/styles/groove_record.dart';
+import '../lyrics/styles/hyperlane_style.dart';
 import '../lyrics/styles/jizura_style.dart';
 import '../lyrics/styles/legacy_lyrics_look.dart';
 import '../lyrics/styles/legacy_player_lyrics.dart';
@@ -56,6 +59,7 @@ import 'scrapbook_artwork.dart';
 import 'scrapbook_controls.dart';
 import 'scrapbook_cover_lyrics.dart';
 import 'play_mode_sheet.dart';
+import 'lyrics_source.dart';
 import 'player_controller.dart';
 import '../plugins/plugin_controller.dart';
 import '../plugins/plugin_surface.dart';
@@ -79,6 +83,7 @@ import '../radio_player/live_radio_deck.dart';
 import '../radio_player/radio_player.dart';
 import 'terminal_player.dart';
 import 'full_cover_chrome.dart';
+import 'hyperlane_player.dart';
 import 'catbot_player.dart';
 import '../../l10n/localization.dart';
 
@@ -86,111 +91,21 @@ void _openCast(
   BuildContext context,
   PlayerOptions options,
   PlayerController player,
-  Track track,
   VoidCallback openLink,
 ) {
   final remote = ConnectedDevice.of(context).controller;
-  final session = remote?.companion;
-  final device = remote?.connectedDevice;
-  bool isLocalSong(Track candidate) =>
-      player.isNative &&
-      player.nativeState.linkTrackId == null &&
-      player.nativeState.navidromeSong == null &&
-      !candidate.id.startsWith('cloud:') &&
-      !candidate.id.startsWith('incoming:') &&
-      !player.isRadio &&
-      !player.isPodcast;
-  final canCast =
-      remote != null &&
-      session != null &&
-      device?.canControlPlayback == true &&
-      isLocalSong(track);
-  Future<void> cast({required bool queue}) async {
-    if (!canCast || !context.mounted) return;
-    final current = player.track;
-    if (current == null || !isLocalSong(current)) {
-      showEchoToast(context, context.l10n.castUnsupportedSource);
-      return;
-    }
-    final state = player.nativeState;
-    List<String>? ids;
-    var startIndex = 0;
-    bool isCurrent() =>
-        player.track == current &&
-        player.nativeState.queueIndex == state.queueIndex &&
-        player.nativeState.queueRevision == state.queueRevision;
-    try {
-      if (queue) {
-        final snapshot = await const LocalPlaybackQueue().snapshot();
-        final index = state.queueIndex;
-        if (!context.mounted || !isCurrent()) return;
-        if (index == null ||
-            index < 0 ||
-            index >= snapshot.tracks.length ||
-            snapshot.revision != state.queueRevision ||
-            snapshot.tracks[index].id != current.id) {
-          showEchoToast(context, context.l10n.queueChanged);
-          return;
-        }
-        final start = index > 15 ? index - 15 : 0;
-        startIndex = index - start;
-        ids = snapshot.tracks
-            .skip(start)
-            .take(50)
-            .map((row) => row.id)
-            .toList();
-      }
-      if (await castLocalTrack(
-            context,
-            remote,
-            current.id,
-            currentPositionMs: () => player.position.inMilliseconds,
-            queue: ids,
-            startIndex: startIndex,
-            expectedSession: session,
-            isCurrent: isCurrent,
-          ) &&
-          isCurrent() &&
-          player.playing) {
-        if (state.queueIndex case final index? when AppUpdates.isAndroid) {
-          await const LocalPlaybackQueue().pauseHandoff(
-            revision: state.queueRevision,
-            index: index,
-            trackId: current.id,
-          );
-        } else {
-          player.toggle();
-        }
-      }
-    } on LinkException catch (error) {
-      if (!context.mounted) return;
-      showEchoToast(
-        context,
-        error.code == 'queueChanged'
-            ? context.l10n.queueChanged
-            : context.l10n.linkFailure,
-      );
-    } on PlatformException catch (error) {
-      if (error.code != 'queueChanged' && context.mounted) {
-        showEchoToast(context, context.l10n.linkFailure);
-      }
-    } on Exception {
-      if (context.mounted) showEchoToast(context, context.l10n.linkFailure);
-    }
-  }
-
+  final handoff = options.lanCast?.active == null
+      ? PhoneHandoff.capture(remote, player)
+      : null;
   showCastSheet(
     context,
     options,
     onOpenLink: openLink,
     canLanCast: options.lanCast?.canCastPhoneTrack ?? false,
-    computerName: device?.name,
-    onCastComputer: canCast ? () => cast(queue: false) : null,
-    onCastQueue:
-        canCast &&
-            device?.capabilities['phoneQueuePosition'] == true &&
-            (player.nativeState.hasNext || player.nativeState.hasPrevious)
-        ? () => cast(queue: true)
+    computerName: handoff?.device.name,
+    onCastComputer: handoff == null ? null : () => handoff.send(context),
+    onCastQueue: handoff != null && handoff.canSendQueue
+        ? () => handoff.send(context, queue: true)
         : null,
   );
 }
@@ -478,8 +393,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 当前曲目的歌词与行号时钟。文字和背景共用，换曲目时重建。
   List<LyricLine> _lines = const [];
   LyricsClock? _clock;
-  (String, String, String, String, Duration, bool, String, bool, int)?
-  _lyricsKey;
+  LyricsSource? _lyricsKey;
   int _lyricsRequest = 0;
 
   @override
@@ -533,17 +447,7 @@ class _PlayerPageState extends State<PlayerPage>
           ? (settings.bluetoothLyricsDelayMs * player.speed).round()
           : 0,
     );
-    final key = (
-      track.id,
-      track.title,
-      track.artist,
-      track.album,
-      track.duration,
-      player.nativeState.sourceMetadataReady,
-      settings.text('lyricsPriority'),
-      settings.flag('onlineLyrics'),
-      player.lyricsRevision,
-    );
+    final key = lyricsSource(track, player, settings);
     if (key == _lyricsKey) {
       _clock?.delay = _lyricsDelay;
       _syncClock();
@@ -581,24 +485,17 @@ class _PlayerPageState extends State<PlayerPage>
 
   VoidCallback? _manageLyrics(PlayerController player, Track track) {
     final invalidate = widget.config.onLyricsChanged;
-    final state = player.nativeState;
-    if (invalidate == null ||
-        player.isRadio ||
-        player.isPodcast ||
-        state.linkTrackId != null ||
-        state.navidromeSong != null ||
-        PluginSourceMedia.isPluginTrack(track.id) ||
-        track.id.startsWith('cloud:') ||
-        track.id.startsWith('incoming:')) {
-      return null;
-    }
+    if (invalidate == null || !player.isLocalLibraryTrack) return null;
     return () async {
+      if (player.track?.id != track.id || !player.isLocalLibraryTrack) return;
       final changed = await manageTrackLyrics(
         context,
         trackId: track.id,
         title: track.title,
         artist: track.artist,
         current: _lines,
+        displayDelay: _lyricsDelay,
+        trackChanges: player,
         position: () => player.track?.id == track.id ? player.position : null,
       );
       if (!changed) return;
@@ -710,6 +607,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 下拉跟手。往上推过原位时停在原位，再往下拉立刻跟上，不留死区。
   void _dragBy(DragUpdateDetails d) {
+    if (_pointerCancelled) return;
     final delta = d.primaryDelta!;
     if (!_pulledDown && _drag.value == 0 && (delta < 0 || _queuePull > 0)) {
       _queuePull = math.max(0.0, _queuePull - delta);
@@ -729,7 +627,7 @@ class _PlayerPageState extends State<PlayerPage>
         (_queuePull > 82 && velocity < 300 ||
             _queuePull > 12 && velocity < -750);
     _queuePull = 0;
-    if (open && ModalRoute.of(context)?.isCurrent == true) {
+    if (open && (widget.route ?? ModalRoute.of(context))?.isCurrent == true) {
       showQueue(context, PlayerScope.read(context));
       return;
     }
@@ -739,8 +637,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 识别器被取消（被别的手势抢走、组件离开）：不收起，弹回原位。
   void _dragCancel() {
     _queuePull = 0;
-    _pointerCancelled = true;
-    releasePull(0);
+    _finishPull(0, cancelled: true);
   }
 
   /// 标题行和歌词页顶部标题条在翻页区外，横向拖动转交给翻页，和在封面上滑一样跟手、吸附。
@@ -781,7 +678,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   double pullBy(double offset) {
-    if (_closing) return 0;
+    if (_closing || _pointerCancelled) return 0;
     final next = _drag.value + offset;
     if (next > 0) widget.route?.peeking = true;
     _drag.value = math.max(0.0, next);
@@ -790,13 +687,12 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// [velocity] 为手指向下的速度。
   @override
-  void releasePull(double velocity) {
+  void releasePull(double velocity) =>
+      _finishPull(velocity, cancelled: _pointerCancelled);
+
+  void _finishPull(double velocity, {required bool cancelled}) {
     if (_closing || !mounted) return;
-    final cancelled = _pointerCancelled;
-    if (cancelled) {
-      _pointerCancelled = false;
-      velocity = 0;
-    }
+    if (cancelled) velocity = 0;
     final far =
         _drag.value > _closeDistance &&
         velocity > -_withdrawVelocity &&
@@ -983,15 +879,13 @@ class _PlayerPageState extends State<PlayerPage>
         sceneAt(CoverTint.of(context));
 
     void close() => Navigator.of(context).pop();
-    void cast() => _openCast(
-      context,
-      options,
-      player,
-      track,
-      _leaveFor(config.onOpenLink),
-    );
+    void cast() =>
+        _openCast(context, options, player, _leaveFor(config.onOpenLink));
     final translationLanguage = settings.text('lyricsTranslationLanguage');
-    final displayLines = !ownsPage || translationLanguage.isEmpty
+    final displayLines =
+        !ownsPage ||
+            look.style is HyperlaneLyrics ||
+            translationLanguage.isEmpty
         ? _lines
         : [
             for (final line in _lines)
@@ -1003,7 +897,7 @@ class _PlayerPageState extends State<PlayerPage>
       context,
       options,
       gestures: !ownsPage && !split && canFavorite,
-      readLyrics: (id) => _lyricsKey?.$1 == id
+      readLyrics: (id) => _lyricsKey?.id == id
           ? (lines: _lines, loading: _lyricsLoading)
           : (lines: const [], loading: false),
       onManageLyrics: _manageLyrics(player, track),
@@ -1018,7 +912,7 @@ class _PlayerPageState extends State<PlayerPage>
       hasPronunciation: _lines.any((line) => line.pronunciation != null),
     );
 
-    Widget lyrics() {
+    Widget lyrics([LyricsSurface? stageSurface]) {
       final wordHighlight = settings.flag('wordHighlight');
       final list = LyricsView(
         key: ObjectKey(clock),
@@ -1028,8 +922,9 @@ class _PlayerPageState extends State<PlayerPage>
         translationLanguage: translationLanguage,
         showPronunciation: settings.flag('lyricsPronunciation'),
         style: look.style,
-        surface: surface,
+        surface: stageSurface ?? surface,
         fontSize: settings.number('lyricsSize'),
+        centered: settings.flag('centerLyrics'),
         wordHighlight: wordHighlight,
         estimateWordTiming: settings.flag('estimateWordTiming'),
         highlightRomanization: settings.flag('highlightRomanization'),
@@ -1108,7 +1003,10 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     // 进度条和音质标签与翻页进度无关：在翻页的逐帧重建之外建一次，自己跟随输出设置。
-    Widget progress({bool sleeveCover = false}) => ListenableBuilder(
+    Widget progress({
+      bool sleeveCover = false,
+      LinearGradient? gradient,
+    }) => ListenableBuilder(
       listenable: options,
       builder: (context, _) => player.isRadio
           ? Text(
@@ -1138,6 +1036,7 @@ class _PlayerPageState extends State<PlayerPage>
                 SeekLine(
                   player: player,
                   legacy: legacy,
+                  gradient: gradient,
                   sleeve: sleeveCover,
                   sleeveLyrics: sleeve && !sleeveCover,
                   color: legacy == LegacyLyricsLook.grooveSpiral
@@ -1205,8 +1104,8 @@ class _PlayerPageState extends State<PlayerPage>
       1.0,
     );
     void cycleMode() {
-      HapticFeedback.selectionClick();
-      player.playMode = player.nextPlayMode;
+      EchoHaptics.selectionClick(context);
+      cyclePlayMode(context, player);
       _showHint(player.playMode.localizedLabel(context.l10n));
     }
 
@@ -1382,15 +1281,59 @@ class _PlayerPageState extends State<PlayerPage>
       );
     }
 
+    Widget ownedPlayer() {
+      if (look.style case HyperlaneLyrics(look: final scene)) {
+        return HyperlanePlayer(
+          look: scene,
+          clock: clock,
+          loading: _lyricsLoading,
+          options: options,
+          onClose: close,
+          onCast: cast,
+          onSettings: openSettings,
+          onAddToPlaylist: addToPlaylist,
+          lyrics: lyrics,
+          progress: (ink) => progress(gradient: ink.rail),
+          transport: (ink) => _Transport(
+            player: player,
+            t: 1,
+            split: true,
+            mode: player.playMode,
+            onMode: player.isPodcast ? null : cycleMode,
+            onQueue: () => showQueue(context, player),
+            onScrub: clock.sync,
+            retro: null,
+            accent: ink.surface.accent,
+            litPlayButton: true,
+          ),
+        );
+      }
+      return _ownedPlayer(
+        look.style,
+        lines: displayLines,
+        clock: clock,
+        lyricsLoading: _lyricsLoading,
+        options: options,
+        onClose: close,
+        onCast: cast,
+        onSettings: openSettings,
+        onAddToPlaylist: addToPlaylist,
+      );
+    }
+
     final route = widget.route;
-    return Listener(
+    return SinglePointerGuard(
       // 系统收走触摸时拖动识别器照样回调「结束」并带着速度；先记下，结算时只弹回。
-      onPointerDown: (_) {
+      onBegin: () {
         _queuePull = 0;
         _pulledDown = _drag.value > 0;
         _pointerCancelled = false;
       },
-      onPointerCancel: (_) => _pointerCancelled = true,
+      onAbort: () {
+        _pointerCancelled = true;
+        _queuePull = 0;
+        if (pulling) releasePull(0);
+      },
       child: AnimatedBuilder(
         animation: _frame,
         builder: (context, child) {
@@ -1416,6 +1359,8 @@ class _PlayerPageState extends State<PlayerPage>
         // 在播放设置里换样式时，两种播放页交叉淡入。
         child: AnimatedSwitcher(
           duration: Motion.of(context, Motion.medium),
+          transitionBuilder: (child, animation) =>
+              FadeTransition(opacity: animation, child: child),
           child: player.isRadio
               ? GestureDetector(
                   key: const ValueKey('radio'),
@@ -1437,25 +1382,15 @@ class _PlayerPageState extends State<PlayerPage>
                 )
               : ownsPage
               ? GestureDetector(
-                  key: ValueKey(look.style.name),
+                  // Hyperlane 内部只切换画面，保留同一份 PCM 读数和暂停帧。
+                  key: look.style is HyperlaneLyrics
+                      ? const ValueKey(HyperlaneLyrics)
+                      : ValueKey(look.style.name),
                   behavior: HitTestBehavior.translucent,
                   onVerticalDragUpdate: _dragBy,
                   onVerticalDragEnd: _dragEnd,
                   onVerticalDragCancel: _dragCancel,
-                  child: _ownedPlayer(
-                    look.style,
-                    lines: displayLines,
-                    clock: clock,
-                    lyricsLoading: _lyricsLoading,
-                    options: options,
-                    onClose: close,
-                    onCast: cast,
-                    onSettings: openSettings,
-                    onAddToPlaylist: switch (widget.config.addToPlaylist) {
-                      final add? when canFavorite => () => add(context, track),
-                      _ => null,
-                    },
-                  ),
+                  child: ownedPlayer(),
                 )
               : AnnotatedRegion<SystemUiOverlayStyle>(
                   key: const ValueKey('pages'),
@@ -2541,7 +2476,7 @@ class _TitleRowState extends State<_TitleRow> {
 
   Future<void> _toggleFavorite() async {
     if (_saving) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     final id = widget.localId;
     if (id == null) {
       setState(() => _fav = !_fav);
@@ -2560,7 +2495,7 @@ class _TitleRowState extends State<_TitleRow> {
     if (!_fav) {
       unawaited(_toggleFavorite());
     } else {
-      HapticFeedback.lightImpact();
+      EchoHaptics.lightImpact(context);
     }
     return true;
   }
@@ -2705,7 +2640,7 @@ class _TitleRowState extends State<_TitleRow> {
               scale: .8,
               semanticLabel: context.l10n.addToPlaylist,
               onTap: () {
-                HapticFeedback.selectionClick();
+                EchoHaptics.selectionClick(context);
                 onPlaylist();
               },
               child: SizedBox.square(
@@ -2840,6 +2775,7 @@ class _Transport extends StatelessWidget {
     this.onMore,
     this.onCover,
     this.sleeveCover = false,
+    this.litPlayButton = false,
   });
   final PlayerController player;
 
@@ -2855,6 +2791,7 @@ class _Transport extends StatelessWidget {
   final LegacyLyricsLook? legacy;
   final Color accent;
   final bool split, sleeveCover;
+  final bool litPlayButton;
 
   /// 歌词页进度，越接近 1 越紧凑。
   final double t;
@@ -2865,7 +2802,7 @@ class _Transport extends StatelessWidget {
     final playing = player.playing || player.buffering;
     final sleeveLyrics = retro == RetroPlayerLook.sleeve && !sleeveCover;
     void openModes() {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
       showPlayModeSheet(context, player);
     }
 
@@ -2966,21 +2903,49 @@ class _Transport extends StatelessWidget {
           scale: .88,
           semanticLabel: playing ? context.l10n.pause : context.l10n.play,
           onTap: () {
-            HapticFeedback.lightImpact();
+            EchoHaptics.lightImpact(context);
             player.toggle();
           },
           child: SizedBox.square(
             dimension: playBox,
             child: Center(
-              child: PlayPauseGlyph(
-                playing: playing,
-                color: transportColor,
-                size: sleeveCover
-                    ? 48
-                    : sleeveLyrics
-                    ? 38
-                    : l(PlayerGlyphSize.primary, 46),
-              ),
+              child: litPlayButton
+                  ? Container(
+                      width: 52,
+                      height: 52,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Colors.white,
+                            Color.lerp(Colors.white, accent, .33)!,
+                          ],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: accent.withValues(alpha: .23),
+                            blurRadius: 20,
+                          ),
+                        ],
+                      ),
+                      child: PlayPauseGlyph(
+                        playing: playing,
+                        color: c.bg,
+                        size: 32,
+                      ),
+                    )
+                  : PlayPauseGlyph(
+                      playing: playing,
+                      color: transportColor,
+                      size: sleeveCover
+                          ? 48
+                          : sleeveLyrics
+                          ? 38
+                          : l(PlayerGlyphSize.primary, 46),
+                    ),
             ),
           ),
         ),

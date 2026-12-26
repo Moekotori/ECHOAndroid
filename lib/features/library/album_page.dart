@@ -1223,7 +1223,7 @@ class _MoreShelf extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: 136 + 64,
+    height: 136 + 12 + AlbumTile.captionHeight(context),
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
       clipBehavior: Clip.none,

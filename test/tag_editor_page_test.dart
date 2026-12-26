@@ -5,6 +5,7 @@ import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/track.dart';
 import 'package:echo_mobile/features/lyrics/formats/lyrics_parser.dart';
 import 'package:echo_mobile/features/tag_editor/lyrics_preview.dart';
+import 'package:echo_mobile/features/tag_editor/tag_advanced_fields.dart';
 import 'package:echo_mobile/features/tag_editor/tag_draft.dart';
 import 'package:echo_mobile/features/tag_editor/tag_editor_page.dart';
 import 'package:echo_mobile/features/tag_editor/tag_fields.dart';
@@ -39,6 +40,70 @@ const _track = Track(
 );
 
 void main() {
+  testWidgets('自定义标签一次填写多值，保留原有字段并提示无效日期', (tester) async {
+    final draft = TagDraft(
+      const TagValues(
+        {},
+        extraTags: {
+          'TRACKTOTAL': ['12'],
+          'RELEASEDATE': ['2024-02-29'],
+        },
+      ),
+      target: TagWriteTarget.file,
+    );
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: TagAdvancedFields(
+            draft: draft,
+            accent: const Color(0xff8888ee),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('添加字段');
+    await tap('添加自定义标签');
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    await tester.enterText(fields.last, '轻快\n温暖');
+    for (final blocked in ['title', 'totaltracks', 'A/B']) {
+      await tester.enterText(fields.first, blocked);
+      await tester.pumpAndSettle();
+      await tap('保存');
+      expect(fields, findsNWidgets(2));
+      expect(draft.extraEdits, isEmpty);
+    }
+    await tester.enterText(fields.first, 'mood');
+    await tester.pumpAndSettle();
+    await tap('保存');
+    expect(draft.extraEdits, {
+      'MOOD': ['轻快', '温暖'],
+    });
+    await tap('发行日期');
+    await tester.enterText(fields, '2025-02-29');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请输入有效日期'), findsOneWidget);
+    await tap('取消');
+    expect(draft.extra('RELEASEDATE'), ['2024-02-29']);
+    await tap('总轨数');
+    await tester.enterText(fields, '65536');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 到 65535'), findsOneWidget);
+    await tester.enterText(fields, '18');
+    await tester.pumpAndSettle();
+    await tap('保存');
+    expect(draft.extra('TRACKTOTAL'), ['18']);
+  });
+
   group('歌词预览', () {
     Future<(ScrollController, ParsedLyrics)> pump(WidgetTester tester) async {
       final outer = ScrollController();

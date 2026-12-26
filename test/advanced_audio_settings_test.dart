@@ -170,7 +170,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel('保存当前参数'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), '夜间');
+    expect(find.text('我的预设'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '夜间');
     await tester.tap(find.text('保存').last);
     await tester.pumpAndSettle();
     expect(find.text('夜间'), findsOneWidget);

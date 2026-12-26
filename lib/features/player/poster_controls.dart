@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -177,7 +177,7 @@ class PosterTransport extends StatelessWidget {
         scale: .94,
         semanticLabel: forward ? l10n.nextTrack : l10n.previousTrack,
         onTap: () {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           forward ? player.next() : player.previous();
         },
         child: ColoredBox(
@@ -214,7 +214,7 @@ class PosterTransport extends StatelessWidget {
       scale: .96,
       semanticLabel: playing ? l10n.pause : l10n.play,
       onTap: () {
-        HapticFeedback.lightImpact();
+        EchoHaptics.lightImpact(context);
         player.toggle();
       },
       child: ColoredBox(
@@ -420,7 +420,7 @@ class _Tool extends StatelessWidget {
       scale: .9,
       semanticLabel: label,
       onTap: () {
-        HapticFeedback.selectionClick();
+        EchoHaptics.selectionClick(context);
         onTap();
       },
       onLongPress: onLongPress,

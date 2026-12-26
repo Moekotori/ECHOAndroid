@@ -1,54 +1,16 @@
 package app.echo.platform
 
-import android.content.Context
-import android.net.Uri
 import app.echo.android.connect.EchoLinkHttpReply
 import app.echo.android.connect.EchoPhoneLyrics
 import app.echo.android.data.LibraryTrackEntity
-import app.echo.android.data.readBoundedEmbeddedLyrics
-import app.echo.android.lyrics.EchoLyricsParser
-import app.echo.android.lyrics.ImportedLyricsStore
-import app.echo.android.lyrics.LocalLyricsSidecarReader
-import app.echo.android.lyrics.LyricsClipPolicy
-import app.echo.android.lyrics.LyricsContentPolicy
-import app.echo.android.lyrics.LyricsSidecarNames
-import app.echo.android.model.library.CueSheetPolicy
-import app.echo.android.model.lyrics.EchoLyrics
 import org.json.JSONObject
 import java.util.Locale
 
-internal class PhoneSharedLyrics(private val context: Context, private val stored: LocalTrackLyrics) {
-    private val offsets = ImportedLyricsStore(context.applicationContext)
-
+internal class PhoneSharedLyrics(private val stored: LocalTrackLyrics) {
     suspend fun read(row: LibraryTrackEntity): EchoPhoneLyrics? {
-        val priority = stored.sharedPriority
-        fun cached() = LyricsContentPolicy.readable(stored.readCached(row, touchLastAccess = false))
-        val lyrics = LyricsContentPolicy.readable(stored.selectedForSharing(row.id))
-            ?: (if (priority == "online") {
-                cached() ?: localLyrics(row, fileFirst = false)
-            } else {
-                localLyrics(row, fileFirst = priority == "file") ?: cached()
-            })
-            ?: return null
-        return EchoPhoneLyrics(row.title, row.artist, row.album, row.durationMs, lyrics, offsets.lyricsOffsetForTrack(row.id))
-    }
-
-    private fun localLyrics(row: LibraryTrackEntity, fileFirst: Boolean): EchoLyrics? {
-        val source = Uri.parse(CueSheetPolicy.playbackUri(row.contentUri))
-        val clipped = row.clipStartMs > 0 || row.clipEndMs > 0 || CueSheetPolicy.isCueTrackId(row.id)
-        fun sidecar(): EchoLyrics? {
-            val reader = LocalLyricsSidecarReader(context)
-            val names = LyricsSidecarNames.candidates(row.fileName ?: source.lastPathSegment, row.title, clipped)
-            return LyricsContentPolicy.readable(reader.load(reader.list(row, source), names) {
-                LyricsClipPolicy.sidecar(it, row.fileName, row.clipStartMs, row.clipEndMs)
-            })
-        }
-        fun embedded(): EchoLyrics? = runCatching {
-            context.contentResolver.openInputStream(source)?.use { readBoundedEmbeddedLyrics(it) }
-                ?.let { LyricsClipPolicy.embedded(EchoLyricsParser.parse(it), row.clipStartMs, row.clipEndMs) }
-                ?.let(LyricsContentPolicy::readable)
-        }.getOrNull()
-        return if (fileFirst) sidecar() ?: embedded() else embedded() ?: sidecar()
+        val lyrics = stored.resolvedForPlayback(row) ?: return null
+        return EchoPhoneLyrics(row.title, row.artist, row.album, row.durationMs,
+            stored.calibrated(row.id, lyrics), stored.personalOffset(row.id))
     }
 }
 
@@ -62,7 +24,7 @@ internal fun withGpuiTimedLyrics(reply: EchoLinkHttpReply): EchoLinkHttpReply {
     val text = buildString {
         for (index in 0 until lines.length()) {
             val line = lines.getJSONObject(index)
-            val start = line.getLong("timeMs")
+            val start = line.optLong("timeMs", -1L)
             if (start < 0L) continue
             append('[').append(lrcTimestamp(start)).append(']')
             val words = line.getJSONArray("words")
@@ -82,8 +44,7 @@ internal fun withGpuiTimedLyrics(reply: EchoLinkHttpReply): EchoLinkHttpReply {
     }
     lyrics.put("syncedText", text)
     val body = response.toString()
-    return if (body.toByteArray(Charsets.UTF_8).size <= 512 * 1024) EchoLinkHttpReply(body = body)
-        else EchoLinkHttpReply(413, "{\"error\":\"phone_lyrics_too_large\"}")
+    return if (body.toByteArray(Charsets.UTF_8).size <= 512 * 1024) EchoLinkHttpReply(body = body) else reply
 }
 
 private fun singleLine(value: String) = value.replace('\r', ' ').replace('\n', ' ')

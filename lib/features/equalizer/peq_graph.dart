@@ -4,10 +4,10 @@ import 'package:echo_platform/echo_platform.dart' show PlaybackParametricBand;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../settings/equalizer_presets.dart';
 import '../settings/filter_response.dart';
@@ -138,8 +138,8 @@ class _PeqGraphState extends State<PeqGraph>
     return best;
   }
 
-  void _haptic(void Function() f) {
-    if (widget.haptics) f();
+  void _haptic(void Function(BuildContext) f) {
+    if (widget.haptics) f(context);
   }
 
   void _panStart(DragStartDetails d) {
@@ -152,7 +152,7 @@ class _PeqGraphState extends State<PeqGraph>
       ..setDragging(true);
     widget.onSelect(i);
     widget.onDrag(i);
-    _haptic(HapticFeedback.selectionClick);
+    _haptic(EchoHaptics.selectionClick);
   }
 
   void _panUpdate(DragUpdateDetails d) {
@@ -172,12 +172,12 @@ class _PeqGraphState extends State<PeqGraph>
     ));
     if (next == old) return;
     if (next.gainDb == 0 && old.gainDb != 0) {
-      _haptic(HapticFeedback.lightImpact);
+      _haptic(EchoHaptics.lightImpact);
     } else if (next.gainDb.abs() == eqMaxGain &&
         old.gainDb.abs() != eqMaxGain) {
-      _haptic(HapticFeedback.mediumImpact);
+      _haptic(EchoHaptics.mediumImpact);
     } else if (next.gainDb.truncate() != old.gainDb.truncate()) {
-      _haptic(HapticFeedback.selectionClick);
+      _haptic(EchoHaptics.selectionClick);
     }
     widget.onChanged(i, next);
   }
@@ -198,7 +198,7 @@ class _PeqGraphState extends State<PeqGraph>
     }
     final p = d.localPosition;
     if (_nodeAt(p) case final i?) {
-      _haptic(HapticFeedback.selectionClick);
+      _haptic(EchoHaptics.selectionClick);
       widget.onSelect(i);
       return;
     }
@@ -215,7 +215,7 @@ class _PeqGraphState extends State<PeqGraph>
         : hz >= 10000
         ? 'HS'
         : 'PK';
-    _haptic(HapticFeedback.lightImpact);
+    _haptic(EchoHaptics.lightImpact);
     widget.onAdd(
       peqNormalize((
         type: type,

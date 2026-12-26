@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/echo_dialog.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/toast.dart';
@@ -148,7 +149,7 @@ class _LyricsEditorState extends State<_LyricsEditor> {
   }
 
   Future<void> _paste() async {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     final text = data?.text;
@@ -171,7 +172,7 @@ class _LyricsEditorState extends State<_LyricsEditor> {
   }
 
   void _clear() {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     _replace('');
     _focus.requestFocus();
   }

@@ -47,6 +47,37 @@ class LibraryRecoveryTest {
         }
     }
 
+    @Test fun locateAfterReversingModifiedTimeUsesTheSameOrderAsTheList() = checkLibraries { a, _, _ ->
+        val rows = (0..110).map { song("s$it").copy(dateModifiedSeconds = 12000L + it) }
+        a.add(*rows.toTypedArray())
+        val oldest = app.echo.android.model.library.LibraryTrackSortMode.ModifiedOldest
+        val newest = app.echo.android.model.library.LibraryTrackSortMode.RecentlyUpdated
+        val id = a.db.localBrowsePage("", 0, 10, oldest, app.echo.android.model.library.LibraryTrackFilter())
+            .first.first().id
+        assertEquals("s0", id)
+        assertEquals(0, a.repo.localTrackIndex(id, "", oldest))
+        assertEquals(110, a.repo.localTrackIndex(id, "", newest))
+        assertEquals(id, a.db.localBrowsePage("", 110, 10, newest, app.echo.android.model.library.LibraryTrackFilter())
+            .first.single().id)
+    }
+
+    @Test fun freshlyExportedBackupRestoresInPlaceAndOnAnEmptyCatalogWithHistory() = checkLibraries { a, b, file ->
+        a.add(song("A"))
+        b.add(song("A"))
+        repeat(28) { i ->
+            a.db.playEventDao().insert(LibraryPlayEventEntity(trackId = "A", title = "A", artist = "Band",
+                album = null, artworkUri = null, source = "saf", durationMs = 60000, listenedMs = 18000,
+                playedAtEpochMs = 1700000000000L + i, localEpochDay = 20000, localHour = 18))
+        }
+        a.backup.export(file, mapOf("trackFadeSeconds" to 1.5, "keepOutro" to true))
+        for (target in listOf(a, b)) {
+            val plan = target.backup.prepare(file)
+            val restored = target.backup.restore(plan["session"] as String)
+            assertEquals(true, (restored["settings"] as Map<*, *>)["keepOutro"])
+            assertEquals(28, target.db.playEventDao().backupEvents().size)
+        }
+    }
+
     @Test fun unmatchedAndStaleEditionsNeverWriteToTheWrongTrack() = checkLibraries { a, b, file ->
         a.add(song("source", "Song", 120000))
         a.repo.toggleFavorite("source")

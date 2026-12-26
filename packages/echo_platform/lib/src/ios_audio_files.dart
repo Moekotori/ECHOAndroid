@@ -38,14 +38,29 @@ class IosAudioFiles {
       _methods.invokeMethod<String>('sidecarLyrics', {'id': id});
   Future<String?> selectedLyrics(String id) =>
       _methods.invokeMethod<String>('selectedLyrics', {'id': id});
-  Future<bool> importLyrics(String id) async =>
-      await _methods.invokeMethod<bool>('importLyrics', {'id': id}) ?? false;
+  Future<Map> lyricsDocuments(String id) async =>
+      await _methods.invokeMethod<Map>('lyricsDocuments', {'id': id}) ??
+      const {};
+  Future<bool> importLyrics(String id, {bool whole = false}) async =>
+      await _methods.invokeMethod<bool>('importLyrics', {
+        'id': id,
+        if (whole) 'whole': true,
+      }) ??
+      false;
   Future<void> clearLyricsSelection(String id) =>
       _methods.invokeMethod<void>('clearLyricsSelection', {'id': id});
   Future<void> play(String id) =>
       _methods.invokeMethod<void>('play', {'id': id});
   Future<void> favorite(String id, bool value) =>
       _methods.invokeMethod<void>('favorite', {'id': id, 'value': value});
+
+  Future<void> replaceFavorites({
+    required List<String> expectedIds,
+    required List<String> trackIds,
+  }) => _methods.invokeMethod<void>('replaceFavorites', {
+    'expectedIds': expectedIds,
+    'trackIds': trackIds,
+  });
 
   Future<String?> createPlaylist(String name) =>
       _methods.invokeMethod<String>('createPlaylist', {'name': name});

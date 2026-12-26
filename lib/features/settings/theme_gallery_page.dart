@@ -1,10 +1,12 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
+import '../../design/empty_state.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
+import '../../design/search_field.dart';
 import '../../design/theme_preset_catalog.dart';
 import '../../design/theme_presets.dart';
 import '../../l10n/localization.dart';
@@ -15,8 +17,24 @@ import 'settings_scaffold.dart';
 import 'theme_mini_screen.dart';
 
 /// 主题配色：按 PC 端的分组平铺全部预设，小样画此刻明暗下的那一侧，点选即生效。
-class ThemeGalleryPage extends StatelessWidget {
+class ThemeGalleryPage extends StatefulWidget {
   const ThemeGalleryPage({super.key});
+
+  @override
+  State<ThemeGalleryPage> createState() => _ThemeGalleryPageState();
+}
+
+class _ThemeGalleryPageState extends State<ThemeGalleryPage> {
+  final _search = TextEditingController();
+  static final _spacing = RegExp(r'[\s_-]+');
+
+  String _term(String value) => value.toLowerCase().replaceAll(_spacing, '');
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,77 +42,183 @@ class ThemeGalleryPage extends StatelessWidget {
     final c = EchoColors.of(context);
     final s = SettingsScope.of(context);
     final current = s.text(ThemePreset.key);
+    final plugins = PluginScope.maybeOf(context);
     final pluginActive =
-        PluginScope.maybeOf(context)?.activeAppearance(AppearanceKind.theme) !=
-        null;
-    final brightness = c.brightness;
+        plugins?.activeAppearance(AppearanceKind.theme) != null;
+    final query = _term(_search.text);
+    final selected = ThemePreset.byId(current);
 
-    Widget tile(ThemePreset? preset) => _PresetTile(
-      label: themePresetName(l10n, preset?.id ?? ''),
-      palette:
-          preset?.colors(brightness) ??
-          (brightness == Brightness.dark ? EchoColors.dark : EchoColors.light),
-      selected: (preset?.id ?? '') == current,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        s.set(ThemePreset.key, preset?.id ?? '');
-      },
-    );
+    EchoColors palette(ThemePreset? preset) =>
+        preset?.colors(c.brightness) ??
+        (c.isDark ? EchoColors.dark : EchoColors.light);
 
-    final groups = [
-      (null, <ThemePreset?>[null]),
-      for (final family in ThemeFamily.values)
-        (
-          family,
-          <ThemePreset?>[
-            for (final p in themePresets)
-              if (p.family == family) p,
-          ],
-        ),
-    ];
+    void choose(ThemePreset? preset) {
+      FocusScope.of(context).unfocus();
+      final id = preset?.id ?? '';
+      if (id == current) return;
+      EchoHaptics.selectionClick(context);
+      s.set(ThemePreset.key, id);
+    }
+
+    final groups = <(String, List<ThemePreset?>)>[];
+    for (final family in ThemeFamily.values) {
+      final label = _familyLabel(l10n, family);
+      final wholeFamily =
+          query.isEmpty ||
+          _term(label).contains(query) ||
+          family.name.contains(query);
+      bool matches(String id) =>
+          wholeFamily ||
+          _term(themePresetName(l10n, id)).contains(query) ||
+          _term(id).contains(query);
+      final presets = <ThemePreset?>[
+        if (family == ThemeFamily.clean && matches('')) null,
+        for (final preset in themePresets)
+          if (preset.family == family && matches(preset.id)) preset,
+      ];
+      if (presets.isNotEmpty) groups.add((label, presets));
+    }
 
     return LargeTitleScaffold(
       readableWidth: false,
       title: l10n.themeGallery,
       onBack: () => Navigator.of(context).maybePop(),
       slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: EchoSearchField(
+              controller: _search,
+              hint: l10n.themeFind,
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ),
         if (pluginActive)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-              child: Text(
-                l10n.themeGalleryPluginActive,
-                style: TextStyle(fontSize: 13, color: c.fg3),
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+              child: Wrap(
+                spacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    l10n.themeGalleryPluginActive,
+                    style: TextStyle(fontSize: 13, color: c.fg2),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        plugins!.selectAppearance(AppearanceKind.theme, null),
+                    child: Text(l10n.themeUseBuiltIn),
+                  ),
+                ],
               ),
             ),
           ),
-        for (final (family, presets) in groups)
-          if (presets.isNotEmpty) ...[
-            if (family != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 2),
-                  child: Text(
-                    _familyLabel(l10n, family),
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: c.fg3,
+        if (query.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 16, 0),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: CustomPaint(
+                      size: const Size(38, 54),
+                      painter: ThemeMiniScreen(
+                        hue: CoverTint.of(context),
+                        palette: palette(selected),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              sliver: SliverGrid.count(
-                crossAxisCount: 3,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 14,
-                childAspectRatio: .56,
-                children: [for (final p in presets) tile(p)],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.themeCurrent,
+                          style: TextStyle(fontSize: 12, color: c.fg3),
+                        ),
+                        Text(
+                          themePresetName(l10n, current),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: c.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (current.isNotEmpty)
+                    TextButton(
+                      onPressed: () => choose(null),
+                      child: Text(l10n.backgroundTuneReset),
+                    ),
+                ],
               ),
             ),
-          ],
+          ),
+        if (groups.isEmpty)
+          EchoEmptyState(
+            title: l10n.searchNoResultsTitle(_search.text.trim()),
+            detail: l10n.searchNoResultsDetail,
+            action: l10n.clearSearch,
+            onAction: () {
+              FocusScope.of(context).unfocus();
+              setState(_search.clear);
+            },
+          ).sliver(),
+        for (final (label, presets) in groups) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 2),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: c.fg3,
+                ),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            sliver: SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.crossAxisExtent;
+                final scale = MediaQuery.textScalerOf(context);
+                final tileMin = 96 * (scale.scale(13) / 13).clamp(1, 1.6);
+                final columns = ((width + 12) / (tileMin + 12)).floor().clamp(
+                  2,
+                  8,
+                );
+                final tileWidth = (width - (columns - 1) * 12) / columns;
+                return SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 14,
+                    mainAxisExtent:
+                        tileWidth / .7 + 8 + scale.scale(13) * 18 / 13,
+                  ),
+                  itemCount: presets.length,
+                  itemBuilder: (_, index) {
+                    final preset = presets[index];
+                    return _PresetTile(
+                      label: themePresetName(l10n, preset?.id ?? ''),
+                      palette: palette(preset),
+                      selected: (preset?.id ?? '') == current,
+                      onTap: () => choose(preset),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ],
     );

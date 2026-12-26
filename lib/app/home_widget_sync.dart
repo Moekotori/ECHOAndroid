@@ -1,20 +1,24 @@
 import 'dart:async';
 
 import 'package:echo_link/echo_link.dart';
-
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/widgets.dart';
 
 import '../features/connect/remote_controller.dart';
 import '../features/connect/remote_mini_player.dart' show pcCover;
 import '../features/library/track.dart';
 import '../features/lyrics/lyric_line.dart';
+import '../features/player/lyrics_source.dart';
 import '../features/player/player_controller.dart';
+import '../features/settings/settings_controller.dart';
+import '../l10n/localization.dart';
 
 /// 把小组件需要、原生读不到的内容推给 Android：当前歌的歌词和封面色相，
 /// 以及遥控模式下电脑正在播放的歌。小组件上的电脑按键经这里发回会话。
-class HomeWidgetSync {
+class HomeWidgetSync with WidgetsBindingObserver {
   HomeWidgetSync({
     required this.player,
+    required this.settings,
     required this.remote,
     required this.lyrics,
     required this.remoteLyrics,
@@ -22,20 +26,27 @@ class HomeWidgetSync {
   });
 
   final PlayerController player;
+  final SettingsController settings;
   final RemoteController remote;
   final Future<List<LyricLine>> Function(Track track) lyrics;
   final Future<List<LyricLine>> Function(String trackId) remoteLyrics;
   final HomeScreenWidgets widgets;
 
   String? _localKey;
-  (CompanionSession?, String, bool)? _lyricsKey;
+  (CompanionSession?, String, LyricsSource?)? _lyricsKey;
   bool _lyricsPlaced = false;
   int _request = 0;
   HomeWidgetRemote? _sent;
   final _sinceSent = Stopwatch();
+  late String _language;
+  late AppLocalizations _strings;
 
   void start() {
     player.addListener(_syncLocal);
+    _language = settings.text('language');
+    _strings = appStrings(_language);
+    WidgetsBinding.instance.addObserver(this);
+    settings.addListener(_settingsChanged);
     remote.addListener(_syncRemote);
     widgets.bindCommands(
       _command,
@@ -50,11 +61,32 @@ class HomeWidgetSync {
   }
 
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     player.removeListener(_syncLocal);
+    settings.removeListener(_settingsChanged);
     remote.removeListener(_syncRemote);
     _request++;
     widgets.bindCommands(null);
     if (_sent != null) unawaited(widgets.setRemote(null));
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (_language == systemLanguage) _refreshLanguage();
+  }
+
+  void _refreshLanguage() {
+    _strings = appStrings(_language);
+    if (_sent != null) _syncRemote();
+  }
+
+  void _settingsChanged() {
+    final language = settings.text('language');
+    if (language != _language) {
+      _language = language;
+      _refreshLanguage();
+    }
+    _syncLyrics();
   }
 
   void _syncLocal() {
@@ -85,7 +117,7 @@ class HomeWidgetSync {
       device: now.device,
       trackId: key,
       title: now.title,
-      artist: now.artist,
+      artist: _strings.pcArtist(now.artist),
       playing: now.playing,
       positionMs: (now.positionMs + elapsed * now.playbackRate).round(),
       durationMs: now.durationMs,
@@ -103,21 +135,19 @@ class HomeWidgetSync {
     unawaited(widgets.setRemote(next));
   }
 
-  void refreshLyrics(String trackId) {
-    if (_lyricsKey?.$1 != null || _lyricsKey?.$2 != trackId) return;
-    _lyricsKey = null;
-    _syncLyrics();
-  }
-
   void _syncLyrics() {
-    final pc = remote.remoteMode ? remote.connectedPlayback : null;
+    final pc = remote.remoteMode && remote.canUseRemoteMode
+        ? remote.connectedPlayback
+        : null;
     final track = player.track;
     final id = pc == null ? player.nativeState.trackId : pc.trackId;
     final key = _lyricsPlaced && id != null
         ? (
             pc == null ? null : remote.companion,
             pc == null ? id : 'pc:$id',
-            pc == null && player.nativeState.sourceMetadataReady,
+            pc == null && track != null
+                ? lyricsSource(track, player, settings)
+                : null,
           )
         : null;
     if (key == _lyricsKey) return;

@@ -1,0 +1,1623 @@
+diff --git a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLyricsPayload.kt b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLyricsPayload.kt
+--- a/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLyricsPayload.kt
++++ b/core/connect/src/main/java/app/echo/android/connect/EchoPhoneLyricsPayload.kt
+@@ -1,6 +1,8 @@
+ package app.echo.android.connect
+ 
+ import app.echo.android.model.lyrics.EchoLyrics
++import app.echo.android.model.lyrics.EchoLyricWord
++import app.echo.android.model.lyrics.EchoLyricLine
+ import org.json.JSONArray
+ import org.json.JSONObject
+ 
+@@ -25,8 +27,14 @@
+     for (line in document.lines) {
+         if (line.text.length > 4096 || (line.translation?.length ?: 0) > 4096 || (line.romanization?.length ?: 0) > 4096 || line.words.size > 1000) return lyricsTooLarge()
+         textSize += line.text.length + (line.translation?.length ?: 0) + (line.romanization?.length ?: 0)
+-        wordCount += line.words.size
+-        for (word in line.words) {
++        if (line.romanizationWords.size > 1000 || line.alternateTexts.size > 8) return lyricsTooLarge()
++        for (field in listOfNotNull(line.kana, line.speaker, line.speakerId) +
++            line.alternateTexts.flatMap { listOfNotNull(it.text, it.language, it.role) }) {
++            if (field.length > 4096) return lyricsTooLarge()
++            textSize += field.length
++        }
++        wordCount += line.words.size + line.romanizationWords.size
++        for (word in line.words + line.romanizationWords) {
+             if (word.text.length > 4096) return lyricsTooLarge()
+             textSize += word.text.length
+         }
+@@ -35,17 +43,40 @@
+     // Android parsers already apply the document offset. Bake only the user's adjustment
+     // into transmitted timestamps, then send zero so desktop does not apply it twice.
+     fun time(ms: Long): Long = if (ms < 0) ms else (ms + value.userOffsetMs.coerceIn(-30_000, 30_000)).coerceAtLeast(0)
++    fun words(values: List<EchoLyricWord>) = JSONArray().apply {
++        for (word in values) put(JSONObject().put("text", word.text).put("startMs", time(word.startMs))
++            .put("endMs", word.endMs?.let(::time) ?: JSONObject.NULL))
++    }
++    fun encode(line: EchoLyricLine) = JSONObject()
++        .put("timeMs", if (line.startMs >= 0) time(line.startMs) else JSONObject.NULL)
++        .put("endMs", line.endMs?.let(::time) ?: JSONObject.NULL)
++        .put("text", line.text).putOpt("translation", line.translation)
++        .putOpt("romanization", line.romanization).putOpt("kana", line.kana)
++        .putOpt("agentId", line.speakerId).putOpt("agentName", line.speaker)
++        .put("words", words(line.words)).apply {
++            if (line.romanizationWords.isNotEmpty()) put("romanizationWords", words(line.romanizationWords))
++            if (line.alternateTexts.isNotEmpty()) put("alternateTexts", JSONArray().apply {
++                for (alt in line.alternateTexts) put(JSONObject().put("role", alt.role)
++                    .put("text", alt.text).putOpt("language", alt.language))
++            })
++        }
+     val lines = JSONArray()
+-    document.lines.forEach { line ->
+-        val words = JSONArray()
+-        line.words.forEach { word -> words.put(JSONObject().put("text", word.text).put("startMs", time(word.startMs))
+-            .put("endMs", word.endMs?.let(::time) ?: JSONObject.NULL)) }
+-        lines.put(JSONObject().put("timeMs", time(line.startMs)).put("endMs", line.endMs?.let(::time) ?: JSONObject.NULL)
+-            .put("text", line.text).putOpt("translation", line.translation).putOpt("romanization", line.romanization).put("words", words))
++    val leads = document.lines.filterNot { it.isBackground }.ifEmpty { document.lines }
++    val encoded = leads.map(::encode)
++    encoded.forEach { lines.put(it) }
++    if (leads.size < document.lines.size) {
++        var index = 0
++        for (voice in document.lines.filter { it.isBackground }) {
++            while (index < leads.lastIndex && leads[index + 1].startMs <= voice.startMs) index++
++            val lead = encoded[index]
++            val group = lead.optJSONArray("backgroundVocals") ?: JSONArray().also { lead.put("backgroundVocals", it) }
++            if (group.length() >= 8) return lyricsTooLarge()
++            group.put(encode(voice))
++        }
+     }
+     val lyrics = JSONObject().put("kind", if (document.isSynced) "synced" else "plain")
+         .put("title", value.title).put("artist", value.artist).put("album", value.album ?: JSONObject.NULL)
+-        .put("durationSeconds", value.durationMs.coerceAtLeast(0) / 1000.0).put("offsetMs", 0).put("lines", lines)
++        .put("durationSeconds", value.durationMs.coerceAtLeast(0) / 1000.0).put("offsetMs", 0).put("lineFormat", "echo-v1").put("lines", lines)
+     if (!document.isSynced) lyrics.put("plainText", document.lines.joinToString("\n") { it.text })
+     val body = JSONObject().put("lyrics", lyrics).toString()
+     return if (body.toByteArray(Charsets.UTF_8).size > 512 * 1024) lyricsTooLarge() else EchoLinkHttpReply(body = body)
+diff --git a/core/data/src/main/java/app/echo/android/data/CueScanCache.kt b/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
+@@ -95,7 +95,7 @@
+ 
+     private fun stamp(source: TrackFingerprint, cue: CueSheet?, folderCover: String?): String? {
+         if (source.sizeBytes <= 0 || source.dateModifiedSeconds <= 0 || source.contentUri.isBlank()) return null
+-        val text = listOf(source.contentUri, source.sizeBytes.toString(), source.dateModifiedSeconds.toString(),
++        val text = listOf("cue-program-v2", source.contentUri, source.sizeBytes.toString(), source.dateModifiedSeconds.toString(),
+             source.relativePath.orEmpty(), source.fileName.orEmpty(), cue?.toString().orEmpty())
+             .joinToString("") { "${it.length}:$it" }
+         val isLocal = LibraryScanPolicy.isMediaStoreNativeId(source.id) || LibraryScanPolicy.isSafTrackId(source.id)
+diff --git a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+--- a/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueSheetParser.kt
+@@ -5,6 +5,7 @@
+ import app.echo.android.model.library.CueSheetPolicy
+ import app.echo.android.model.library.CueSheetTrack
+ import java.util.Locale
++import app.echo.android.model.library.CueProgram
+ 
+ /** Bounded text parser. An incomplete sheet never authorizes a partial library replacement. */
+ object CueSheetParser {
+@@ -49,6 +50,14 @@
+         var artist: String? = null
+         var start: Long? = null
+         var pregap: Long? = null
++        var composer: String? = null
++        var disc: Int? = null
++        var catalog = ""
++        var trackYear: Int? = null
++        var trackGenre: String? = null
++        var trackComposer: String? = null
++        var trackDisc: Int? = null
++        var program = CueProgram()
+         var data = false
+         var failed = false
+         // Android and remote providers can contain A.flac and a.flac as separate sources.
+@@ -72,11 +81,19 @@
+                     lastBySource[sourceKey()] = tracks.size
+                     tracks += CueSheetTrack(
+                         n, title?.takeIf { it.isNotBlank() } ?: "Track $n", artist, offset,
++                        year = trackYear, genre = trackGenre,
++                        composer = trackComposer ?: composer, disc = trackDisc ?: disc,
++                        program = program.copy(catalog = program.catalog.ifEmpty { catalog }),
+                         fileName = file, startUs = CueSheetPolicy.frameTimeUs(offset), cdImagePcm = cdImagePcm,
+                     )
+                 }
+             }
+             // Always clear, even for incomplete or non-audio tracks.
++            trackYear = null
++            trackGenre = null
++            trackDisc = null
++            trackComposer = null
++            program = CueProgram()
+             number = null; title = null; artist = null; start = null; pregap = null; data = false
+         }
+         for (raw in text.lineSequence()) {
+@@ -120,12 +137,30 @@
+                         if (!data) { if (command == "TITLE") title = value else artist = value }
+                     } else if (command == "TITLE") album = value else performer = value
+                 }
+-                "REM" -> {
+-                    val rem = splitCommand(argument) ?: continue
+-                    when (rem.first) {
+-                        "GENRE" -> genre = unquote(rem.second)?.take(200)
+-                        "DATE" -> year = unquote(rem.second)?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 }
++                "REM", "SONGWRITER", "COMPOSER", "ISRC", "CATALOG" -> if (!data) {
++                    val (key, value) = if (command == "REM") splitCommand(argument) ?: continue else command to argument
++                    val v = unquote(value)?.take(200)?.takeIf { it.isNotBlank() } ?: continue
++                    when (key) {
++                        "GENRE" -> if (number == null) genre = v else trackGenre = v
++                        "DATE", "YEAR" -> v.take(4).toIntOrNull()?.takeIf { it in 1000..9999 }?.let {
++                            if (number == null) year = it else trackYear = it
++                        }
++                        "DISC", "DISCNUMBER" -> v.substringBefore('/').toIntOrNull()?.takeIf { it in 1..9999 }?.let {
++                            if (number == null) disc = it else trackDisc = it
++                        }
++                        "SONGWRITER", "COMPOSER" -> if (number == null) composer = v else trackComposer = v
++                        "CATALOG" -> if (number == null) catalog = CueProgram.identifier(v)
++                            else program = program.copy(catalog = CueProgram.identifier(v))
++                        "ISRC" -> program = program.copy(isrc = CueProgram.identifier(v))
+                     }
++                }
++                "FLAGS" -> if (!data && number != null && argument.split(Regex("\\s+")).any { it.equals("PRE", true) }) {
++                    program = program.copy(deEmphasis = true)
++                }
++                "PREGAP", "POSTGAP" -> if (!data && number != null) {
++                    val time = Index.matchEntire("01 $argument")?.let(::indexTime)?.takeIf { it in 0..3600000 } ?: return null
++                    val frames = ((time * 75 + 999) / 1000).toInt()
++                    program = if (command == "PREGAP") program.copy(beforeFrames = frames) else program.copy(afterFrames = frames)
+                 }
+                 "INDEX" -> if (number != null) {
+                     val match = Index.matchEntire(argument)
+@@ -133,6 +168,15 @@
+                     if (match == null) {
+                         val index = argument.takeWhile { !it.isWhitespace() }.toIntOrNull()
+                         if (index == null || index <= 1) return null
++                        if (!data && index <= 99 && start != null) {
++                            val time = Index.matchEntire("01 " + argument.dropWhile { !it.isWhitespace() }.trim())
++                                ?.let(::indexTime) ?: continue
++                            val relative = time - checkNotNull(start)
++                            val last = program.indices.lastOrNull()
++                            if (relative >= 0 && (last == null || index > last.first && relative > last.second)) {
++                                program = program.copy(indices = program.indices + (index to relative))
++                            }
++                        }
+                         continue
+                     }
+                     val time = indexTime(match) ?: return null
+diff --git a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -19,6 +19,7 @@
+ 
+ class DocumentTreeTrackScanner(
+     private val contentResolver: ContentResolver,
++    private val assignedCue: (String, String?) -> app.echo.android.model.library.CueSheet? = { _, _ -> null },
+ ) {
+     suspend fun scanAudioTree(
+         treeUri: Uri,
+@@ -276,7 +277,7 @@
+                     onProgress(scannedCount, null)
+                     continue
+                 }
+-                val cueSheet = cueByAudioName[row.displayName]
++                val cueSheet = assignedCue("saf:${Uri.encode(row.documentId)}", row.displayName) ?: cueByAudioName[row.displayName]
+                 val cover = songCovers[row.displayName] ?: directoryCover
+                 val trackId = "saf:${Uri.encode(row.documentId)}"
+                 // A missing sidecar may live in an unreadable sibling. Keep existing movements,
+@@ -325,7 +326,7 @@
+                             .let { if (it.artworkUri == null && cover != null) it.copy(artworkUri = cover) else it }
+                             .copy(id = duplicate.id, source = duplicate.source)
+                         if (physical.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && knownSource) CueExpansion.ReadFailed
+-                        else physical.expandLocalCue(contentResolver, cueSheet, row.displayName)
++                        else physical.expandLocalCue(contentResolver, cueSheet, row.displayName, firstScan = !knownSource)
+                     }) duplicateResult@{ result ->
+                         val expansion = result.getOrNull() as? CueExpansion.Success
+                         if (expansion == null) {
+@@ -339,6 +340,11 @@
+                             item.copy(contentUri = if (CueSheetPolicy.isCueTrackId(item.id))
+                             CueSheetPolicy.playbackUri(duplicate.contentUri) + "#" + item.contentUri.substringAfter('#')
+                                 else duplicate.contentUri).withFingerprint()
++                        }
++                        if (expanded.any { it.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint }) {
++                            failedReads++
++                            onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                                app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, row.displayName, row.relativePath))
+                         }
+                         cueCache?.remember(facts, cueSheet, expanded, cover)
+                         LibraryScanPolicy.safDuplicateAliases(safBaseId, expanded.map { it.id }, cueChildrenByBase[safBaseId].orEmpty()).forEach { (oldId, targetId) ->
+@@ -455,11 +461,17 @@
+                             onProgress(scannedCount, null)
+                             return@onSuccess
+                         }
+-                        val expansion = track.expandLocalCue(contentResolver, cueSheet, row.displayName, externalReadFailed && existingTrack != null)
++                        val expansion = track.expandLocalCue(contentResolver, cueSheet, row.displayName, externalReadFailed && existingTrack != null, firstScan = existingTrack == null && existingCueIds.isEmpty())
+                         if (expansion is CueExpansion.ReadFailed) {
+                             preserveFailedCue(trackId)
+                             onProgress(scannedCount, null)
+                             return@onSuccess
++                        }
++                        if (track.fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint &&
++                            (expansion as CueExpansion.Success).tracks.any { it.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint }) {
++                            failedReads++
++                            onSkippedDetail(app.echo.android.model.library.LibraryScanSkippedItem(
++                                app.echo.android.model.library.LibraryScanSkipReason.ReadFailure, row.displayName, row.relativePath))
+                         }
+                         cueCache?.remember(facts, cueSheet, (expansion as CueExpansion.Success).tracks, cover)
+                         (expansion as CueExpansion.Success).tracks.forEach { item ->
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -915,6 +915,25 @@
+                 ?: throw java.io.FileNotFoundException("Cannot open audio tags")
+             input.use { AudioFileTagRewriter.readFields(it, includeExtraTags = includeExtraTags) }
+         }
++
++    /** A movement has no independent audio tags. Persist just this row and its FTS/album metadata. */
++    suspend fun updateCueMetadata(update: EchoTrackMetadataUpdate, expectedUri: String): Boolean = database.withTransaction {
++        val dao = database.trackDao()
++        val prior = dao.getTrackById(update.trackId)?.takeIf {
++            it.contentUri == expectedUri && LibraryScanPolicy.isLocalLibrarySource(it.source) &&
++                CueSheetPolicy.isCueTrackId(it.id) && it.contentUri.contains("#echo-cue=")
++        } ?: return@withTransaction false
++        require(update.lyrics == null && update.extraTagEdits.isEmpty())
++        val next = prior.withUserMetadata(update, System.currentTimeMillis())
++        dao.upsertBatchWithFts(listOf(next))
++        albumGroupingMaintenance.reconcileAlbums(
++            listOfNotNull(LibraryAlbumGrouping.albumNameForKey(prior.normalizedAlbum),
++                LibraryAlbumGrouping.albumNameForKey(next.normalizedAlbum)).toSet(),
++            LibraryAlbumGrouping.groupingFolders(listOf(prior.relativePath, next.relativePath)),
++        )
++        rebuildSummariesIfNeeded(dao, prior.toSummaryKeySet() + next.toSummaryKeySet())
++        true
++    }
+ 
+     suspend fun updateTrackMetadata(update: EchoTrackMetadataUpdate): TrackMetadataUpdateResult {
+         val dao = database.trackDao()
+diff --git a/core/data/src/main/java/app/echo/android/data/EmbeddedCueScanMarker.kt b/core/data/src/main/java/app/echo/android/data/EmbeddedCueScanMarker.kt
+--- a/core/data/src/main/java/app/echo/android/data/EmbeddedCueScanMarker.kt
++++ b/core/data/src/main/java/app/echo/android/data/EmbeddedCueScanMarker.kt
+@@ -3,9 +3,9 @@
+ import java.io.File
+ import java.util.UUID
+ 
+-/** A bounded migration cache. V4 also refreshes APEv2 CUEs and previously lost tail tags. */
++/** A bounded migration cache. V5 refreshes per-track CUE metadata, gap timing and PRE flags. */
+ internal class EmbeddedCueScanMarker(filesDir: File, scope: String) {
+-    private val directory = File(filesDir, "embedded-cue-scan-v4")
++    private val directory = File(filesDir, "embedded-cue-scan-v5")
+     private val marker = File(directory, UUID.nameUUIDFromBytes(scope.toByteArray(Charsets.UTF_8)).toString())
+     fun isComplete(): Boolean = marker.isFile
+     fun complete() {
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackMappers.kt
+@@ -233,6 +233,7 @@
+ internal fun LibraryTrackEntity.splitByCue(
+     sheet: app.echo.android.model.library.CueSheet,
+     audioFileName: String? = null,
++    transient: Boolean = false,
+ ): List<LibraryTrackEntity> {
+     val tracks = if (audioFileName == null) sheet.tracks else
+         app.echo.android.model.library.CueSheetPolicy.tracksForAudio(sheet, audioFileName)
+@@ -242,7 +243,7 @@
+         val cue = ended.single()
+         val startsAtZero = cue.startMs <= 0L
+         val endsAtFile = cue.endMs <= 0L || (durationMs > 0L && cue.endMs >= durationMs)
+-        if (startsAtZero && endsAtFile && cue.cdImagePcm == null) {
++        if (startsAtZero && endsAtFile && cue.cdImagePcm == null && cue.program == app.echo.android.model.library.CueProgram()) {
+             return listOf(
+                 copy(
+                     fingerprint = CueScanState.markWholeFile(fingerprint.orEmpty()),
+@@ -251,8 +252,10 @@
+                     album = sheet.album ?: album,
+                     albumArtist = sheet.performer ?: albumArtist,
+                     trackNumber = cue.number,
+-                    year = sheet.year ?: year,
+-                    genre = sheet.genre ?: genre,
++                    year = cue.year ?: sheet.year ?: year,
++                    genre = cue.genre ?: sheet.genre ?: genre,
++                    composer = cue.composer ?: composer,
++                    discNumber = cue.disc ?: discNumber,
+                 ).withComputedSearchMetadata().withFingerprint(),
+             )
+         }
+@@ -263,22 +266,24 @@
+         val end = cue.endMs.takeIf { it > start } ?: 0L
+         val length = if (end > start) end - start else (durationMs - start).coerceAtLeast(0L)
+         // With no explicit cue boundary, the final track ends at the decoder's actual EOF.
+-        val timing = cue.startUs?.takeIf { LibraryScanPolicy.isLocalLibrarySource(source) }?.let { startUs ->
++        val timing = cue.startUs?.takeIf { LibraryScanPolicy.isLocalLibrarySource(source) || transient }?.let { startUs ->
+             val endUs = cue.endUs ?: cue.cdImagePcm?.let { CueSheetPolicy.cdImageDurationUs(sizeBytes) }
+             CueClipRangeUs(startUs, endUs)
+         }
+         copy(
+             fingerprint = mp4CodecFingerprintSuffix().takeIf { it.isNotEmpty() },
+             id = app.echo.android.model.library.CueSheetPolicy.cueTrackId(id, cue.number),
+-            contentUri = CueSheetPolicy.contentUri(contentUri, cue.number, timing, cue.cdImagePcm),
++            contentUri = CueSheetPolicy.contentUri(contentUri, cue.number, timing, cue.cdImagePcm) + cue.program.fragment(),
+             title = cue.title,
+             artist = cue.performer ?: sheet.performer ?: artist,
+             album = sheet.album ?: album,
+             albumArtist = sheet.performer ?: albumArtist,
+-            durationMs = length,
++            durationMs = length + cue.program.beforeMs + cue.program.afterMs,
+             trackNumber = cue.number,
+-            year = sheet.year ?: year,
+-            genre = sheet.genre ?: genre,
++            year = cue.year ?: sheet.year ?: year,
++            genre = cue.genre ?: sheet.genre ?: genre,
++            composer = cue.composer ?: composer,
++            discNumber = cue.disc ?: discNumber,
+             clipStartMs = start,
+             clipEndMs = end,
+         ).withComputedSearchMetadata().withFingerprint()
+diff --git a/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt b/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
+--- a/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
++++ b/core/data/src/main/java/app/echo/android/data/LocalCueExpansion.kt
+@@ -61,6 +61,7 @@
+     external: CueSheet?,
+     audioName: String?,
+     externalReadFailed: Boolean = false,
++    firstScan: Boolean = false,
+ ): CueExpansion = resolveLocalCue(external, audioName, externalReadFailed) {
+     val isFlac = LocalAudioFileTypes.mimeTypeForFileName(audioName.orEmpty()) == "audio/flac" ||
+         mimeType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT) in
+@@ -73,6 +74,15 @@
+             ?: throw IOException("Cannot open embedded CUE metadata")
+         input.use { if (isFlac) FlacEmbeddedCueReader.readChecked(it) else ApeTagReader.readCueChecked(it) }
+     }
++}.let { result -> recoverNewTak(result, audioName, firstScan) }
++
++internal fun LibraryTrackEntity.recoverNewTak(result: CueExpansion, audioName: String?, firstScan: Boolean): CueExpansion {
++    // Keep existing movements on read errors. A fresh, independently playable image can
++    // be retried next scan without inventing a single-track CUE or caching the failure.
++    return if (result is CueExpansion.ReadFailed && firstScan &&
++        (audioName?.endsWith(".tak", true) == true || mimeType in setOf("audio/tak", "audio/x-tak"))) {
++        CueExpansion.Success(listOf(copy(fingerprint = LibraryScanPolicy.PendingDocumentMetadataFingerprint)))
++    } else result
+ }
+ 
+ /** Use the declared boundary before filtering, so a rejected movement cannot extend its predecessor. */
+diff --git a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -23,6 +23,7 @@
+ 
+ class MediaStoreTrackScanner(
+     context: Context,
++    private val assignedCue: (String, String?) -> CueSheet? = { _, _ -> null },
+ ) {
+     private val appContext = context.applicationContext
+     private val contentResolver: ContentResolver = appContext.contentResolver
+@@ -149,7 +150,7 @@
+                 val expansion = if (track.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && hadCue) {
+                     CueExpansion.ReadFailed
+                 } else {
+-                    expandCueTracks(track, fileName, cueSheets, uncertainCue(track.id, track.relativePath))
++                    expandCueTracks(track, fileName, cueSheets, uncertainCue(track.id, track.relativePath), !hadCue && track.id !in existingTracks)
+                 }
+                 track to expansion
+             }) consume@{ result ->
+@@ -164,8 +165,10 @@
+                     preserveFailedCue(track.id)
+                     return@consume
+                 }
++                if (track.fingerprint != LibraryScanPolicy.PendingDocumentMetadataFingerprint &&
++                    expansion.tracks.any { it.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint }) metadataReadFailures++
+                 rememberAudio(track.relativePath, fileName)
+-                val cue = fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty(), it)] }
++                val cue = assignedCue(track.id, fileName) ?: fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty(), it)] }
+                 cueCache?.remember(track.cueSourceFacts(), cue, expansion.tracks, folderCover)
+                 fileIdentities.add(track.relativePath, track.sizeBytes, track.dateModifiedSeconds, fileName, track.id)
+                 expansion.tracks.forEach { item ->
+@@ -323,7 +326,7 @@
+                     val cover = if (allowed) folderArtwork.primaryDirectory(row.relativePath, row.fileName) else null
+                     val cached = if (allowed) cueCache?.reuse(
+                         cueSourceFacts(trackId, row.contentUri, row.sizeBytes, row.dateModifiedSeconds, row.relativePath, row.fileName),
+-                        row.fileName?.let { cueSheets[cueFolderKey(row.relativePath.orEmpty(), it)] }, existingTracks,
++                        assignedCue(trackId, row.fileName) ?: row.fileName?.let { cueSheets[cueFolderKey(row.relativePath.orEmpty(), it)] }, existingTracks,
+                         uncertainCue(trackId, row.relativePath), cover,
+                     ) else null
+                     if (cached != null && cached.all { (existingTracks[it]?.durationMs ?: 0) > 0 }) {
+@@ -339,7 +342,7 @@
+                     if (
+                         cover == null && existingFile != null && existingFile.durationMs > 0 &&
+                         !CueScanState.isWholeFileCue(existingFile.fingerprint) &&
+-                        !uncertainCue(trackId, row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
++                        assignedCue(trackId, row.fileName) == null && !uncertainCue(trackId, row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
+                         !(refreshCueMetadata) &&
+                         LibraryScanPolicy.isMediaStoreRowUnchanged(
+                             existing = existingFile,
+@@ -504,13 +507,14 @@
+                         continue
+                     }
+                     rememberAudio(relativePath, fileName)
+-                    val hasSheet = hasCueSheet(relativePath, fileName, cueSheets)
++                    val chosenSheet = assignedCue(trackId, fileName)
++                    val hasSheet = chosenSheet != null || hasCueSheet(relativePath, fileName, cueSheets)
+                     val allowed = options.explicitRejection(relativePath, fileName) == null
+                     val cover = if (allowed && !rejectedByCache) folderArtwork.primaryDirectory(relativePath, fileName) else null
+                     val cached = if (allowed) cueCache?.reuse(
+                         cueSourceFacts(trackId, Uri.withAppendedPath(collection.uri, mediaId.toString()).toString(), sizeBytes,
+                             dateModifiedSeconds, relativePath, fileName),
+-                        fileName?.let { cueSheets[cueFolderKey(relativePath.orEmpty(), it)] }, existingTracks,
++                        chosenSheet ?: fileName?.let { cueSheets[cueFolderKey(relativePath.orEmpty(), it)] }, existingTracks,
+                         uncertainCue(trackId, relativePath), cover,
+                     ) else null
+                     if (cached != null) {
+@@ -1017,9 +1021,10 @@
+         fileName: String?,
+         cueSheets: Map<String, CueSheet>,
+         externalReadFailed: Boolean,
++        firstScan: Boolean,
+     ): CueExpansion {
+-        val sheet = fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty().trim('/'), it)] }
+-        return track.expandLocalCue(contentResolver, sheet, fileName, externalReadFailed)
++        val sheet = assignedCue(track.id, fileName) ?: fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty().trim('/'), it)] }
++        return track.expandLocalCue(contentResolver, sheet, fileName, externalReadFailed, firstScan)
+     }
+ 
+     private fun hasCueSheet(relativePath: String?, fileName: String?, cueSheets: Map<String, CueSheet>): Boolean =
+diff --git a/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt b/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt
+--- a/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt
++++ b/core/data/src/main/java/app/echo/android/data/OneDriveLibrary.kt
+@@ -23,7 +23,10 @@
+ 
+ class OneDriveFolder(val id: String?, val name: String)
+ class OneDriveFolders(val folders: List<OneDriveFolder>, val next: String?)
+-class OneDriveDirectory(val folders: List<OneDriveFolder>, val tracks: List<LibraryTrackEntity>, val next: String?)
++class OneDriveDirectory(
++    val folders: List<OneDriveFolder>, val tracks: List<LibraryTrackEntity>, val next: String?,
++    val companions: List<Pair<String, String>> = emptyList(),
++)
+ 
+ /** One read-only connection, with a stable index namespace per Microsoft drive. */
+ class OneDriveLibrary(context: Context, clientId: String, private val secretKey: String = "onedrive_connection") {
+@@ -84,6 +87,12 @@
+         return OneDriveDirectory(
+             folders = page.items.filter { it.optJSONObject("folder") != null }.map(::folderFromItem),
+             tracks = page.items.mapNotNull { it.toTrack(source, parent, "") },
++            companions = page.items.mapNotNull { item ->
++                val file = item.optJSONObject("file") ?: return@mapNotNull null
++                val name = item.getString("name")
++                if (LocalAudioFileTypes.isSupported(name, file.nonBlankString("mimeType"))) null
++                else item.getString("id") to name
++            },
+             next = page.next,
+         )
+     }
+diff --git a/core/data/src/main/java/app/echo/android/data/TransientCueTracks.kt b/core/data/src/main/java/app/echo/android/data/TransientCueTracks.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/main/java/app/echo/android/data/TransientCueTracks.kt
+@@ -0,0 +1,42 @@
++package app.echo.android.data
++
++import android.content.ContentResolver
++import android.net.Uri
++import app.echo.android.model.library.CueSheet
++import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.library.EchoTrack
++import java.io.ByteArrayInputStream
++import java.io.InputStream
++
++/** Unindexed resources. A CUE is metadata only and cannot grant access to another path. */
++object TransientCueTracks {
++    fun readSheet(input: InputStream, name: String, audio: Collection<String>): Map<String, CueSheet> {
++        val index = CueAudioNameIndex(audio)
++        val sheet = readCueSheet(input, CueSourceLookup(index::exactMatch)) ?: return emptyMap()
++        return sheet.forDirectoryAudio(index, name)
++    }
++
++    fun embedded(resolver: ContentResolver, track: EchoTrack): CueSheet? {
++        val ext = track.fileName?.substringAfterLast('.')?.lowercase()
++        if (ext !in setOf("flac", "fla", "ape", "tak", "wv", "tta")) return null
++        return resolver.openLocalTagInput(Uri.parse(CueSheetPolicy.playbackUri(track.uri)))?.use {
++            if (ext == "flac" || ext == "fla") FlacEmbeddedCueReader.readChecked(it) else ApeTagReader.readCueChecked(it)
++        }
++    }
++
++    fun expand(track: EchoTrack, sheet: CueSheet): List<EchoTrack> {
++        val rows = track.toLibraryTrackEntity().splitByCue(sheet, transient = true)
++        return rows.map { it.toEchoTrack() }
++    }
++
++    /** For range-capable cloud sources. Only the bounded tag is fetched, never the audio body. */
++    fun apeMetadata(tail: (Int) -> ByteArray?): Pair<CueSheet?, String?> {
++        val input = object : ByteArrayInputStream(byteArrayOf()), TagTailReader {
++            override fun tail(count: Int): ByteArray? = tail.invoke(count)
++        }
++        val sheet = try { ApeTagReader.readCueChecked(input) } catch (_: java.io.IOException) { null }
++        return sheet to ApeTagReader.read(input)?.lyrics
++    }
++
++    fun embeddedLyrics(bytes: ByteArray): String? = readLocalAudioTags(ByteArrayInputStream(bytes))?.lyrics
++}
+diff --git a/core/data/src/test/java/app/echo/android/data/CueProgramTest.kt b/core/data/src/test/java/app/echo/android/data/CueProgramTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/test/java/app/echo/android/data/CueProgramTest.kt
+@@ -0,0 +1,58 @@
++package app.echo.android.data
++
++import app.echo.android.model.library.CueProgram
++import app.echo.android.model.library.CueSheetPolicy
++import app.echo.android.model.library.EchoTrack
++import org.junit.Assert.*
++import org.junit.Test
++
++class CueProgramTest {
++    private val image = EchoTrack("saf:a", "content://audio/a", "Image", "Artist", durationMs = 9500,
++        fileName = "Disc.tak", mimeType = "audio/x-tak").toLibraryTrackEntity()
++
++    @Test fun failedTailOnlyKeepsAWholeImageWhenThereIsNoPreviousIdentity() {
++        val result = image.recoverNewTak(CueExpansion.ReadFailed, "Disc.tak", true) as CueExpansion.Success
++        assertEquals(image.id, result.tracks.single().id)
++        assertEquals(LibraryScanPolicy.PendingDocumentMetadataFingerprint, result.tracks.single().withFingerprint().fingerprint)
++        assertSame(CueExpansion.ReadFailed, image.recoverNewTak(CueExpansion.ReadFailed, "Disc.tak", false))
++        assertSame(CueExpansion.ReadFailed, image.copy(mimeType = null).recoverNewTak(CueExpansion.ReadFailed, "Disc.bin", true))
++    }
++
++    @Test fun metadataAndGapsAreScopedToTheRightMovement() {
++        val cue = checkNotNull(CueSheetParser.parseText("""
++            REM DATE 2000
++            REM GENRE default
++            REM DISCNUMBER 2
++            FILE "Disc.flac" WAVE
++            TRACK 01 AUDIO
++            REM DATE 2002
++            REM GENRE rock
++            ISRC USABC0000001
++            SONGWRITER "C"
++            INDEX 01 00:00:00
++            INDEX 02 00:01:00
++            TRACK 02 AUDIO
++            FLAGS PRE
++            PREGAP 00:01:00
++            INDEX 01 00:04:01
++            POSTGAP 00:00:15
++        """.trimIndent()))
++        assertTrue(cue.forDirectoryAudio(listOf("Disc.ape", "Disc.tak"), "Disc.cue").isEmpty())
++        val mapped = cue.forDirectoryAudio(listOf("Disc.tak"), "Disc.cue").getValue("Disc.tak")
++        val (a, b) = image.splitByCue(mapped)
++        assertEquals(2002, a.year)
++        assertEquals("rock", a.genre)
++        assertEquals(2000, b.year)
++        assertEquals("default", b.genre)
++        assertEquals("C", a.composer)
++        assertEquals(2, b.discNumber)
++        val first = CueProgram.from(a.contentUri)
++        val second = CueProgram.from(b.contentUri)
++        assertEquals("USABC0000001", first.isrc)
++        assertEquals(listOf(2 to 1000L), first.indices)
++        assertEquals("", second.isrc)
++        assertTrue(second.deEmphasis)
++        assertEquals(4013333L, CueSheetPolicy.clipRangeUs(b.contentUri)?.startUs)
++        assertEquals(9500L - 4013L + 1200L, b.durationMs)
++    }
++}
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoAdditionalLyrics.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoAdditionalLyrics.kt
+new file mode 100644
+--- /dev/null
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoAdditionalLyrics.kt
+@@ -0,0 +1,197 @@
++package app.echo.android.lyrics
++
++import app.echo.android.lyrics.EchoLyricsParser.withLineEnds
++import app.echo.android.model.lyrics.*
++import org.json.JSONArray
++import org.json.JSONObject
++import kotlin.math.roundToLong
++
++/** Bounded readers for Lyricify, KSC, caption files and the Lyricsfile block layout. */
++internal object EchoAdditionalLyrics {
++    private val section = Regex("""(?im)^\[(lyrics|translation|pronunciation):[ \t]*format@([^,\]\r\n]+)[^\]\r\n]*]""")
++    private val lys = Regex("""^\[([0-8])]""")
++    private val stamp = Regex("""\((\d{1,9}),(\d{1,9})\)""")
++    private val lyl = Regex("""^\[(\d{1,9}),(\d{1,9})](.+)""")
++    private val mpl = Regex("""^\[(\d{1,8})]\[(\d{1,8})](.+)""")
++    private val ksc = Regex("""(?i)^karaoke\.add\(\s*'([\d:.]+)'\s*,\s*'([\d:.]+)'\s*,\s*'((?:''|[^'])*+)'\s*,\s*'([\d, ]+)'\s*\)""")
++    private val token = Regex("""\[[^\[\]]+]|.""")
++    private val field = Regex("""^( *)(- +)?(text|start_ms|end_ms|words): *(.*)$""")
++
++    fun parse(text: String, source: String?): EchoLyrics? {
++        val name = source.orEmpty().lowercase()
++        val ext = name.substringAfterLast('.')
++        return when {
++            ext == "lqe" || text.startsWith("[Lyricify Quick Export]", true) -> export(text, source)
++            ext in setOf("lys", "lyl", "mpl2", "ksc") -> timed(text, ext, source)
++            ext in setOf("bcc", "json3") -> captions(JSONObject(text), source)
++                ?: throw IllegalArgumentException("Invalid caption file")
++            ext in setOf("srv1", "srv2", "srv3", "ytt") || text.startsWith("<timedtext") ||
++                text.startsWith("<transcript") || (ext == "xml" && (text.contains("<timedtext") || text.contains("<transcript"))) ->
++                EchoTtmlParser.parse(text, source)
++            name.endsWith(".lyricsfile.yml") || name.endsWith(".lyricsfile.yaml") -> blocks(text, source)
++            else -> null
++        }
++    }
++
++    private fun export(text: String, source: String?): EchoLyrics {
++        val sections = section.findAll(text).take(32).toList()
++        val tracks = mutableMapOf<String, EchoLyrics>()
++        sections.forEachIndexed { i, header ->
++            val role = header.groupValues[1].lowercase()
++            if (role in tracks) return@forEachIndexed
++            val body = text.substring(header.range.last + 1, sections.getOrNull(i + 1)?.range?.first ?: text.length).trim()
++            val track = when (header.groupValues[2].trim().lowercase()) {
++                "lyricify syllable" -> timed(body, "lys", source)
++                "lyricify lines" -> timed(body, "lyl", source)
++                else -> EchoLrcParser.parse(body, source)
++            }
++            if (track.lines.isNotEmpty()) tracks[role] = track
++        }
++        val main = tracks["lyrics"] ?: EchoLyrics(sourceLabel = source)
++        return LyricsSidecarDiscovery.merge(main, tracks["translation"], tracks["pronunciation"]).copy(format = EchoLyricsFormat.Lqe)
++    }
++
++    private fun timed(text: String, ext: String, source: String?): EchoLyrics {
++        val lines = mutableListOf<EchoLyricLine>()
++        for (raw in text.lineSequence()) {
++            if (lines.size >= 10000) break
++            if (raw.length > 16384) continue
++            val row = raw.trim()
++            when (ext) {
++                "lys" -> {
++                    val role = lys.find(row)?.groupValues?.get(1)?.toInt() ?: continue
++                    var cursor = 3
++                    val words = stamp.findAll(row).take(1025).map { m ->
++                        val at = m.groupValues[1].toLong()
++                        val chunk = row.substring(cursor, m.range.first)
++                        cursor = m.range.last + 1
++                        EchoLyricWord(at, at + m.groupValues[2].toLong(), chunk)
++                    }.toList()
++                    if (words.isEmpty() || words.size > 1024 || cursor != row.length) continue
++                    val id = if (role % 3 == 0) null else "v${role % 3}"
++                    lines += EchoLyricLine(words.first().startMs, words.last().endMs, words.joinToString("") { it.text },
++                        words = words, speaker = id, speakerId = id, isBackground = role >= 6)
++                }
++                "ksc" -> {
++                    val fields = ksc.find(row)?.groupValues ?: continue
++                    val start = EchoLyricsParser.parseClockMs(fields[1])
++                    val end = EchoLyricsParser.parseClockMs(fields[2])
++                    if (end <= start) continue
++                    val chunks = token.findAll(fields[3].replace("''", "'")).map { it.value.removeSurrounding("[", "]") }.toList()
++                    val spans = fields[4].split(',').map { it.trim().toLongOrNull() }
++                    var at = start
++                    val words = if (chunks.size > 1024 || spans.size != chunks.size || spans.any { it == null || it !in 0..360000000L })
++                        emptyList() else chunks.mapIndexed { i, chunk ->
++                            val begin = at
++                            at = minOf(end, at + spans[i]!!)
++                            EchoLyricWord(begin, at, chunk)
++                        }
++                    lines += EchoLyricLine(start, end, chunks.joinToString(""), words = words)
++                }
++                else -> {
++                    val fields = (if (ext == "lyl") lyl else mpl).matchEntire(row)?.groupValues ?: continue
++                    val scale = if (ext == "lyl") 1L else 100L
++                    val start = fields[1].toLong() * scale
++                    val end = fields[2].toLong() * scale
++                    val body = if (ext == "lyl") fields[3] else fields[3].split('|').joinToString("\n") { it.removePrefix("/") }
++                    if (end > start) lines += EchoLyricLine(start, end, body)
++                }
++            }
++        }
++        return EchoLyrics(lines.withLineEnds(), sourceLabel = source, format = when (ext) {
++            "lys" -> EchoLyricsFormat.Lys
++            "lyl" -> EchoLyricsFormat.Lyl
++            "ksc" -> EchoLyricsFormat.Ksc
++            else -> EchoLyricsFormat.Mpl2
++        })
++    }
++
++    fun segmented(start: Long, duration: Long?, parts: List<Pair<String, Long?>>): EchoLyricLine? {
++        if (start !in 0L..360000000L || parts.size > 2000) return null
++        val end = duration?.takeIf { it in 1..360000000L }?.plus(start)
++        val groups = mutableListOf<Pair<Long, StringBuilder>>()
++        for ((value, offset) in parts) {
++            if (value.isEmpty()) continue
++            val time = start + (offset ?: 0L).coerceIn(0, 360000000)
++            if (groups.isEmpty() || (offset != null && time > groups.last().first && (end == null || time < end))) {
++                groups += time to StringBuilder()
++            }
++            groups.last().second.append(value)
++        }
++        val body = groups.joinToString("") { it.second.toString() }
++        if (body.isBlank()) return null
++        val words = if (groups.size <= 1) emptyList() else groups.mapIndexed { i, (at, chunk) ->
++            EchoLyricWord(at, groups.getOrNull(i + 1)?.first ?: end, chunk.toString())
++        }
++        return EchoLyricLine(start, end, body, words = words)
++    }
++
++    fun captions(root: JSONObject, source: String?): EchoLyrics? {
++        val events = root.optJSONArray("events")
++        val rows = events ?: root.optJSONArray("body") ?: return null
++        val lines = (0 until minOf(rows.length(), 10000)).mapNotNull { i ->
++            val row = rows.optJSONObject(i) ?: return@mapNotNull null
++            if (events != null) {
++                val segments = row.optJSONArray("segs") ?: return@mapNotNull null
++                if (segments.length() > 2000) return@mapNotNull null
++                segmented(row.optLong("tStartMs", -1), row.optLong("dDurationMs"), List(segments.length()) { j ->
++                    val item = segments.optJSONObject(j)
++                    (item?.opt("utf8") as? String).orEmpty() to (item?.opt("tOffsetMs") as? Number)?.toLong()
++                })
++            } else {
++                val value = row.opt("content") as? String ?: return@mapNotNull null
++                val start = row.optDouble("from") * 1000
++                val end = row.optDouble("to") * 1000
++                if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start || end > 360000000) null
++                else EchoLyricLine(start.roundToLong(), end.roundToLong(), value)
++            }
++        }
++        return EchoLyrics(lines.withLineEnds(), sourceLabel = source, format = if (events != null) EchoLyricsFormat.Json3 else EchoLyricsFormat.Bcc)
++    }
++
++    // Deliberately accept only scalar fields. Never resolve YAML references or tags.
++    private fun blocks(text: String, source: String?): EchoLyrics {
++        val rows = JSONArray()
++        val plain = mutableListOf<String>()
++        var mode = ""
++        var line: JSONObject? = null
++        var target: JSONObject? = null
++        var indent = Int.MAX_VALUE
++        for (raw in text.lineSequence()) {
++            if (raw.length > 16384 || raw.isBlank() || raw.trimStart().startsWith('#')) continue
++            if (raw.first().isLetter()) { mode = raw.trimEnd(); continue }
++            if (mode.startsWith("plain:") && '|' in mode) { if (plain.size < 10000) plain += raw.trim(); continue }
++            if (mode != "lines:") continue
++            val fields = field.matchEntire(raw)?.groupValues ?: continue
++            val depth = fields[1].length
++            if (fields[2].isNotEmpty()) {
++                val item = JSONObject()
++                if (depth >= indent && line != null) {
++                    val words = line.getJSONArray("words")
++                    require(words.length() < 1024)
++                    words.put(item)
++                } else {
++                    if (rows.length() == 10000) break
++                    rows.put(item)
++                    line = item
++                    indent = Int.MAX_VALUE
++                }
++                target = item
++            } else if (depth <= indent) target = line
++            val key = fields[3]
++            val value = fields[4].trim()
++            when (key) {
++                "words" -> { indent = depth + fields[2].length; line?.put("words", JSONArray()) }
++                "text" -> target?.put(key, when {
++                    value.startsWith('"') -> JSONArray("[$value]").getString(0)
++                    value.startsWith('\'') && value.endsWith('\'') -> value.removeSurrounding("'").replace("''", "'")
++                    value.isEmpty() || value.first() in "!&*|>[]{}" -> continue
++                    else -> value.substringBefore(" #")
++                })
++                else -> value.toLongOrNull()?.let { target?.put(key, it) }
++            }
++        }
++        if (rows.length() == 0) return EchoLyricsParser.parsePlainText(plain.joinToString("\n"), source)
++        return EchoJsonLyricsParser.parse(rows.toString(), source).copy(format = EchoLyricsFormat.Lyricsfile)
++    }
++}
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoJsonLyricsParser.kt
+@@ -24,14 +24,16 @@
+ 
+     fun parse(text: String, source: String?): EchoLyrics {
+         val root = if (text.trimStart().startsWith('[')) JSONObject().put("lines", JSONArray(text)) else JSONObject(text)
+-        if (root.optInt("version") == 1 && root.has("format") && root.has("metadata") && root.has("lines")) {
++        if (root.optString("schema") != "echo.lyrics" && root.optInt("version") == 1 && root.has("format") && root.has("metadata") && root.has("lines")) {
+             return EchoLyricsJson.decode(text).copy(sourceLabel = source)
+         }
++        if (!root.has("lines") && !root.has("lyrics")) EchoAdditionalLyrics.captions(root, source)?.let { return it }
+         val payload = root.optJSONObject("lyrics") ?: root
+         val rows = payload.optJSONArray("lines") ?: payload.optJSONArray("lyrics")
+-        if (rows != null) {
++        if (rows != null && rows.length() > 0) {
+             val lyrics = parseLines(rows, source)
+-            val offset = payload.milliseconds("offsetMs") ?: 0L
++            val value = payload.milliseconds("offsetMs") ?: 0L
++            val offset = if (root.optString("schema") == "echo.lyrics" && root.optInt("version") == 1) -value else value
+             return if (offset == 0L) lyrics else lyrics.withUserOffset(offset).copy(metadata = lyrics.metadata)
+         }
+ 
+@@ -60,7 +62,8 @@
+             else { if (untimed == null) untimed = lyrics; null }
+         }
+         val primary = synced ?: embedded("plainLyrics") ?: untimed
+-            ?: throw IllegalArgumentException("Unrecognized JSON lyric structure")
++            ?: if (rows != null) EchoLyrics(sourceLabel = source, format = EchoLyricsFormat.Json)
++                else throw IllegalArgumentException("Unrecognized JSON lyric structure")
+         val translated = LyricsSidecarDiscovery.align(primary.lines, embedded("ytlrc") ?: embedded("tlyric") ?: embedded("translationLyrics"), 500)
+         val romanized = LyricsSidecarDiscovery.align(primary.lines, embedded("yromalrc") ?: embedded("romalrc") ?: embedded("romanizationLyrics"), 500)
+         return primary.copy(sourceLabel = source, lines = primary.lines.mapIndexed { index, line ->
+@@ -91,14 +94,17 @@
+     }
+ 
+     private fun parseLine(row: JSONObject, parent: EchoLyricLine? = null): EchoLyricLine? {
+-        val wordRows = row.optJSONArray("words")
+-        require(wordRows == null || wordRows.length() <= 1024) { "Too many words in a JSON lyric line" }
+-        val words = if (wordRows == null) emptyList() else (0 until wordRows.length()).mapNotNull { i ->
+-            val word = wordRows.optJSONObject(i) ?: return@mapNotNull null
+-            val start = word.milliseconds("startMs", "start", "startTimeMs", "start_ms")?.takeIf { it >= 0 } ?: return@mapNotNull null
+-            val text = word.string("text") ?: word.string("word") ?: return@mapNotNull null
+-            EchoLyricWord(start, word.milliseconds("endMs", "end", "endTimeMs", "end_ms")?.takeIf { it >= start }, text)
++        fun wordsFor(key: String): List<EchoLyricWord> {
++            val wordRows = row.optJSONArray(key)
++            require(wordRows == null || wordRows.length() <= 1024) { "Too many words in a JSON lyric line" }
++            return if (wordRows == null) emptyList() else (0 until wordRows.length()).mapNotNull { i ->
++                val word = wordRows.optJSONObject(i) ?: return@mapNotNull null
++                val start = word.milliseconds("startMs", "start", "startTimeMs", "start_ms")?.takeIf { it >= 0 } ?: return@mapNotNull null
++                val text = word.string("text") ?: word.string("word") ?: return@mapNotNull null
++                EchoLyricWord(start, word.milliseconds("endMs", "end", "endTimeMs", "end_ms")?.takeIf { it >= start }, text)
++            }
+         }
++        val words = wordsFor("words")
+         val text = row.string("text") ?: row.string("words") ?: words.joinToString("") { it.text }
+         if (text.isBlank()) return null
+         val start = row.milliseconds("timeMs", "startMs", "start", "startTimeMs", "start_ms")?.takeIf { it >= 0 }
+@@ -117,7 +123,7 @@
+         return EchoLyricLine(start, end, text, row.string("translation"), row.string("romanization"), words,
+             speaker = speaker ?: parent?.speaker, isBackground = row.optBoolean("background", row.optBoolean("isBackground")),
+             alternateTexts = alternates, speakerId = speakerId ?: parent?.speakerId?.takeIf { speaker == null },
+-            kana = row.string("kana"))
++            kana = row.string("kana"), romanizationWords = wordsFor("romanizationWords"))
+     }
+ 
+     private fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLrcParser.kt
+@@ -1,5 +1,6 @@
+ package app.echo.android.lyrics
+ 
++import app.echo.android.model.lyrics.EchoLyricAlternateText
+ import app.echo.android.model.lyrics.EchoLyricLine
+ import app.echo.android.model.lyrics.EchoLyricWord
+ import app.echo.android.model.lyrics.EchoLyrics
+@@ -70,13 +71,17 @@
+                 originalStarts?.add(startMs)
+                 val visible = linesAtTime.filter { it.text.isNotBlank() }
+                 val primary = visible.firstOrNull() ?: linesAtTime.first()
+-                val secondary = visible.drop(1).take(2)
++                val secondary = visible.drop(1).take(10)
+                 EchoLyricLine(
+                     startMs = (startMs + offsetMs).coerceAtLeast(0L),
+                     text = primary.text,
+                     translation = secondary.firstOrNull()?.text,
+                     romanization = secondary.getOrNull(1)?.text,
+                     words = primary.words,
++                    romanizationWords = secondary.getOrNull(1)?.words.orEmpty(),
++                    alternateTexts = secondary.drop(2).mapIndexed { index, row ->
++                        EchoLyricAlternateText("translation", row.text, "und-x-lrc${index + 4}")
++                    },
+                 )
+             }
+             .sortedBy { it.startMs }
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsJson.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsJson.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsJson.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsJson.kt
+@@ -17,6 +17,11 @@
+             put("alternates", JSONArray().apply { line.alternateTexts.take(8).forEach { alternate ->
+                 put(JSONObject().put("role", alternate.role).put("text", alternate.text).put("language", alternate.language))
+             } })
++            if (line.inferredEnd) put("inferredEnd", true)
++            if (line.romanizationWords.isNotEmpty()) put("romanizationWords", JSONArray().apply {
++                for (word in line.romanizationWords) put(JSONObject().put("start", word.startMs)
++                    .put("end", word.endMs).put("text", word.text))
++            })
+             put("words", JSONArray().apply { line.words.forEach { word -> put(JSONObject().apply {
+                 put("start", word.startMs); put("end", word.endMs); put("text", word.text)
+             }) } })
+@@ -39,7 +44,11 @@
+                     line.optJSONArray("alternates")?.let { alternates -> List(minOf(alternates.length(), 8)) { j ->
+                         val alternate = alternates.getJSONObject(j)
+                         EchoLyricAlternateText(alternate.getString("role"), alternate.getString("text"), alternate.stringOrNull("language"))
+-                    } }.orEmpty(), line.stringOrNull("speakerId"), line.stringOrNull("kana"))
++                    } }.orEmpty(), line.stringOrNull("speakerId"), line.stringOrNull("kana"),
++                    line.optBoolean("inferredEnd"), line.optJSONArray("romanizationWords")?.let { reading ->
++                        List(minOf(reading.length(), 1024)) { j -> val word = reading.getJSONObject(j)
++                            EchoLyricWord(word.getLong("start"), word.longOrNull("end"), word.getString("text")) }
++                    }.orEmpty())
+             },
+             metadata = metadata.keys().asSequence().associateWith { metadata.getString(it) },
+             sourceLabel = root.stringOrNull("source"), format = EchoLyricsFormat.valueOf(root.getString("format")),
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoLyricsParser.kt
+@@ -9,9 +9,13 @@
+     internal const val portableFileExtension = ".echo-lyrics.json"
+ 
+     val fileExtensions: List<String> = listOf(
+-        ".spl", ".lrc", ".elrc", ".lrcx", ".yrc", ".ttml", ".dfxp", ".xml",
++        ".spl", ".lrc", ".elrc", ".lrcx", ".yrc", ".ttml", ".dfxp", ".lyrics.xml", ".xml",
+         ".srt", ".vtt", ".webvtt", ".ass", ".ssa", ".sbv", ".smi", ".sami",
+-        portableFileExtension, ".json", ".qrc", ".krc", ".trc", ".snc", ".txt",
++        portableFileExtension, ".lyrics.json", ".json", ".qrc", ".krc", ".trc", ".snc",
++        ".awlrc", ".eslrc", ".lrc8", ".lrcutf8", ".lrc1", ".lrc2", ".lrcv2", ".lrcn",
++        ".itt", ".ttml2", ".lys", ".lyl", ".lqe", ".ksc", ".mpl2", ".bcc", ".json3",
++        ".srv1", ".srv2", ".srv3", ".ytt", ".lyricsfile.yaml", ".lyricsfile.yml",
++        ".lyrics", ".lyric", ".lyr", ".tlrc", ".rlrc", ".txt",
+     )
+ 
+     fun parse(rawText: String, sourceLabel: String? = null): EchoLyrics {
+@@ -36,6 +40,7 @@
+     }
+ 
+     private fun parseBody(normalized: String, sourceLabel: String?): EchoLyrics {
++        EchoAdditionalLyrics.parse(normalized, sourceLabel)?.let { return it }
+         if (sourceLabel?.endsWith(".json", true) == true ||
+             normalized.startsWith('{') && JsonLyricsKeyRegex.containsMatchIn(normalized) ||
+             JsonRowsRegex.containsMatchIn(normalized)) {
+@@ -250,7 +255,8 @@
+             val wordEnd = line.words.lastOrNull()?.endMs?.takeIf {
+                 it > line.startMs && (line.isBackground || it > (nextLead ?: Long.MIN_VALUE))
+             }
+-            line.copy(endMs = line.endMs ?: wordEnd ?: nextLead)
++            line.copy(endMs = line.endMs ?: wordEnd ?: nextLead,
++                inferredEnd = line.inferredEnd || (line.endMs == null && wordEnd == null && nextLead != null))
+         }.reversed()
+     }
+ 
+@@ -306,7 +312,7 @@
+     private val LrcTimeRegex = Regex("""^[ \t]*\[\d{1,3}:\d{1,2}(?:[\.:]\d{1,3})?]""", RegexOption.MULTILINE)
+     private val TtmlRootRegex = Regex("""<(?:[\w.-]+:)?tt(?:\s|>)""", RegexOption.IGNORE_CASE)
+     private val JsonRowsRegex = Regex("""^\[\s*\{""")
+-    private val JsonLyricsKeyRegex = Regex(""""(?:lines|lyrics|lrc|yrc|qrc|syncedLyrics|plainLyrics)"\s*:""")
++    private val JsonLyricsKeyRegex = Regex(""""(?:lines|lyrics|lrc|yrc|qrc|syncedLyrics|plainLyrics|events|body)"\s*:""")
+     private val LyricContentRegex = Regex("""LyricContent\s*=\s*(["'])(.*?)\1""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+     private val EntityRegex = Regex("""&(#x[0-9a-fA-F]+|#\d+|[A-Za-z]+);""")
+     private val LrcMetadataRegex = Regex("""^\[([A-Za-z][\w-]*):(.*)\]$""")
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/EchoTtmlParser.kt
+@@ -22,7 +22,24 @@
+             setEntityResolver { _, _ -> InputSource(StringReader("")) }
+         }
+         val document = builder.parse(InputSource(StringReader(text)))
+-        val rich = EchoTtmlMetadata(document.documentElement)
++        val root = document.documentElement
++        if (root.tag() == "timedtext" || root.tag() == "transcript") {
++            val transcript = root.tag() == "transcript"
++            fun seconds(e: Element, key: String) = e.attr(key).toDoubleOrNull()?.takeIf { it.isFinite() }
++                ?.let { kotlin.math.round(it * 1000).toLong() }
++            val captions = root.descendants().filter { it.tag() == (if (transcript) "text" else "p") }
++                .take(10000).mapNotNull { p ->
++                    val start = if (transcript) seconds(p, "start") else p.attr("t").toLongOrNull()
++                    val span = if (transcript) seconds(p, "dur") else p.attr("d").toLongOrNull()
++                    if (start == null || p.childNodes.length > 2000) return@mapNotNull null
++                    EchoAdditionalLyrics.segmented(start, span, List(p.childNodes.length) { i ->
++                        val node = p.childNodes.item(i)
++                        node.textContent.orEmpty() to (node as? Element)?.attr("t")?.toLongOrNull()
++                    })
++                }.toList()
++            return EchoLyrics(captions.withLineEnds(), sourceLabel = sourceLabel, format = EchoLyricsFormat.Srv)
++        }
++        val rich = EchoTtmlMetadata(root)
+         val metadata = linkedMapOf<String, String>()
+         document.documentElement.descendants().filter { it.tag() == "meta" }.forEach {
+             if (it.attr("key").isNotBlank()) metadata[it.attr("key")] = it.attr("value")
+@@ -40,7 +57,7 @@
+             }
+         }
+         val synced = lines.any { it.startMs >= 0 }
+-        val sorted = if (synced) lines.filter { it.startMs >= 0 }.withLineEnds() else lines
++        val sorted = if (synced) bindNotes(lines).withLineEnds() else lines
+         return EchoLyrics(
+             lines = sorted.map { line ->
+                 line.copy(words = line.words.mapIndexed { i, word ->
+@@ -51,6 +68,29 @@
+             sourceLabel = sourceLabel,
+             format = if (synced || lines.isEmpty()) EchoLyricsFormat.Ttml else EchoLyricsFormat.PlainText,
+         )
++    }
++
++    // Attach untimed paragraphs to a neighbour without inventing a new playback cue.
++    private fun bindNotes(lines: List<EchoLyricLine>): List<EchoLyricLine> {
++        val output = mutableListOf<EchoLyricLine>()
++        val notes = mutableListOf<String>()
++        fun wrap(line: EchoLyricLine, prefix: Boolean): EchoLyricLine {
++            if (notes.isEmpty()) return line
++            val value = notes.joinToString("\n")
++            notes.clear()
++            val text = if (prefix) "$value\n" else "\n$value"
++            val time = if (prefix) line.startMs else line.endMs ?: line.words.lastOrNull()?.endMs
++                ?: line.words.lastOrNull()?.startMs ?: line.startMs
++            val marker = EchoLyricWord(time, time, text)
++            return line.copy(text = if (prefix) text + line.text else line.text + text,
++                words = if (line.words.isEmpty()) emptyList() else if (prefix) listOf(marker) + line.words else line.words + marker)
++        }
++        for (line in lines) {
++            if (line.startMs < 0) notes += line.text
++            else output += wrap(line, true)
++        }
++        if (notes.isNotEmpty()) output[output.lastIndex] = wrap(output.last(), false)
++        return output
+     }
+ 
+     private val annotations = setOf("x-translation", "x-roman", "x-romanization")
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsClipPolicy.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsClipPolicy.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsClipPolicy.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsClipPolicy.kt
+@@ -26,13 +26,15 @@
+         }
+         val lines = lyrics.lines.asSequence().filter { line ->
+             line.startMs >= 0L && (end == null || line.startMs < end) &&
+-                (line.startMs >= start || line.endMs?.let { it > start } == true)
++                (line.startMs >= start || (!line.inferredEnd && line.endMs?.let { it > start } == true) ||
++                    line.words.any { (it.endMs ?: it.startMs) > start })
+         }.map { line ->
+             val boundedEnd = listOfNotNull(line.endMs, end).minOrNull()
+             line.copy(
+                 startMs = relative(line.startMs),
+                 endMs = boundedEnd?.let(::relative),
+                 // Preserve the text/word correspondence, including words already sung at the boundary.
++                romanizationWords = line.romanizationWords.map { word -> word.copy(startMs = relative(word.startMs), endMs = word.endMs?.let(::relative)) },
+                 words = line.words.map { word -> word.copy(startMs = relative(word.startMs), endMs = word.endMs?.let(::relative)) },
+             )
+         }.toList()
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarDiscovery.kt
+@@ -11,20 +11,21 @@
+     val translation: String? = null,
+     val romanization: String? = null,
+     val language: String? = null,
++    val translations: Map<String, String> = emptyMap(),
+ )
+ 
+ /** Pure discovery over a bounded directory snapshot; paths are relative to the audio directory. */
+ object LyricsSidecarDiscovery {
+-    private val languageTag = Regex("""[._-]([^\s._/\\-]{2,12})$""")
+-    private val romanTags = setOf("rom", "roman", "romanised", "romanization", "romanisation", "romanized", "lr", "py", "pinyin", "罗马音", "罗马字", "拼音")
+-    private val translationTags = setOf("zh", "cn", "chn", "chi", "chinese", "tw", "cht", "hant", "hans", "hk", "en", "eng", "ja", "jp", "jpn", "ko", "kr", "kor", "fr", "fra", "de", "deu", "es", "spa", "it", "ita", "pt", "por", "ru", "rus", "th", "vi", "vie", "id", "中文", "译文", "翻译", "中译", "英文", "日文", "韩文")
++    private val languageTag = Regex("""[._-]((?i:zh[-_](?:hans|hant|tw|cn|hk)|[tr])|[^\s._/\\-]{2,12})$""")
++    private val romanTags = setOf("r", "rom", "roman", "romanised", "romanization", "romanisation", "romanized", "lr", "py", "pinyin", "罗马音", "罗马字", "拼音")
++    private val translationTags = setOf("t", "zh-hans", "zh-hant", "zh-cn", "zh-hk", "zh-tw", "zh", "cn", "chn", "chi", "chinese", "tw", "cht", "hant", "hans", "hk", "en", "eng", "ja", "jp", "jpn", "ko", "kr", "kor", "fr", "fra", "de", "deu", "es", "spa", "it", "ita", "pt", "por", "ru", "rus", "th", "vi", "vie", "id", "中文", "译文", "翻译", "中译", "英文", "日文", "韩文")
+     private val separators = Regex("[\\s._-]+")
+     private fun key(value: String) = Normalizer.normalize(value, Normalizer.Form.NFC).lowercase(Locale.ROOT).replace(separators, "")
+     private fun extension(path: String) = EchoLyricsParser.fileExtensions.firstOrNull { path.endsWith(it, true) }
+ 
+     internal fun untaggedStem(stem: String): String {
+         val match = languageTag.find(stem) ?: return stem
+-        return if (match.groupValues[1].lowercase(Locale.ROOT) in romanTags + translationTags)
++        return if (match.groupValues[1].lowercase(Locale.ROOT).replace('_', '-') in romanTags + translationTags)
+             stem.substring(0, match.range.first) else stem
+     }
+ 
+@@ -48,7 +49,7 @@
+             val ext = extension(path) ?: return@mapNotNull null
+             val stem = path.substringAfterLast('/').dropLast(ext.length)
+             val match = languageTag.find(stem) ?: return@mapNotNull null
+-            val tag = match.groupValues[1].lowercase(Locale.ROOT)
++            val tag = match.groupValues[1].lowercase(Locale.ROOT).replace('_', '-')
+             val role = when (tag) { in romanTags -> "romanization"; in translationTags -> "translation"; else -> return@mapNotNull null }
+             Tagged(path, stem.substring(0, match.range.first), role, tag)
+         }
+@@ -69,9 +70,13 @@
+                 }
+                 return language(base, role, path)?.path
+             }
++            val versions = tagged.asSequence()
++                .filter { it.path != path && it.role == "translation" && it.language != "t" && key(it.base) == key(base) }
++                .sortedWith(compareBy<Tagged>({ it.path.substringBeforeLast('/', "") != path.substringBeforeLast('/', "") }, { extension(it.path) != ext }, { it.path }))
++                .distinctBy { it.language }.take(8).associate { it.language to it.path }
+             return LyricsSidecarFiles(path,
+                 if (promotedLanguage == null) companion("t", "translation") else null,
+-                companion("r", "romanization"), promotedLanguage)
++                companion("r", "romanization"), promotedLanguage, versions)
+         }
+         if (primary.isNotEmpty()) return primary.distinct().map { companions(it) }
+         val promoted = stems.firstNotNullOfOrNull { stem ->
+@@ -134,14 +139,24 @@
+         return result
+     }
+ 
+-    fun merge(primary: EchoLyrics, translated: EchoLyrics?, romanized: EchoLyrics?): EchoLyrics {
++    fun merge(primary: EchoLyrics, translated: EchoLyrics?, romanized: EchoLyrics?,
++        languages: Map<String, EchoLyrics> = emptyMap()): EchoLyrics {
++        val versions = languages.entries.take(8).associate { it.key to align(primary.lines, it.value, 350) }
++        val readings = romanized?.lines.orEmpty().filter { it.words.isNotEmpty() }.groupBy { it.text }
+         val translations = align(primary.lines, translated, 350)
+         val romanizations = align(primary.lines, romanized, 350)
+         return primary.copy(lines = primary.lines.mapIndexed { index, line ->
+             val translation = translations[index]?.takeIf(String::isNotBlank)
+             val romanization = romanizations[index]?.takeIf(String::isNotBlank)
+-            line.copy(translation = translation ?: line.translation, romanization = romanization ?: line.romanization,
+-                alternateTexts = (line.alternateTexts + listOfNotNull(
++            val localized = versions.mapNotNull { (language, rows) ->
++                rows[index]?.let { EchoLyricAlternateText("translation", it, language) }
++            }
++            val syllables = readings[romanization]?.minByOrNull { kotlin.math.abs(it.startMs - line.startMs) }
++                ?.takeIf { kotlin.math.abs(it.startMs - line.startMs) <= 350 }?.words
++            line.copy(translation = line.translation ?: translation, romanization = line.romanization ?: romanization,
++                romanizationWords = if (line.romanizationWords.isEmpty() &&
++                    (line.romanization == null || line.romanization == romanization)) syllables.orEmpty() else line.romanizationWords,
++                alternateTexts = (line.alternateTexts + localized + listOfNotNull(
+                     translation?.let { EchoLyricAlternateText("translation", it) },
+                     romanization?.let { EchoLyricAlternateText("romanization", it) },
+                 )).distinct().take(8))
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarNames.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarNames.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarNames.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsSidecarNames.kt
+@@ -5,9 +5,8 @@
+ /** Exact names win; separator-tolerant fallback must identify a single sibling. */
+ object LyricsSidecarNames {
+     internal fun lyricStem(fileName: String): String {
+-        val portable = EchoLyricsParser.portableFileExtension
+-        return if (fileName.endsWith(portable, ignoreCase = true)) fileName.dropLast(portable.length)
+-        else fileName.substringBeforeLast('.')
++        val ext = EchoLyricsParser.fileExtensions.firstOrNull { fileName.endsWith(it, ignoreCase = true) }
++        return if (ext == null) fileName.substringBeforeLast('.') else fileName.dropLast(ext.length)
+     }
+ 
+     fun candidates(fileName: String?, title: String, preferTitle: Boolean = false): List<String> =
+@@ -16,10 +15,12 @@
+             .filter { it.isNotBlank() && '/' !in it && '\\' !in it && '\u0000' !in it && it != "." && it != ".." }
+             .distinct().flatMap { base -> EchoLyricsParser.fileExtensions.map { "$base$it" } }
+ 
+-    fun isAudioSidecar(label: String?, audioFileName: String?): Boolean =
+-        label != null && audioFileName != null &&
+-            key(LyricsSidecarDiscovery.untaggedStem(lyricStem(label.substringAfterLast('/')))) in
+-                setOf(key(audioFileName.substringBeforeLast('.')), key(audioFileName))
++    fun isAudioSidecar(label: String?, audioFileName: String?): Boolean {
++        if (label == null || audioFileName == null) return false
++        val stem = lyricStem(label.substringAfterLast('/'))
++        val audio = setOf(key(audioFileName.substringBeforeLast('.')), key(audioFileName))
++        return key(stem) in audio || key(LyricsSidecarDiscovery.untaggedStem(stem)) in audio
++    }
+ 
+     fun matching(candidates: List<String>, files: Collection<String>, complete: Boolean = true): List<String> {
+         val original = files.toSet()
+diff --git a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsTiming.kt b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsTiming.kt
+--- a/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsTiming.kt
++++ b/core/lyrics/src/main/java/app/echo/android/lyrics/LyricsTiming.kt
+@@ -8,6 +8,10 @@
+         if (line.startMs < 0L) line else line.copy(
+             startMs = (line.startMs + offset).coerceAtLeast(0),
+             endMs = line.endMs?.let { (it + offset).coerceAtLeast(0) },
++            romanizationWords = line.romanizationWords.map { word -> word.copy(
++                startMs = (word.startMs + offset).coerceAtLeast(0),
++                endMs = word.endMs?.let { (it + offset).coerceAtLeast(0) },
++            ) },
+             words = line.words.map { word -> word.copy(
+                 startMs = (word.startMs + offset).coerceAtLeast(0),
+                 endMs = word.endMs?.let { (it + offset).coerceAtLeast(0) },
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueProgram.kt b/core/model/src/main/java/app/echo/android/model/library/CueProgram.kt
+new file mode 100644
+--- /dev/null
++++ b/core/model/src/main/java/app/echo/android/model/library/CueProgram.kt
+@@ -0,0 +1,39 @@
++package app.echo.android.model.library
++
++/** INDEX 00 is recorded audio. Only PREGAP and POSTGAP request extra silence. */
++data class CueProgram(
++    val beforeFrames: Int = 0,
++    val afterFrames: Int = 0,
++    val deEmphasis: Boolean = false,
++    val isrc: String = "",
++    val catalog: String = "",
++    val indices: List<Pair<Int, Long>> = emptyList(),
++) {
++    val beforeMs get() = beforeFrames * 1000L / 75
++    val afterMs get() = afterFrames * 1000L / 75
++    val needsAudio get() = beforeFrames != 0 || afterFrames != 0 || deEmphasis
++    fun fragment(): String {
++        if (this == CueProgram()) return ""
++        val steps = indices.joinToString(",") { "${it.first}:${it.second}" }
++        return "&program=$beforeFrames,$afterFrames,${if (deEmphasis) 1 else 0},$isrc,$catalog,$steps"
++    }
++
++    companion object {
++        private val code = Regex("[A-Za-z0-9-]{0,32}")
++        fun identifier(text: String) = text.takeIf(code::matches).orEmpty()
++        fun from(uri: String): CueProgram {
++            val fragment = uri.substringAfter("#echo-cue=", "").substringAfter("&program=", "")
++            if (fragment.length !in 5..3072) return CueProgram()
++            val parts = fragment.split(',')
++            if (parts.size !in 6..103) return CueProgram()
++            val pre = parts[0].toIntOrNull()?.takeIf { it in 0..270000 } ?: return CueProgram()
++            val post = parts[1].toIntOrNull()?.takeIf { it in 0..270000 } ?: return CueProgram()
++            return CueProgram(pre, post, parts[2] == "1", identifier(parts[3]), identifier(parts[4]),
++                parts.drop(5).mapNotNull {
++                    val n = it.substringBefore(':').toIntOrNull()?.takeIf { n -> n in 2..99 }
++                    val t = it.substringAfter(':').toLongOrNull()?.takeIf { t -> t in 0..604800000 }
++                    if (n != null && t != null) n to t else null
++                })
++        }
++    }
++}
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheet.kt
+@@ -19,6 +19,11 @@
+     val startUs: Long? = null,
+     val endUs: Long? = null,
+     val cdImagePcm: CueCdImagePcm? = null,
++    val year: Int? = null,
++    val genre: String? = null,
++    val composer: String? = null,
++    val disc: Int? = null,
++    val program: CueProgram = CueProgram(),
+ )
+ 
+ enum class CueCdImagePcm { LittleEndian, BigEndian }
+diff --git a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/CueSheetPolicy.kt
+@@ -42,7 +42,7 @@
+     }
+ 
+     fun cdImagePcm(contentUri: String): CueCdImagePcm? =
+-        when (TimedFragment.matchEntire(contentUri.substringAfter('#', ""))?.groupValues?.get(3)) {
++        when (TimedFragment.matchEntire(contentUri.substringAfter('#', "").substringBefore("&program="))?.groupValues?.get(3)) {
+             "le" -> CueCdImagePcm.LittleEndian
+             "be" -> CueCdImagePcm.BigEndian
+             else -> null
+@@ -51,7 +51,7 @@
+     fun playbackUri(contentUri: String): String = contentUri.substringBefore('#')
+ 
+     fun clipRangeUs(contentUri: String): CueClipRangeUs? {
+-        val match = TimedFragment.matchEntire(contentUri.substringAfter('#', "")) ?: return null
++        val match = TimedFragment.matchEntire(contentUri.substringAfter('#', "").substringBefore("&program=")) ?: return null
+         val start = match.groupValues[1].toLongOrNull() ?: return null
+         val end = match.groupValues[2].toLongOrNull() ?: return null
+         return CueClipRangeUs(start, end.takeIf { it > 0 }).takeIf { end == 0L || end > start }
+@@ -127,7 +127,7 @@
+     }
+ 
+     fun allowsLosslessReplacement(name: String): Boolean =
+-        name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in listOf("wav", "wave", "cue")
++        name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in listOf("wav", "wave", "cue") + LosslessReplacementExtensions
+ 
+     /** Same-directory references only: never silently relocate absolute or parent paths. */
+     fun localAudioName(fileName: String?): String? {
+diff --git a/core/model/src/main/java/app/echo/android/model/lyrics/EchoLyrics.kt b/core/model/src/main/java/app/echo/android/model/lyrics/EchoLyrics.kt
+--- a/core/model/src/main/java/app/echo/android/model/lyrics/EchoLyrics.kt
++++ b/core/model/src/main/java/app/echo/android/model/lyrics/EchoLyrics.kt
+@@ -29,6 +29,7 @@
+     Trc,
+     Snc,
+     Lrcx,
++    Lys, Lyl, Lqe, Ksc, Mpl2, Bcc, Json3, Srv, Lyricsfile,
+ }
+ 
+ data class EchoLyricLine(
+@@ -43,6 +44,9 @@
+     val alternateTexts: List<EchoLyricAlternateText> = emptyList(),
+     val speakerId: String? = null,
+     val kana: String? = null,
++    // A guessed end (next lead) must not carry a previous track into this one.
++    val inferredEnd: Boolean = false,
++    val romanizationWords: List<EchoLyricWord> = emptyList(),
+ )
+ 
+ /** Bounded by parsers to eight language-labelled translations/readings per line. */
+diff --git a/core/playback/build.gradle.kts b/core/playback/build.gradle.kts
+--- a/core/playback/build.gradle.kts
++++ b/core/playback/build.gradle.kts
+@@ -22,6 +22,7 @@
+                     "-DANDROID_STL=c++_static",
+                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                     "-DECHO_FFMPEG_ROOT=${ffmpegWorkDirectory.get().dir("native").asFile}",
++                    "-DECHO_CUE_INCLUDE=${rootProject.file("../packages/echo_platform/native").absolutePath}",
+                     "-DECHO_WAVPACK_ARCHIVE=${rootProject.file("../third_party/wavpack/wavpack-5.8.1.tar.xz").absolutePath}",
+                 )
+             }
+diff --git a/core/playback/consumer-rules.pro b/core/playback/consumer-rules.pro
+--- a/core/playback/consumer-rules.pro
++++ b/core/playback/consumer-rules.pro
+@@ -1,6 +1,7 @@
+ -keep class app.echo.android.playback.EchoDspNative { native <methods>; }
+ -keep class app.echo.android.playback.EchoSoundEffectNative { native <methods>; }
+ -keep class app.echo.android.playback.EchoPcEqNative { native <methods>; }
++-keep class app.echo.android.playback.EchoCueWave { native <methods>; }
+ -keep class app.echo.android.playback.EchoFfmpegDemuxer { native <methods>; }
+ -keepclassmembers class app.echo.android.playback.EchoFfmpegInput {
+     int read(java.nio.ByteBuffer, int);
+diff --git a/core/playback/src/main/cpp/CMakeLists.txt b/core/playback/src/main/cpp/CMakeLists.txt
+--- a/core/playback/src/main/cpp/CMakeLists.txt
++++ b/core/playback/src/main/cpp/CMakeLists.txt
+@@ -38,7 +38,8 @@
+ 
+ add_library(ffmpegJNI SHARED ../../../third_party/media3-ffmpeg/jni/ffmpeg_jni.cc)
+ target_sources(ffmpegJNI PRIVATE echo_usb_resample.cpp)
+-target_sources(ffmpegJNI PRIVATE echo_ffmpeg_demux.cpp echo_wavpack_correction.cpp)
++target_sources(ffmpegJNI PRIVATE echo_ffmpeg_demux.cpp echo_wavpack_correction.cpp echo_cue_wave.cpp)
++target_include_directories(ffmpegJNI PRIVATE "${ECHO_CUE_INCLUDE}")
+ target_compile_features(ffmpegJNI PRIVATE cxx_std_20)
+ target_include_directories(ffmpegJNI PRIVATE "${ffmpeg_prefix}/include" "${sound_effect_root}")
+ target_link_libraries(ffmpegJNI PRIVATE avformat avcodec swresample avutil wavpack android log)
+diff --git a/core/playback/src/main/cpp/echo_cue_wave.cpp b/core/playback/src/main/cpp/echo_cue_wave.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/cpp/echo_cue_wave.cpp
+@@ -0,0 +1,14 @@
++#include <jni.h>
++#include "CueWaveCore.hpp"
++
++extern "C" JNIEXPORT jboolean JNICALL
++Java_app_echo_android_playback_EchoCueWave_nativeRender(
++    JNIEnv*, jobject, jint input, jlong offset, jlong length, jint output, jlong startUs, jlong endUs,
++    jint before, jint after, jboolean deEmphasis, jint cd, jboolean cast) {
++    try {
++        return echo_cue::render(input, offset, length, output, startUs, endUs,
++            before, after, deEmphasis, cd, cast) ? JNI_TRUE : JNI_FALSE;
++    } catch (...) {
++        return JNI_FALSE;
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoCueWave.kt b/core/playback/src/main/java/app/echo/android/playback/EchoCueWave.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoCueWave.kt
+@@ -0,0 +1,205 @@
++package app.echo.android.playback
++
++import android.content.Context
++import android.net.Uri
++import android.os.ParcelFileDescriptor
++import android.system.Os
++import android.system.OsConstants
++import androidx.media3.common.C
++import androidx.media3.common.MediaItem
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSource
++import androidx.media3.datasource.DataSpec
++import androidx.media3.datasource.FileDataSource
++import androidx.media3.datasource.TransferListener
++import androidx.media3.decoder.ffmpeg.FfmpegLibrary
++import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
++import androidx.media3.exoplayer.source.MediaSource
++import androidx.media3.extractor.ExtractorsFactory
++import androidx.media3.extractor.wav.WavExtractor
++import app.echo.android.model.library.CueCdImagePcm
++import app.echo.android.model.library.CueProgram
++import app.echo.android.model.library.CueSheetPolicy
++import java.io.File
++import java.io.IOException
++import java.io.InterruptedIOException
++import java.security.MessageDigest
++
++/** Materialise one movement only on IO threads. Never publish a partial file or fall back to album bytes. */
++@UnstableApi
++object EchoCueWave {
++    private const val MaxSource = 1024L * 1024 * 1024
++    private const val MaxCache = 1536L * 1024 * 1024
++    private const val Reserve = 64L * 1024 * 1024
++    private val slots = Array(8) { Any() }
++
++    private external fun nativeRender(input: Int, offset: Long, length: Long, output: Int, start: Long, end: Long,
++        before: Int, after: Int, pre: Boolean, cd: Int, cast: Boolean): Boolean
++
++    fun render(context: Context, original: String, startMs: Long = 0, endMs: Long = 0, cast: Boolean = false): File {
++        val base = Uri.parse(CueSheetPolicy.playbackUri(original))
++        require(base.scheme in setOf("content", "file", "echo-cloud"))
++        val range = CueSheetPolicy.clipRangeUs(original)
++        val program = CueProgram.from(original)
++        val start = range?.startUs ?: Math.multiplyExact(startMs, 1000)
++        val end = if (range != null) range.endUs ?: 0L else Math.multiplyExact(endMs, 1000)
++        require(start >= 0 && (end == 0L || end > start) && (range != null || start > 0 || end > 0 || program.needsAudio))
++        val cd = when (CueSheetPolicy.cdImagePcm(original)) {
++            CueCdImagePcm.LittleEndian -> 1
++            CueCdImagePcm.BigEndian -> 2
++            null -> 0
++        }
++        if (!FfmpegLibrary.isAvailable()) throw IOException("FFmpeg unavailable")
++        fun decode(fd: Int, offset: Long, length: Long, stamp: String): File =
++            cached(context, "wav", "$original|$stamp|$start|$end|$cast") { file ->
++                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_TRUNCATE).use {
++                    if (!nativeRender(fd, offset, length, it.fd, start, end, program.beforeFrames, program.afterFrames,
++                            program.deEmphasis, cd, cast)) throw IOException("Unable to decode CUE movement")
++                }
++            }
++        if (base.scheme != "echo-cloud") {
++            context.contentResolver.openAssetFileDescriptor(base, "r")?.use { asset ->
++                val descriptor = asset.parcelFileDescriptor
++                val info = runCatching { Os.fstat(descriptor.fileDescriptor) }.getOrNull()
++                val physical = (info?.st_size ?: 0L) - asset.startOffset
++                val length = if (asset.declaredLength >= 0) minOf(asset.declaredLength, physical) else physical
++                if (length > 0 && info != null && OsConstants.S_ISREG(info.st_mode)) {
++                    return decode(descriptor.fd, asset.startOffset, length,
++                        "${info.st_ino}|${info.st_mtime}|${asset.startOffset}|$length")
++                }
++            }
++        }
++        val local = stage(context, base, echoRemoteAuthDataSourceFactory(context))
++        return ParcelFileDescriptor.open(local, ParcelFileDescriptor.MODE_READ_ONLY).use {
++            decode(it.fd, 0L, local.length(), "${local.name}|${local.length()}")
++        }
++    }
++
++    internal fun stage(context: Context, uri: Uri, upstream: DataSource.Factory): File {
++        val freshness = System.currentTimeMillis() / 300000
++        return cached(context, "source", "$uri|$freshness") { file ->
++            val source = upstream.createDataSource()
++            try {
++                val expected = source.open(DataSpec(uri))
++                if (expected > MaxSource || expected + Reserve > file.usableSpace) throw IOException("Image exceeds seek cache")
++                file.outputStream().buffered().use { output ->
++                    val buffer = ByteArray(128 * 1024)
++                    var total = 0L
++                    while (true) {
++                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
++                        val n = source.read(buffer, 0, buffer.size)
++                        if (n == C.RESULT_END_OF_INPUT) break
++                        total += n
++                        if (n <= 0 || total > MaxSource || (total % (4 * 1024 * 1024) < n && file.usableSpace < Reserve)) {
++                            throw IOException("Image cannot be cached")
++                        }
++                        output.write(buffer, 0, n)
++                    }
++                    if (expected >= 0 && expected != total) throw IOException("Incomplete image")
++                }
++            } finally { source.close() }
++        }
++    }
++
++    private fun cached(context: Context, extension: String, key: String, create: (File) -> Unit): File {
++        val directory = File(context.cacheDir, "cue-pcm-v1").also { it.mkdirs() }
++        val id = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
++        return synchronized(slots[id.hashCode() and 7]) {
++            val file = File(directory, "$id.$extension")
++            if (file.isFile && file.length() > 0) {
++                file.setLastModified(System.currentTimeMillis())
++                return@synchronized file
++            }
++            if (directory.usableSpace < Reserve) throw IOException("Insufficient cache space")
++            val staging = File.createTempFile("partial-", ".tmp", directory)
++            try {
++                create(staging)
++                if (staging.length() == 0L || !staging.renameTo(file)) throw IOException("Could not cache CUE movement")
++                var total = file.length()
++                val oldest = System.currentTimeMillis() - 3600000
++                directory.listFiles().orEmpty().filter { it != file }.sortedByDescending { it.lastModified() }.forEach {
++                    if (it.extension == "tmp") {
++                        if (it.lastModified() < oldest) it.delete()
++                    } else if (it.lastModified() < oldest || total + it.length() > MaxCache) it.delete()
++                    else total += it.length()
++                }
++                file
++            } finally { staging.delete() }
++        }
++    }
++}
++
++/** Preserve the original MediaItem (IDs, extras, queue recovery). Resolve PCM on Media3's loader. */
++@UnstableApi
++internal fun MediaItem.cueWaveSource(context: Context): MediaSource? {
++    val original = mediaMetadata.extras?.getString(EchoPlaybackPersistUriExtra) ?: return null
++    if (!CueSheetPolicy.isCueTrackId(mediaId) || !CueProgram.from(original).needsAudio) return null
++    val start = mediaMetadata.extras?.getLong(EchoPlaybackClipStartExtra, 0L) ?: 0L
++    val end = mediaMetadata.extras?.getLong(EchoPlaybackClipEndExtra, 0L) ?: 0L
++    val sources = DataSource.Factory {
++        val file = FileDataSource()
++        object : DataSource by file {
++            override fun open(dataSpec: DataSpec): Long {
++                val wave = EchoCueWave.render(context, original, start, end)
++                return file.open(dataSpec.buildUpon().setUri(Uri.fromFile(wave)).build())
++            }
++        }
++    }
++    return DefaultMediaSourceFactory(sources, ExtractorsFactory { arrayOf(WavExtractor()) })
++        .createMediaSource(buildUpon().setMimeType("audio/wav")
++            .setClippingConfiguration(MediaItem.ClippingConfiguration.UNSET).build())
++}
++
++/** TAK requires the end of the file. Materialise sequential providers once, then seek in the private copy. */
++@UnstableApi
++internal class SeekableTakFactory(
++    private val context: Context,
++    private val source: DataSource.Factory,
++    private val knownTak: Boolean = false,
++) : DataSource.Factory {
++    private fun isTak(uri: Uri): Boolean {
++        if (knownTak || uri.lastPathSegment?.endsWith(".tak", true) == true) return true
++        if (uri.scheme != "content") return false
++        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.substringBefore(';')
++        if (type in setOf("audio/tak", "audio/x-tak", "application/x-tak")) return true
++        if (!type.isNullOrBlank() && type != "application/octet-stream" && type != "audio/*") return false
++        return runCatching {
++            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
++                ?.use { it.moveToFirst() && it.getString(0)?.endsWith(".tak", true) == true } == true
++        }.getOrDefault(false)
++    }
++
++    override fun createDataSource(): DataSource = object : DataSource {
++        private val direct = source.createDataSource()
++        private val file = FileDataSource()
++        private var active: DataSource = direct
++        override fun addTransferListener(transferListener: TransferListener) {
++            direct.addTransferListener(transferListener)
++            file.addTransferListener(transferListener)
++        }
++        override fun getUri(): Uri? = active.uri
++        override fun read(buffer: ByteArray, offset: Int, length: Int) = active.read(buffer, offset, length)
++        override fun close() = active.close()
++        override fun open(dataSpec: DataSpec): Long {
++            val uri = dataSpec.uri
++            if (!isTak(uri)) {
++                active = direct
++                return direct.open(dataSpec)
++            }
++            val pipe = uri.scheme == "content" && runCatching {
++                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use {
++                    !OsConstants.S_ISREG(Os.fstat(it.fileDescriptor).st_mode)
++                } == true
++            }.getOrDefault(false)
++            if (!pipe) {
++                active = direct
++                val length = direct.open(dataSpec)
++                if (length != C.LENGTH_UNSET.toLong()) return length
++                direct.close()
++            }
++            val cached = EchoCueWave.stage(context, uri, source)
++            active = file
++            return file.open(dataSpec.buildUpon().setUri(Uri.fromFile(cached)).build())
++        }
++    }
++}
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoRadioMediaSourceFactory.kt
+@@ -22,7 +22,12 @@
+ /** Live radio and podcast bytes go upstream without creating an offline song cache. */
+ @UnstableApi
+ internal class EchoRadioMediaSourceFactory(context: Context) : MediaSource.Factory {
+-    private val songDataSources = echoPlaybackDataSourceFactory(context)
++    private val app = context.applicationContext
++    private val songUpstream = echoPlaybackDataSourceFactory(app)
++    private val songDataSources = SeekableTakFactory(app, songUpstream)
++    private val takSources = SeekableTakFactory(app, songUpstream, knownTak = true)
++    private fun MediaItem.isTak() = localConfiguration?.mimeType?.substringBefore(';') in
++        setOf("audio/tak", "audio/x-tak", "application/x-tak")
+     private val uncachedDataSources = echoRemoteAuthDataSourceFactory(context)
+     private val songExtractors = EchoExtractorsFactory(uncachedDataSources, context.applicationContext.contentResolver)
+     private val songs = DefaultMediaSourceFactory(songDataSources, songExtractors)
+@@ -64,14 +69,21 @@
+                 if (resolved.isHls()) deferredHls.createMediaSource(resolved) else deferredSongs.createMediaSource(resolved)
+             }
+         }
+-        else mediaItem.cueClip()?.let { clip ->
+-            DefaultMediaSourceFactory(songDataSources, EchoCueExtractorsFactory(songExtractors, clip)).also { factory ->
++        else mediaItem.cueWaveSource(app) ?: mediaItem.cueClip()?.let { clip ->
++            DefaultMediaSourceFactory(if (mediaItem.isTak()) takSources else songDataSources, EchoCueExtractorsFactory(songExtractors, clip)).also { factory ->
+                 drmProvider?.let(factory::setDrmSessionManagerProvider)
+                 errorPolicy?.let(factory::setLoadErrorHandlingPolicy)
+             // The CUE decoder/sink handles preroll and exact PCM bounds; keep the output continuous.
+             }.createMediaSource(mediaItem.buildUpon().setClippingConfiguration(
+                 mediaItem.clippingConfiguration.buildUpon().setStartsAtKeyFrame(true).build()).build())
+-        } ?: if (mediaItem.isHls()) hls.createMediaSource(mediaItem) else songs.createMediaSource(mediaItem)
++        } ?: when {
++            mediaItem.isHls() -> hls.createMediaSource(mediaItem)
++            mediaItem.isTak() -> DefaultMediaSourceFactory(takSources, songExtractors).also { factory ->
++                drmProvider?.let(factory::setDrmSessionManagerProvider)
++                errorPolicy?.let(factory::setLoadErrorHandlingPolicy)
++            }.createMediaSource(mediaItem)
++            else -> songs.createMediaSource(mediaItem)
++        }
+ 
+     override fun getSupportedTypes(): IntArray = songs.supportedTypes
+ 
+diff --git a/scripts/build-ffmpeg.py b/scripts/build-ffmpeg.py
+--- a/scripts/build-ffmpeg.py
++++ b/scripts/build-ffmpeg.py
+@@ -14,7 +14,7 @@
+ SHA256 = "d4fcb164028dd3beee5d92c0ac72e46aac6973c75ea12dc14de07bf8f407370a"
+ DECODERS = "aac,mp3,ac3,eac3,truehd,dca,vorbis,opus,amrnb,amrwb,flac,alac,ape,pcm_mulaw,pcm_alaw,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,wavpack,wmav1,wmav2,wmapro,wmalossless,pcm_s8,pcm_u8,pcm_s16be,pcm_s16le,pcm_s24be,pcm_s24le,pcm_s32be,pcm_s32le,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,adpcm_ima_qt"
+ DECODERS += ",tta,tak,dst,mpc7,mpc8,adpcm_ct,adpcm_sbpro_2,adpcm_sbpro_3,adpcm_sbpro_4,adpcm_ima_wav,adpcm_ms,aac_latm,mlp"
+-DEMUXERS = "aiff,dts,wv,asf,tta,tak,w64,wav,caf,au,sox,voc,mpc,mpc8,loas,truehd,mlp"
++DEMUXERS = "flac,ape,mp3,ogg,mov,s16le,s16be,aiff,dts,wv,asf,tta,tak,w64,wav,caf,au,sox,voc,mpc,mpc8,loas,truehd,mlp"
+ TARGETS = {
+     "armeabi-v7a": ("arm", "armv7a-linux-androideabi", ["--cpu=armv7-a", "--extra-cflags=-march=armv7-a -mfloat-abi=softfp"]),
+     "arm64-v8a": ("aarch64", "aarch64-linux-android", ["--cpu=armv8-a"]),
+@@ -94,7 +94,7 @@
+             "--disable-swscale", "--disable-postproc", "--disable-network",
+             "--disable-gpl", "--disable-nonfree", "--disable-version3",
+             "--enable-swresample", f"--enable-decoder={DECODERS}",
+-            f"--enable-demuxer={DEMUXERS}", "--enable-parser=dca,tak,aac_latm,mlp", *extra]
++            f"--enable-demuxer={DEMUXERS}", "--enable-parser=flac,mpegaudio,dca,tak,aac_latm,mlp", *extra]
+         run(configure, build, log)
+         run(["make", f"-j{jobs}"], build, log)
+         run(["make", "install-libs", "install-headers"], build, log)

@@ -49,7 +49,20 @@ void main() {
     await step();
     await tester.tap(find.text('播放'));
     await step();
-    await tester.tap(find.text('键盘快捷键'));
+
+    Future<void> toggleShortcuts() async {
+      final option = find.text('键盘快捷键');
+      await tester.scrollUntilVisible(
+        option,
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await step();
+      expect(option.hitTestable(), findsOneWidget);
+      await tester.tap(option);
+    }
+
+    await toggleShortcuts();
     await step();
     expect(settings.flag(keyboardShortcutsKey), isTrue);
 
@@ -90,7 +103,7 @@ void main() {
     await step();
 
     await shortcut(LogicalKeyboardKey.comma);
-    await tester.tap(find.text('键盘快捷键'));
+    await toggleShortcuts();
     await step();
     expect(settings.flag(keyboardShortcutsKey), isFalse);
     await shortcut(LogicalKeyboardKey.space);

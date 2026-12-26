@@ -22,6 +22,7 @@ class PlayerController extends ChangeNotifier {
     List<Track> sampleLibrary = const [],
     this.onExclusiveChanged,
     this.onLocalPlay,
+    this.outputSelection,
   }) : _sampleOutput = output,
        _sampleLibrary = sampleLibrary,
        _playback = playback {
@@ -35,6 +36,9 @@ class PlayerController extends ChangeNotifier {
 
   /// 只有主动点播才切换控制目标，队列自然换曲和后台回执不抢遥控。
   final VoidCallback? onLocalPlay;
+
+  /// Identifies a user-selected output independently of playback state updates.
+  final Object? Function()? outputSelection;
   bool? _reportedExclusive;
   StreamSubscription<LocalPlaybackSnapshot>? _subscription;
   LocalPlaybackSnapshot _native = const LocalPlaybackSnapshot();
@@ -46,6 +50,20 @@ class PlayerController extends ChangeNotifier {
   _PlaybackFailure? _commandError;
 
   bool get isNative => _playback != null;
+
+  /// Only tracks served by the phone library can be edited or shared by ID.
+  bool get isLocalLibraryTrack {
+    final id = track?.id;
+    return id != null &&
+        !isRadio &&
+        !isPodcast &&
+        _native.linkTrackId == null &&
+        _native.navidromeSong == null &&
+        !PluginSourceMedia.isPluginTrack(id) &&
+        !id.startsWith('cloud:') &&
+        !id.startsWith('incoming:');
+  }
+
   bool get exclusive => _native.exclusive;
 
   /// 刚点暂停时不再显示缓冲，让播放键立刻落到「播放」。
@@ -359,7 +377,6 @@ class PlayerController extends ChangeNotifier {
     Duration from = Duration.zero,
     Map<String, Object?>? continuation,
   }) {
-    onLocalPlay?.call();
     final tracks = queue != null && queue.contains(track) ? queue : [track];
     final sameObject = tracks.indexWhere((item) => identical(item, track));
     final selected =
@@ -384,6 +401,7 @@ class PlayerController extends ChangeNotifier {
               occurrence: occurrence,
               from: from,
             ),
+            selectPhone: true,
           ),
         );
         return;
@@ -403,10 +421,12 @@ class PlayerController extends ChangeNotifier {
             continuation: continuation,
             from: from,
           ),
+          selectPhone: true,
         ),
       );
       return;
     }
+    onLocalPlay?.call();
     _sampleNextUp.clear();
     _samplePlannedNext = null;
     _queue = tracks;
@@ -444,7 +464,6 @@ class PlayerController extends ChangeNotifier {
       );
       return;
     }
-    onLocalPlay?.call();
     final offset = entireQueue ? 0 : math.max(0, index - 50);
     final window = entireQueue
         ? tracks
@@ -459,6 +478,7 @@ class PlayerController extends ChangeNotifier {
           from: from,
           continuation: continuation,
         ),
+        selectPhone: true,
       ),
     );
   }
@@ -522,7 +542,16 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggle() {
+  /// Explicit phone actions outside the normal play queue, such as a radio or a bookmark.
+  Future<void> startLocal(Future<void> Function() play) async {
+    final request = ++_command;
+    final selection = outputSelection?.call();
+    _clearCommandError();
+    await play();
+    _selectAfterSuccess(request, selection);
+  }
+
+  void toggle({bool selectPhone = false}) {
     if (_playback case final playback?) {
       final target = !playing;
       _pendingPlaying = target;
@@ -540,11 +569,12 @@ class PlayerController extends ChangeNotifier {
             if (_pendingPlaying == target) _settlePendingPlaying();
             rethrow;
           }
-        }),
+        }, selectPhone: selectPhone),
       );
       return;
     }
     if (_track == null) return;
+    if (selectPhone) onLocalPlay?.call();
     if (_playing) {
       _anchorMs = position.inMilliseconds;
       _clock
@@ -581,13 +611,7 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final playback = _playback;
     if (playback == null) throw StateError('Local playback is unavailable');
-    onLocalPlay?.call();
-    _command++;
-    if (_commandError != null) {
-      _commandError = null;
-      notifyListeners();
-    }
-    await playback.playLinkTrack(track, from: from);
+    await startLocal(() => playback.playLinkTrack(track, from: from));
   }
 
   void rememberLinkCovers(String source, Map<String, CoverArt> covers) {
@@ -609,19 +633,15 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final playback = _playback;
     if (playback == null) throw StateError('Local playback is unavailable');
-    onLocalPlay?.call();
-    _command++;
-    if (_commandError != null) {
-      _commandError = null;
-      notifyListeners();
-    }
     final previous = _linkCovers;
     final requested = _linkCovers = {
       for (final track in tracks)
         (track.sourceKey, track.trackId): ?covers[track.trackId],
     };
     try {
-      await playback.playLinkQueue(tracks, continuation: continuation);
+      await startLocal(
+        () => playback.playLinkQueue(tracks, continuation: continuation),
+      );
     } on Object {
       if (identical(_linkCovers, requested)) _linkCovers = previous;
       rethrow;
@@ -844,6 +864,8 @@ class PlayerController extends ChangeNotifier {
         textChanged ||
         old.queueRevision != snapshot.queueRevision ||
         old.queueIndex != snapshot.queueIndex ||
+        old.playlistId != snapshot.playlistId ||
+        old.playlistMemberId != snapshot.playlistMemberId ||
         old.sleepTimerMinutes != snapshot.sleepTimerMinutes ||
         old.playing != _playing ||
         old.buffering != snapshot.buffering ||
@@ -916,14 +938,31 @@ class PlayerController extends ChangeNotifier {
     );
   }
 
-  Future<void> _run(Future<void> Function() command) async {
-    final generation = ++_command;
+  void _clearCommandError() {
     if (_commandError != null) {
       _commandError = null;
       notifyListeners();
     }
+  }
+
+  void _selectAfterSuccess(int generation, Object? selection) {
+    if (!_disposed &&
+        generation == _command &&
+        selection == outputSelection?.call()) {
+      onLocalPlay?.call();
+    }
+  }
+
+  Future<void> _run(
+    Future<void> Function() command, {
+    bool selectPhone = false,
+  }) async {
+    final generation = ++_command;
+    final selection = selectPhone ? outputSelection?.call() : null;
+    _clearCommandError();
     try {
       await command();
+      if (selectPhone) _selectAfterSuccess(generation, selection);
     } catch (error) {
       if (!_disposed && generation == _command) _reportFailure(error);
     }

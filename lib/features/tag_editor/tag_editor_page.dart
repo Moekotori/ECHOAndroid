@@ -1,8 +1,10 @@
-import 'package:flutter/services.dart';
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/frosted_header.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -136,7 +138,7 @@ class _TagEditorPageState extends State<TagEditorPage> {
   Future<void> _save() async {
     if (!_draft.canSave) return;
     FocusScope.of(context).unfocus();
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     setState(_draft.beginSave);
     var ok = false;
     try {
@@ -155,7 +157,7 @@ class _TagEditorPageState extends State<TagEditorPage> {
 
   Future<void> _changeCover() async {
     if (_draft.saving) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     final picker = widget.pickCover;
     if (picker == null) {
       _draft.changeCover((_draft.coverSeed ?? widget.track.cover.seed) + 6);
@@ -308,18 +310,32 @@ class _TagEditorPageState extends State<TagEditorPage> {
                               ),
                             ],
                           ),
-                        TagGroup(
-                          title: l.lyrics,
-                          children: [
-                            TagLyricsField(
-                              draft: _draft,
-                              accent: accent,
-                              hue: hue,
-                              duration: widget.track.duration,
-                              pickLyrics: widget.pickLyrics,
-                            ),
-                          ],
-                        ),
+                        if (_draft.target == TagWriteTarget.indexOnly &&
+                            _draft.original.extraTags.isNotEmpty)
+                          TagGroup(
+                            title: 'CUE',
+                            children: [
+                              for (final entry
+                                  in _draft.original.extraTags.entries)
+                                ListTile(
+                                  title: Text(entry.key),
+                                  subtitle: Text(entry.value.join(' · ')),
+                                ),
+                            ],
+                          ),
+                        if (_draft.target == TagWriteTarget.file)
+                          TagGroup(
+                            title: l.lyrics,
+                            children: [
+                              TagLyricsField(
+                                draft: _draft,
+                                accent: accent,
+                                hue: hue,
+                                duration: widget.track.duration,
+                                pickLyrics: widget.pickLyrics,
+                              ),
+                            ],
+                          ),
                         if (_draft.target == TagWriteTarget.file)
                           TagAdvancedFields(draft: _draft, accent: accent),
                         SizedBox(height: pad.bottom + 32),

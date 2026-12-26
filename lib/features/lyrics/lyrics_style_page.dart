@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/cover_tint.dart';
+import '../../design/morph_tabs.dart';
 import '../../design/motion.dart';
 import '../../design/page_activity.dart';
 import '../../design/press_highlight.dart';
@@ -16,11 +17,13 @@ import '../plugins/plugin_controller.dart';
 import '../settings/settings_catalog.dart';
 import '../settings/settings_controller.dart';
 import '../settings/settings_scaffold.dart';
+import 'hyperlane/hyperlane_preview.dart';
 import 'lyrics_appearance.dart';
 import 'lyrics_backdrop.dart';
 import 'lyrics_style.dart';
 import 'lyrics_surface.dart';
 import 'styles/groove_record.dart';
+import 'styles/hyperlane_style.dart';
 import 'styles/legacy_lyrics_look.dart';
 import 'styles/legacy_player_lyrics.dart';
 import 'word_effect.dart';
@@ -49,6 +52,7 @@ class LyricsStylePage extends StatefulWidget {
 class _LyricsStylePageState extends State<LyricsStylePage> with PageActivity {
   /// 所有预览共用的当前行，定时往下走，让换行动效也能看到。
   final _line = ValueNotifier(1);
+  var _group = LyricsStyleGroup.all;
   Timer? _timer;
   bool _still = true;
 
@@ -96,12 +100,13 @@ class _LyricsStylePageState extends State<LyricsStylePage> with PageActivity {
         null;
     final current = LyricsAppearance.of(settings).style.name;
     final lines = l10n.lyricsStyleSample.split('\n');
-    const styles = LyricsAppearance.styles;
+    final styles = _group.styles;
     Widget option(LyricsStyle style) => _StyleOption(
       style: style,
       label: settingValueLabel(l10n, LyricsAppearance.styleKey, style.name),
       detail: lyricsStyleDetail(l10n, style.name),
       selected: !pluginActive && style.name == current,
+      tall: _group == LyricsStyleGroup.hyperlane,
       lines: lines,
       line: _line,
       onTap: () => settings.set(LyricsAppearance.styleKey, style.name),
@@ -112,6 +117,39 @@ class _LyricsStylePageState extends State<LyricsStylePage> with PageActivity {
         title: l10n.lyricsStylePageTitle,
         onBack: () => Navigator.of(context).maybePop(),
         slivers: [
+          PinnedHeaderSliver(
+            child: Builder(
+              builder: (context) => ColoredBox(
+                color: EchoColors.of(context).bg,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  child: MorphTabs(
+                    gap: 16,
+                    index: _group.index,
+                    labels: [
+                      for (final group in LyricsStyleGroup.values)
+                        switch (group) {
+                          LyricsStyleGroup.all => l10n.all,
+                          LyricsStyleGroup.hyperlane => 'Hyperlane',
+                          LyricsStyleGroup.classic => l10n.lyricsGroupClassic,
+                          LyricsStyleGroup.themed => l10n.lyricsGroupThemed,
+                          LyricsStyleGroup.artwork => l10n.lyricsGroupArtwork,
+                        },
+                    ],
+                    onChanged: (index) {
+                      // 从长列表切换到短分类时不保留之前的行偏移。
+                      final scroll = Scrollable.of(context).position;
+                      scroll.jumpTo(scroll.minScrollExtent);
+                      setState(() => _group = LyricsStyleGroup.values[index]);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
           if (pluginActive)
             SliverToBoxAdapter(
               child: Padding(
@@ -158,6 +196,7 @@ class _StyleOption extends StatelessWidget {
     required this.label,
     required this.detail,
     required this.selected,
+    required this.tall,
     required this.lines,
     required this.line,
     required this.onTap,
@@ -167,6 +206,7 @@ class _StyleOption extends StatelessWidget {
   final String label;
   final String? detail;
   final bool selected;
+  final bool tall;
   final List<String> lines;
   final ValueNotifier<int> line;
   final VoidCallback onTap;
@@ -174,6 +214,7 @@ class _StyleOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
+    final height = tall ? 388.0 : _StylePreview.height;
     return Semantics(
       selected: selected,
       child: PressHighlight(
@@ -187,27 +228,27 @@ class _StyleOption extends StatelessWidget {
               curve: Motion.emphasized,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(19),
                 border: Border.all(
                   color: selected ? c.fg : const Color(0x00000000),
                   width: 1.5,
                 ),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(15),
                 child: Container(
                   // 发丝线描边：浅色终端预览不和页面底色糊在一起。
                   foregroundDecoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(11),
+                    borderRadius: BorderRadius.circular(15),
                     border: Border.all(color: c.line),
                   ),
                   child: AspectRatio(
-                    aspectRatio: _StylePreview.width / _StylePreview.height,
+                    aspectRatio: _StylePreview.width / height,
                     child: FittedBox(
                       fit: BoxFit.cover,
                       child: SizedBox(
                         width: _StylePreview.width,
-                        height: _StylePreview.height,
+                        height: height,
                         child: _StylePreview(
                           style: style,
                           lines: lines,
@@ -229,12 +270,12 @@ class _StyleOption extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: 15,
                         height: 1.3,
                         color: c.fg,
                         fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                            ? FontWeight.w700
+                            : FontWeight.w600,
                       ),
                     ),
                   ),
@@ -246,7 +287,11 @@ class _StyleOption extends StatelessWidget {
                   if (selected)
                     Padding(
                       padding: const EdgeInsets.only(left: 4),
-                      child: Icon(Icons.check_rounded, size: 16, color: c.fg),
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        size: 16,
+                        color: c.fg,
+                      ),
                     ),
                 ],
               ),
@@ -258,7 +303,7 @@ class _StyleOption extends StatelessWidget {
                   detail,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, height: 1.35, color: c.fg3),
+                  style: TextStyle(fontSize: 12, height: 1.45, color: c.fg2),
                 ),
               ),
           ],
@@ -326,6 +371,15 @@ class _StylePreview extends StatelessWidget {
             ?.track
             ?.cover ??
         const CoverArt(0);
+
+    if (style case HyperlaneLyrics(:final look)) {
+      return HyperlanePreview(
+        look: look,
+        cover: cover,
+        lines: lines,
+        line: line,
+      );
+    }
 
     if (style case LegacyPlayerLyrics(look: LegacyLyricsLook.grooveSpiral)) {
       final backdrop = style.backdrop.build(

@@ -1,11 +1,12 @@
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'echo_haptics.dart';
 import 'motion.dart';
+import 'single_pointer_guard.dart';
 
 /// 开关。旋钮用弹簧移动，按住时横向拉长，也可以直接拖动；轨道颜色跟着旋钮位置渐变。
 class EchoSwitch extends StatefulWidget {
@@ -51,6 +52,14 @@ class _EchoSwitchState extends State<EchoSwitch> with TickerProviderStateMixin {
     reverseDuration: const Duration(milliseconds: 260),
   );
   bool _dragging = false;
+  bool _cancelled = false;
+
+  void _abort() {
+    _cancelled = true;
+    _dragging = false;
+    _press.reverse();
+    _settle(widget.value ? 1 : 0);
+  }
 
   void _settle(double target, [double velocity = 0]) {
     if (Motion.reduced(context)) {
@@ -63,17 +72,20 @@ class _EchoSwitchState extends State<EchoSwitch> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(EchoSwitch old) {
     super.didUpdateWidget(old);
-    if (!_dragging && old.value != widget.value) {
+    if (_dragging && (widget.onChanged == null || old.value != widget.value)) {
+      _abort();
+    } else if (!_dragging && old.value != widget.value) {
       _settle(widget.value ? 1 : 0);
     }
   }
 
   void _emit(bool v) {
+    if (_cancelled || widget.onChanged == null) return;
     if (v == widget.value) {
       _settle(v ? 1 : 0);
       return;
     }
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     widget.onChanged?.call(v);
   }
 
@@ -94,46 +106,60 @@ class _EchoSwitchState extends State<EchoSwitch> with TickerProviderStateMixin {
     return Semantics(
       toggled: widget.value,
       enabled: enabled,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: enabled ? (_) => _press.forward() : null,
-        onTapCancel: () => _press.reverse(),
-        onTapUp: (_) => _press.reverse(),
-        onTap: enabled ? () => _emit(!widget.value) : null,
-        onHorizontalDragStart: enabled
-            ? (_) {
-                _dragging = true;
-                _press.forward();
-                _pos.stop();
-              }
-            : null,
-        onHorizontalDragUpdate: enabled
-            ? (d) => _pos.value = (_pos.value + d.delta.dx / travel).clamp(
-                -.05,
-                1.05,
-              )
-            : null,
-        onHorizontalDragEnd: enabled
-            ? (d) {
-                _dragging = false;
-                _press.reverse();
-                final v = d.velocity.pixelsPerSecond.dx / travel;
-                final on = v.abs() > 2 ? v > 0 : _pos.value > .5;
-                _settle(on ? 1 : 0, v);
-                _emit(on);
-              }
-            : null,
-        child: RepaintBoundary(
-          child: CustomPaint(
-            size: size,
-            painter: _SwitchPainter(
-              pos: _pos,
-              press: _press,
-              off: c.isDark ? const Color(0x29FFFFFF) : const Color(0xFFE2E2E8),
-              on: widget.activeColor,
-              knobOn: widget.activeColor.computeLuminance() > .6
-                  ? c.bg
-                  : const Color(0xFFFFFFFF),
+      child: SinglePointerGuard(
+        onBegin: () => _cancelled = false,
+        onAbort: _abort,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: enabled ? (_) => _press.forward() : null,
+          onTapCancel: () => _press.reverse(),
+          onTapUp: (_) => _press.reverse(),
+          onTap: enabled ? () => _emit(!widget.value) : null,
+          onHorizontalDragStart: enabled
+              ? (_) {
+                  if (_cancelled) return;
+                  _dragging = true;
+                  _press.forward();
+                  _pos.stop();
+                }
+              : null,
+          onHorizontalDragUpdate: enabled
+              ? (d) {
+                  if (!_dragging) return;
+                  _pos.value = (_pos.value + d.delta.dx / travel).clamp(
+                    -.05,
+                    1.05,
+                  );
+                }
+              : null,
+          onHorizontalDragEnd: enabled
+              ? (d) {
+                  if (!_dragging) return;
+                  _dragging = false;
+                  _press.reverse();
+                  final v = d.velocity.pixelsPerSecond.dx / travel;
+                  final on = v.abs() > 2 ? v > 0 : _pos.value > .5;
+                  _settle(on ? 1 : 0, v);
+                  _emit(on);
+                }
+              : null,
+          onHorizontalDragCancel: () {
+            if (_dragging) _abort();
+          },
+          child: RepaintBoundary(
+            child: CustomPaint(
+              size: size,
+              painter: _SwitchPainter(
+                pos: _pos,
+                press: _press,
+                off: c.isDark
+                    ? const Color(0x29FFFFFF)
+                    : const Color(0xFFE2E2E8),
+                on: widget.activeColor,
+                knobOn: widget.activeColor.computeLuminance() > .6
+                    ? c.bg
+                    : const Color(0xFFFFFFFF),
+              ),
             ),
           ),
         ),

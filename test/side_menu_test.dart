@@ -82,22 +82,37 @@ void main() {
 
   testWidgets('侧栏拖过半程后被取消，打开和收起都回到起点', (tester) async {
     await openMenu(tester);
-    Future<void> cancelDrag(Finder target, double dx) async {
+    Future<void> cancelDrag(
+      Finder target,
+      double dx, {
+      bool multi = false,
+    }) async {
       final finger = await tester.startGesture(tester.getCenter(target));
       for (var i = 0; i < 8; i++) {
         await finger.moveBy(Offset(dx, 0));
         await tester.pump(const Duration(milliseconds: 24));
       }
-      await finger.cancel();
+      if (multi) {
+        final second = await tester.startGesture(const Offset(28, 280));
+        await second.up();
+        await finger.up();
+      } else {
+        await finger.cancel();
+      }
       await step(tester);
       await step(tester);
     }
 
     await cancelDrag(find.text('均衡器').first, -26);
     expect(tester.getTopLeft(find.byType(SideMenu)).dx, 0);
+    await cancelDrag(find.text('均衡器').first, -26, multi: true);
+    expect(find.byType(SideMenu), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(SideMenu)).dx, 0);
     await tester.binding.handlePopRoute();
     await step(tester);
     await cancelDrag(find.byType(HomeGreeting).first, 26);
+    expect(find.byType(SideMenu), findsNothing);
+    await cancelDrag(find.byType(HomeGreeting).first, 26, multi: true);
     expect(find.byType(SideMenu), findsNothing);
     await tester.pump(const Duration(seconds: 5));
   });

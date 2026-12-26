@@ -614,7 +614,7 @@ class _AlbumShelf extends StatelessWidget {
     LibrarySource? source,
     double side,
   ) => SizedBox(
-    height: side + 64,
+    height: side + 12 + AlbumTile.captionHeight(context),
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
       clipBehavior: Clip.none,

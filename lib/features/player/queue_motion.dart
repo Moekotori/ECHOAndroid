@@ -1,10 +1,9 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../design/action_sheet.dart';
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../design/rise_swap.dart';
@@ -12,6 +11,7 @@ import '../../l10n/localization.dart';
 import '../settings/settings_controller.dart';
 import 'playback_transition.dart';
 import 'player_controller.dart';
+import 'player_settings_sheet.dart';
 
 /// 当前曲目下方的「接下来」：右侧切换下一首怎么接进来（无缝、淡入淡出、智能过渡）。
 /// 跟着当前曲目走：换歌时旧的收起、新的展开，中间的行顺滑挪位。
@@ -59,6 +59,7 @@ class _LabelRow extends StatelessWidget {
     child: SizedBox(
       height: QueueNextLabel.height - 6,
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
             child: Text(
@@ -75,7 +76,10 @@ class _LabelRow extends StatelessWidget {
           ),
           // 没接设置（单独测试队列时）就只显示标题。
           if (SettingsScope.maybeOf(context) case final settings?)
-            TransitionToggle(player: player, settings: settings),
+            Flexible(
+              flex: 3,
+              child: TransitionToggle(player: player, settings: settings),
+            ),
         ],
       ),
     ),
@@ -88,7 +92,7 @@ IconData transitionIcon(PlaybackTransition t) => switch (t) {
   PlaybackTransition.smart => Icons.auto_awesome_rounded,
 };
 
-/// 轻点轮换，长按列出三种。当前输出下不起作用时变淡并注明。
+/// 点按或长按都先展示当前组合与输出限制，明确选择后才生效。
 class TransitionToggle extends StatelessWidget {
   const TransitionToggle({
     super.key,
@@ -105,31 +109,30 @@ class TransitionToggle extends StatelessWidget {
     final s = settings;
     final t = PlaybackTransition.of(s);
     final inactive = t.inactiveFor(player, s);
-    final color = inactive ? c.fg3 : c.fg2;
-    final label = t.label(l10n);
+    // Exclusive USB can block smart mixing without blocking volume fades.
+    final fadeAvailable =
+        t == PlaybackTransition.smart &&
+        s.flag('trackFade') &&
+        !outputEffectsOff(player, s);
+    final disabled = inactive && !fadeAvailable;
+    final color = disabled ? c.fg3 : c.fg2;
+    final summary = t.summary(
+      l10n,
+      s,
+      onlySmartInactive: inactive && fadeAvailable,
+    );
+    final label = disabled ? '$summary · ${l10n.inactive}' : summary;
+    final reason = transitionRestriction(l10n, player, s);
+    void open() {
+      EchoHaptics.selectionClick(context);
+      showQueueTransitions(context);
+    }
+
     return Pressable(
       scale: .94,
-      semanticLabel: '${l10n.playbackTransitions}: $label',
-      onTap: () {
-        HapticFeedback.selectionClick();
-        t.next.apply(s);
-      },
-      onLongPress: () async {
-        HapticFeedback.selectionClick();
-        final picked = await showActionSheet<PlaybackTransition>(
-          context,
-          title: l10n.playbackTransitions,
-          rows: [
-            for (final option in PlaybackTransition.values)
-              (
-                option,
-                option == t ? Icons.check_rounded : transitionIcon(option),
-                option.label(l10n),
-              ),
-          ],
-        );
-        picked?.apply(s);
-      },
+      semanticLabel: [l10n.playbackTransitions, summary, ?reason].join(' · '),
+      onTap: open,
+      onLongPress: open,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         // 换过渡时宽度顺滑伸缩，图标和文字一起交接。
@@ -146,20 +149,23 @@ class TransitionToggle extends StatelessWidget {
                 child: Icon(transitionIcon(t), size: 15, color: color),
               ),
               const SizedBox(width: 5),
-              RiseSwap(
-                value: (t, inactive),
-                distance: 6,
-                child: Text(
-                  inactive ? '$label · ${l10n.inactive}' : label,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: color,
+              Flexible(
+                child: RiseSwap(
+                  value: label,
+                  distance: 6,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: color,
+                    ),
                   ),
                 ),
               ),
+              Icon(Icons.expand_more_rounded, size: 16, color: color),
             ],
           ),
         ),

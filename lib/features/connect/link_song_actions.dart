@@ -67,13 +67,17 @@ Future<bool> castLocalTrack(
       remote.connectedDevice?.canControlPlayback != true) {
     throw const LinkException('No computer is connected');
   }
-  if (publication.state != PhoneLibraryState.sharing) {
+  if (publication.state == PhoneLibraryState.inactive ||
+      publication.state == PhoneLibraryState.failed) {
     final l10n = context.l10n;
     final consent = await showEchoDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: Text(l10n.linkSharePhone),
-        content: Text(l10n.linkSignalToDevice(session!.currentDevice!.name)),
+        content: Text(
+          '${l10n.linkSharePhoneDetail}\n\n'
+          '${l10n.linkSignalToDevice(session!.currentDevice!.name)}',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),
@@ -81,7 +85,7 @@ Future<bool> castLocalTrack(
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.linkSharePhone),
+            child: Text(l10n.shareAndCast),
           ),
         ],
       ),
@@ -99,6 +103,16 @@ Future<bool> castLocalTrack(
   if (!context.mounted ||
       !identical(session, remote.companion) ||
       isCurrent?.call() == false) {
+    return false;
+  }
+  if (publication.state != PhoneLibraryState.sharing) {
+    final l10n = context.l10n;
+    showEchoToast(
+      context,
+      publication.state == PhoneLibraryState.needsAddress
+          ? l10n.linkShareAddressNeeded
+          : l10n.linkShareAddressChecking,
+    );
     return false;
   }
   int positionBeforeSend() {

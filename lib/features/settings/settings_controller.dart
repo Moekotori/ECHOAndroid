@@ -279,16 +279,20 @@ class SettingsController extends ChangeNotifier {
     'keepOutro': false, 'mediaModeButton': false, 'mediaStopButton': false,
     'scrollMiniLyrics': true,
     'outsideTranslation': false,
-    'miniTranslation': false,
+    'miniTranslation': false, 'centerLyrics': false,
     'estimateWordTiming': false, 'highlightRomanization': true,
     'smartTransition': false, 'trackFade': false, 'trackFadeSeconds': 1.5,
     'playPauseFade': true,
     'shuffleMode': LocalShuffleRule.avoidRecent.name, 'shuffleRecentCount': 25,
     'haptics': true,
+    // Old versions saved the default button feedback for every installation.
+    // A new gesture must be opted into independently of that saved value.
+    'swipeTrackHaptics': false,
     keyboardShortcutsKey: false,
     // 歌词
     'onlineLyrics': true, 'lyricsPriority': '内嵌歌词', 'lyricsSize': 22.0,
     'lyricsStyle': '流光',
+    'hyperlaneSpMode': 'tunnel',
     'wordHighlight': true,
     'wordEffect': 'flow',
     'translation': true,

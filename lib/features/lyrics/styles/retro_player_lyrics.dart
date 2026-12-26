@@ -105,7 +105,7 @@ class RetroPlayerLyrics extends LyricsStyle {
   @override
   Widget buildLine(BuildContext context, LyricLineState line) => switch (look) {
     RetroPlayerLook.immersive => Align(
-      alignment: Alignment.centerLeft,
+      alignment: line.centered ? Alignment.center : Alignment.centerLeft,
       child: _words(line),
     ),
     RetroPlayerLook.sleeve => Stack(
@@ -171,7 +171,9 @@ class RetroPlayerLyrics extends LyricsStyle {
             : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: line.centered
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
           children: [
             if (line.start != null || metro)
               Text(

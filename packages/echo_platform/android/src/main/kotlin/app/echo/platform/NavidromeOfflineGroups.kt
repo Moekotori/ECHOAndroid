@@ -5,6 +5,28 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** A first download is resumable. A refresh must not displace a working group with partial files. */
+internal suspend fun refreshOfflineGroup(
+    songs: List<String>,
+    hasPrevious: Boolean,
+    publish: () -> Unit,
+    fetch: suspend (String) -> Unit,
+): Int {
+    if (!hasPrevious) publish()
+    val saved = HashSet<String>()
+    for (song in songs.distinct()) {
+        try {
+            fetch(song)
+            saved.add(song)
+        } catch (failure: CloudFailure) {
+            if (failure.code != "folderMissing") throw failure
+        }
+    }
+    val ready = songs.count { it in saved }
+    if (hasPrevious && ready == songs.size) publish()
+    return ready
+}
+
 internal class NavidromeOfflineGroups(private val directory: File, private val source: String) {
     data class Group(val token: String, val kind: String, val remoteKey: String, val title: String, val songs: List<String>)
 

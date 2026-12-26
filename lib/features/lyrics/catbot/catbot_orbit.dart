@@ -36,6 +36,7 @@ class CatbotOrbit extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final d = math.min(box.maxWidth, box.maxHeight);
+      if (d <= bezel * 2) return const SizedBox.shrink();
       final r = d / 2 - bezel;
       final side = r * coverShare * 2;
       return Center(

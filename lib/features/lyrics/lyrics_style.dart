@@ -24,6 +24,7 @@ class LyricLineState {
     this.highlighted,
     this.browsing = false,
     this.singleLine = false,
+    this.centered = false,
   });
 
   final String text;
@@ -52,6 +53,7 @@ class LyricLineState {
   final bool? highlighted;
   final bool browsing;
   final bool singleLine;
+  final bool centered;
   bool get current => highlighted ?? offset == 0;
 }
 

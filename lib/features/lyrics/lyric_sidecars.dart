@@ -11,13 +11,19 @@ List<LyricLine> attachLyricSidecars(
 }) {
   if (translation.isEmpty && romanization.isEmpty) return lines;
   final translated = alignLyricCompanion(lines, translation, toleranceMs);
-  final romanized = alignLyricCompanion(lines, romanization, toleranceMs);
+  final romanized = _alignRows(lines, romanization, toleranceMs);
   return [
     for (final (index, line) in lines.indexed)
       if (translated[index] != null || romanized[index] != null)
         line.copyWith(
           translation: line.translation ?? translated[index],
-          romanization: line.romanization ?? romanized[index],
+          romanization: line.romanization ?? romanized[index]?.text,
+          romanizationWords:
+              line.romanizationWords.isEmpty &&
+                  (line.romanization == null ||
+                      line.romanization == romanized[index]?.text)
+              ? romanized[index]?.words
+              : null,
         )
       else
         line,
@@ -30,16 +36,26 @@ List<String?> alignLyricCompanion(
   List<LyricLine> companion,
   int toleranceMs,
 ) {
-  final matches = List<String?>.filled(lines.length, null);
+  return [
+    for (final row in _alignRows(lines, companion, toleranceMs)) row?.text,
+  ];
+}
+
+List<LyricLine?> _alignRows(
+  List<LyricLine> lines,
+  List<LyricLine> companion,
+  int toleranceMs,
+) {
+  final matches = List<LyricLine?>.filled(lines.length, null);
   if (companion.isEmpty) return matches;
   final lead = [
     for (final (index, line) in lines.indexed)
       if (!line.background && line.text.trim().isNotEmpty) index,
   ];
-  final timed = SplayTreeMap<int, Queue<String>>();
+  final timed = SplayTreeMap<int, Queue<LyricLine>>();
   for (final row in companion) {
     if (!row.at.isNegative && row.text.trim().isNotEmpty) {
-      (timed[row.at.inMilliseconds] ??= Queue()).add(row.text);
+      (timed[row.at.inMilliseconds] ??= Queue()).add(row);
     }
   }
   if (timed.isEmpty) {
@@ -50,12 +66,14 @@ List<String?> alignLyricCompanion(
     final target = vocals.length == companion.length ? vocals : lead;
     for (final (index, lineIndex) in target.indexed) {
       final text = companion.elementAtOrNull(index)?.text;
-      if (text?.trim().isNotEmpty == true) matches[lineIndex] = text;
+      if (text?.trim().isNotEmpty == true) {
+        matches[lineIndex] = companion[index];
+      }
     }
     return matches;
   }
 
-  String? take(int at) {
+  LyricLine? take(int at) {
     final queue = timed[at];
     if (queue == null) return null;
     final text = queue.removeFirst();

@@ -6,6 +6,7 @@ enum LocalCollectionKind {
   songs,
   albums,
   artists,
+  bands,
   folders,
   genres,
   playlists,
@@ -27,6 +28,8 @@ final class LocalCollectionEntry {
       count = row['count'] as int,
       coverId = row['coverId'] as String?,
       editable = row['editable'] == true,
+      pinned = row['pinned'] == true,
+      folder = row['folder'] as String? ?? '',
       member = switch ((row['memberId'], row['playlistRevision'])) {
         (final int id, final int revision) => (id: id, revision: revision),
         _ => null,
@@ -39,7 +42,8 @@ final class LocalCollectionEntry {
   final String id, title, subtitle;
   final String? coverId;
   final int count;
-  final bool editable;
+  final bool editable, pinned;
+  final String folder;
   final LocalMusicTrack? track;
   final LocalPlaylistMember? member;
 }
@@ -51,13 +55,14 @@ final class LocalPlaylistTarget {
       title = row['title'] as String,
       count = row['count'] as int,
       contains = row['contains'] as int?,
+      revision = row['revision'] as int?,
       coverId = row['coverId'] as String?;
 
   final String id, title;
   final int count;
 
   /// How many of the queried tracks the playlist already holds; null when unknown.
-  final int? contains;
+  final int? contains, revision;
   final String? coverId;
 }
 
@@ -87,8 +92,14 @@ final class LocalCollections {
     String? parentId,
     Map<String, Object?>? browse,
     String? groupSort,
+    String? playlistScope,
+    String? playlistFolder,
     bool descending = false,
     Map<String, Object?>? groupFilter,
+    Map<String, List<String>>? bandGroups,
+    List<String>? bandNames,
+    List<String>? bandConflicts,
+    String? afterArtist,
   }) async {
     final result = (await _methods
         .invokeMapMethod<Object?, Object?>('collection', {
@@ -99,8 +110,14 @@ final class LocalCollections {
           'parentId': parentId,
           'collectionBrowse': ?browse,
           'groupSort': ?groupSort,
+          'playlistScope': ?playlistScope,
+          'playlistFolder': ?playlistFolder,
           if (descending) 'descending': true,
           'groupFilter': ?groupFilter,
+          'bandGroups': ?bandGroups,
+          'bandNames': ?bandNames,
+          'bandConflicts': ?bandConflicts,
+          'afterArtist': ?afterArtist,
         }))!;
     return (
       total: result['total'] as int,
@@ -132,6 +149,102 @@ final class LocalCollections {
             const [])
       LocalCollectionEntry.fromMap(row),
   ];
+
+  Future<List<String>> folders() async =>
+      await _methods.invokeListMethod<String>('playlistFolders') ?? const [];
+
+  Future<List<String>> albumTracks(String id) async =>
+      await _methods.invokeListMethod<String>('playlistAlbumTracks', {
+        'albumId': id,
+      }) ??
+      const [];
+
+  Future<List<LocalCollectionEntry>> containing(String track) async => [
+    for (final item
+        in await _methods.invokeListMethod<Map>('trackPlaylists', {
+              'trackId': track,
+            }) ??
+            const <Map>[])
+      LocalCollectionEntry.fromMap(item),
+  ];
+
+  Future<List<Map>> history() async =>
+      await _methods.invokeListMethod<Map>('playlistHistory') ?? const [];
+
+  Future<String?> restore(int event, {String? name}) =>
+      _methods.invokeMethod<String>('collectionChange', {
+        'action': 'restorePlaylist',
+        'event': event,
+        'name': ?name,
+      });
+
+  Future<bool> forget(int event) async =>
+      await _methods.invokeMethod<bool>('collectionChange', {
+        'action': 'forgetPlaylist',
+        'event': event,
+      }) ==
+      true;
+
+  Future<bool> organize(String id, {String? folder, bool? pinned}) async =>
+      await _methods.invokeMethod<bool>('collectionChange', {
+        'action': 'layout',
+        'id': id,
+        'folder': ?folder,
+        'pinned': ?pinned,
+      }) ==
+      true;
+
+  Future<String?> copyView(
+    String id,
+    String name,
+    String query,
+    Map<String, Object?>? browse,
+  ) => _methods.invokeMethod<String>('collectionChange', {
+    'action': 'copyView',
+    'id': id,
+    'name': name,
+    'query': query,
+    'browse': ?browse,
+  });
+
+  Future<Map<LocalPlaylistMember, String>> selection(
+    String id,
+    String query,
+    Map<String, Object?>? browse,
+  ) async {
+    final rows = (await _methods.invokeMapMethod<String, Object?>(
+      'playlistSelection',
+      {'id': id, 'query': query, 'browse': ?browse},
+    ))!;
+    final members = (rows['memberIds'] as List).cast<int>();
+    final ids = (rows['trackIds'] as List).cast<String>();
+    final revision = rows['revision'] as int;
+    return {
+      for (final (i, key) in members.indexed)
+        (id: key, revision: revision): ids[i],
+    };
+  }
+
+  Future<int> transfer(
+    String id,
+    List<LocalPlaylistMember> members, {
+    String? target,
+    String? name,
+  }) async {
+    if (members.isEmpty ||
+        members.any((m) => m.revision != members.first.revision)) {
+      return 0;
+    }
+    return await _methods.invokeMethod<int>('collectionChange', {
+          'action': 'transfer',
+          'id': id,
+          'target': ?target,
+          'name': ?name,
+          'memberIds': [for (final m in members) m.id],
+          'revision': members.first.revision,
+        }) ??
+        0;
+  }
 
   Future<String?> copyPlaylist(String id, String name) =>
       _methods.invokeMethod<String>('copyPlaylist', {'id': id, 'name': name});
@@ -182,6 +295,33 @@ final class LocalCollections {
     return (added: result['added']!, present: 0, skipped: result['skipped']!);
   }
 
+  Future<LocalPlaylistAddResult> addFavorites(List<String> ids) async {
+    final result = (await _methods.invokeMapMethod<String, int>(
+      'collectionChange',
+      {'action': 'addFavorites', 'trackIds': ids},
+    ))!;
+    return (
+      added: result['added']!,
+      present: result['present']!,
+      skipped: result['skipped']!,
+    );
+  }
+
+  Future<LocalPlaylistAddResult> createWithTracks(
+    String name,
+    List<String> trackIds,
+  ) async {
+    final result = (await _methods.invokeMapMethod<String, int>(
+      'collectionChange',
+      {'action': 'createWithTracks', 'name': name, 'trackIds': trackIds},
+    ))!;
+    return (
+      added: result['added']!,
+      present: 0,
+      skipped: result['skipped'] ?? 0,
+    );
+  }
+
   /// Appends [trackIds] in order; tracks already in the playlist are kept once.
   Future<LocalPlaylistAddResult> addAll(
     String id,
@@ -224,10 +364,20 @@ final class LocalCollections {
   };
 
   /// Editable playlists, most recently changed first, with membership of [trackIds].
-  Future<List<LocalPlaylistTarget>> targets(List<String> trackIds) async => [
+  Future<List<LocalPlaylistTarget>> targets(
+    List<String> trackIds, {
+    String query = '',
+    int offset = 0,
+    String? exclude,
+  }) async => [
     for (final row in (await _methods.invokeListMethod<Map<Object?, Object?>>(
       'playlistTargets',
-      {'trackIds': trackIds},
+      {
+        'trackIds': trackIds,
+        if (query.isNotEmpty) 'query': query,
+        if (offset != 0) 'offset': offset,
+        'exclude': ?exclude,
+      },
     ))!)
       LocalPlaylistTarget.fromMap(row),
   ];

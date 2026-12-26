@@ -22,6 +22,16 @@ class AppPermissions {
     await _channel.invokeMethod<bool>('requestAudioAccess');
   }
 
+  /// Only meaningful after a denied request. Older hosts and interrupted
+  /// dialogs leave both recovery paths available.
+  Future<bool?> audioNeedsSettingsAfterDenial() async {
+    try {
+      return await _channel.invokeMethod<bool>('audioNeedsSettingsAfterDenial');
+    } on Exception {
+      return null;
+    }
+  }
+
   Future<void> requestNotifications() async {
     await _channel.invokeMethod<bool>('requestNotifications');
   }

@@ -66,9 +66,16 @@ class SavedLinkDevices {
   /// 读不到旧凭据时返回 null，交给正常的配对流程。
   Future<SavedLinkDevice?> move(
     SavedLinkDevice entry,
-    Uri origin, {
+    CompanionSession verified, {
     required bool Function() current,
   }) async {
+    final origin = verified.target.origin;
+    if (verified.target.previousOrigin != entry.origin ||
+        verified.currentDevice?.id != entry.deviceId ||
+        verified.currentDevice?.role != entry.role ||
+        verified.target.useSavedCredential != entry.paired) {
+      return null;
+    }
     if (entry.origin == origin) return entry;
     // 换设备、忘记电脑或新地址已被占用时，保留原有记录和授权。
     bool canMove() {
@@ -83,16 +90,9 @@ class SavedLinkDevices {
           );
     }
 
-    if (entry.paired) {
-      try {
-        final credential = await credentials.load(entry.origin);
-        if (credential == null || !canMove()) return null;
-        await credentials.save(origin, credential);
-      } on Object {
-        return null;
-      }
+    if (!canMove() || !await verified.commitRelocation(canMove) || !canMove()) {
+      return null;
     }
-    if (!canMove()) return null;
     final next = SavedLinkDevice(
       origin,
       entry.name,
@@ -109,11 +109,7 @@ class SavedLinkDevices {
     );
     if (entry.paired) {
       // 新记录已生效。旧地址清理失败也不退回已迁走的地址。
-      try {
-        await credentials.remove(entry.origin);
-      } on Exception {
-        // 原生存储不可用时保留新地址和已保存的授权。
-      }
+      credentials.remove(entry.origin).ignore();
     }
     return next;
   }

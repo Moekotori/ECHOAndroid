@@ -22,24 +22,49 @@ const echoSheetConstraints = BoxConstraints(maxWidth: 620);
 int coverGridColumns(double width, double spacing, int minimum) =>
     ((width + spacing) / (160 + spacing)).ceil().clamp(minimum, 8);
 
-SliverGridDelegate artworkGridDelegate(
-  BuildContext context, {
+/// 竖屏每列尽量保留七个标题字的宽度，窄屏大字时从三列降为两列。
+/// 封面下方按实际字号补足高度，避免相邻两行卡片重叠。
+Widget artworkGrid({
   required double mainAxisSpacing,
   required double crossAxisSpacing,
   required double childAspectRatio,
-}) => useLandscapeLayout(context)
-    ? SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 160,
-        mainAxisSpacing: mainAxisSpacing,
-        crossAxisSpacing: crossAxisSpacing,
-        childAspectRatio: childAspectRatio,
-      )
-    : SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: mainAxisSpacing,
-        crossAxisSpacing: crossAxisSpacing,
-        childAspectRatio: childAspectRatio,
-      );
+  required double captionHeight,
+  required SliverChildDelegate delegate,
+}) => SliverLayoutBuilder(
+  builder: (context, constraints) {
+    final wide = useLandscapeLayout(context);
+    final minWidth = MediaQuery.textScalerOf(context).scale(13.5) * 7;
+    final columns =
+        ((constraints.crossAxisExtent + crossAxisSpacing) /
+                (minWidth + crossAxisSpacing))
+            .floor()
+            .clamp(2, 3);
+    SliverGridDelegate grid([double? extent]) => wide
+        ? SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 160,
+            mainAxisSpacing: mainAxisSpacing,
+            crossAxisSpacing: crossAxisSpacing,
+            childAspectRatio: childAspectRatio,
+            mainAxisExtent: extent,
+          )
+        : SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: mainAxisSpacing,
+            crossAxisSpacing: crossAxisSpacing,
+            childAspectRatio: childAspectRatio,
+            mainAxisExtent: extent,
+          );
+    final original = grid();
+    final tile = original.getLayout(constraints).getGeometryForChildIndex(0);
+    final minHeight = tile.crossAxisExtent + captionHeight;
+    return SliverGrid(
+      gridDelegate: tile.mainAxisExtent < minHeight
+          ? grid(minHeight)
+          : original,
+      delegate: delegate,
+    );
+  },
+);
 
 /// 平板横排里每项的宽度：项目放得下时平分整行，放不下时按最小宽度排，可横滑。
 double fillRowExtent(

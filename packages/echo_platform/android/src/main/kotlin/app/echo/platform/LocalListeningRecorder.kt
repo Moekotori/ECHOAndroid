@@ -7,6 +7,7 @@ import app.echo.android.data.ListeningHistoryListen
 import app.echo.android.data.ListeningHistoryPolicy
 import app.echo.android.data.ListeningHistoryRepository
 import app.echo.android.playback.EchoPlaybackProcessRuntime
+import app.echo.android.playback.EchoPlaybackSurfaceSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,20 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal data class ListenProgress(val changed: Boolean, val heard: Long, val startedAt: Long?)
+
+/** A seek changes position, while a replay changes occurrence even when both media IDs are equal. */
+internal fun EchoPlaybackSurfaceSnapshot.listenProgress(
+    next: EchoPlaybackSurfaceSnapshot, heard: Long, elapsed: Long,
+): ListenProgress {
+    val changed = mediaId != next.mediaId || listen?.occurrence != next.listen?.occurrence
+    val sample = if (changed) next.finishedListen?.takeIf { it.occurrence == listen?.occurrence } else next.listen
+    val actual = sample?.takeIf { it.startedAtEpochSeconds > 0L }
+    val fallback = heard + if (isPlaying) elapsed.coerceIn(0L, 6_000L) else 0L
+    return ListenProgress(changed, actual?.playedMs ?: fallback,
+        actual?.takeIf { listen?.startedAtEpochSeconds == 0L }?.startedAtEpochSeconds?.times(1000))
+}
 
 /** Records actual listening time from the same native player used in the background. */
 internal class LocalListeningRecorder(
@@ -54,9 +69,11 @@ internal class LocalListeningRecorder(
             for (ignored in states) {
                 val next = EchoPlaybackProcessRuntime.surface.value
                 val now = SystemClock.elapsedRealtime()
-                if (last.isPlaying) heard += (now - lastTick).coerceIn(0L, 6_000L)
                 val id = last.mediaId
                 val navidrome = NavidromeMedia.from(last.playUri)
+                val progress = last.listenProgress(next, heard, now - lastTick)
+                heard = progress.heard
+                if (event == 0L && saved == 0L) startedAt = progress.startedAt ?: startedAt
                 try {
                     if (navidrome != null) {
                         if (last.isPlaying && !reportedPlaying) {
@@ -75,7 +92,7 @@ internal class LocalListeningRecorder(
                         )).also { if (it > 0) library.recordPlayback(id) }
                         saved = heard
                     } else if (event > 0 && heard > saved &&
-                        (next.mediaId != id || !next.isPlaying || heard - saved >= 10_000L)) {
+                        (progress.changed || !next.isPlaying || heard - saved >= 10_000L)) {
                         history.updateListenedMs(event, heard)
                         saved = heard
                     }
@@ -84,9 +101,7 @@ internal class LocalListeningRecorder(
                 } catch (error: Exception) {
                     android.util.Log.w("EchoListeningHistory", "Could not save playback history", error)
                 }
-                val replayed = navidrome != null && last.durationMs > 4_000 &&
-                    last.positionMs >= last.durationMs - 3_000 && next.positionMs < 2_000
-                if (id != next.mediaId || replayed) {
+                if (progress.changed) {
                     startedAt = System.currentTimeMillis()
                     heard = 0
                     saved = 0

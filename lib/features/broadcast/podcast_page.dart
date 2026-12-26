@@ -48,6 +48,13 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
   bool _searchFailed = false;
   List<PodcastDirectoryShow>? _top;
   bool _topFailed = false;
+  bool _adding = false;
+
+  bool get _isLink => isBroadcastLink(_query);
+
+  PodcastFeed? get _existingLink => _isLink
+      ? feeds?.where((feed) => feed.url.trim() == _query).firstOrNull
+      : null;
 
   @override
   BroadcastLibrary get podcastLibrary => widget.library;
@@ -55,7 +62,12 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
   @override
   void initState() {
     super.initState();
-    _search.text = _memory?.read<String>('${widget.memoryKey}/query') ?? '';
+    final last = _memory?.read<String>('${widget.memoryKey}/query') ?? '';
+    if (isBroadcastLink(last)) {
+      _memory?.write('${widget.memoryKey}/query', null);
+    } else {
+      _search.text = last;
+    }
     loadFeeds();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -86,19 +98,18 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
   }
 
   void _changed(String value) {
-    _memory?.write('${widget.memoryKey}/query', value.trim());
     _delay?.cancel();
+    _searchGeneration++;
     final query = value.trim();
+    final link = isBroadcastLink(query);
+    _memory?.write('${widget.memoryKey}/query', link ? null : query);
     setState(() {
       _query = query;
       _results = null;
       _searchFailed = false;
-      _searching = query.length >= 2;
+      _searching = !link && query.length >= 2;
     });
-    if (query.length < 2) {
-      _searchGeneration++;
-      return;
-    }
+    if (!_searching) return;
     _delay = Timer(const Duration(milliseconds: 350), () => _searchFor(query));
   }
 
@@ -108,11 +119,11 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
     final generation = ++_searchGeneration;
     setState(() {
       _query = query;
-      _searching = query.length >= 2;
+      _searching = query.length >= 2 && !isBroadcastLink(query);
       _searchFailed = false;
       _results = null;
     });
-    if (query.length < 2) return;
+    if (!_searching) return;
     try {
       final results = await widget.library.searchPodcasts(
         query,
@@ -134,20 +145,41 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
 
   /// 打开订阅弹层，成功后进入该节目。
   Future<void> add() async {
-    PodcastFeed? added;
-    await showBroadcastInput(
-      context,
-      title: context.l10n.subscribeToPodcast,
-      addressLabel: context.l10n.podcastAddressLabel,
-      submitLabel: context.l10n.subscribe,
-      errorMessage: context.l10n.podcastReadError,
-      checkAddress: (address) => podcastAddressProblem(context.l10n, address),
-      describeError: (error) => podcastSubscribeMessage(context.l10n, error),
-      submit: (_, url) async => added = await widget.library.subscribe(url),
-    );
-    if (!mounted || added == null) return;
-    await loadFeeds();
-    await openFeed(added!);
+    if (_adding) return;
+    _adding = true;
+    final l = context.l10n;
+    final link = _isLink ? _query : '';
+    try {
+      final existing = _existingLink;
+      if (existing != null) {
+        await openFeed(existing);
+        return;
+      }
+      PodcastFeed? added;
+      final confirmed = await showBroadcastInput(
+        context,
+        title: l.subscribeToPodcast,
+        addressLabel: l.podcastAddressLabel,
+        initialAddress: link,
+        submitLabel: l.subscribe,
+        errorMessage: l.podcastReadError,
+        checkAddress: (address) => podcastAddressProblem(l, address),
+        describeError: (error) => podcastSubscribeMessage(l, error),
+        submit: (_, url) async => added = await widget.library.subscribe(url),
+      );
+      if (!mounted || confirmed != true || added == null) return;
+      if (link.isNotEmpty && link == _query) {
+        _search.clear();
+        _changed('');
+        FocusScope.of(context).unfocus();
+      }
+      await loadFeeds();
+      if (mounted && ModalRoute.isCurrentOf(context) != false) {
+        await openFeed(added!);
+      }
+    } finally {
+      _adding = false;
+    }
   }
 
   Future<void> _browse(PodcastCategory category) async {
@@ -232,7 +264,7 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
     },
   );
 
-  /// 热门推荐：横排封面卡，点一张订阅并进入节目。
+  /// 热门推荐：点封面查看节目，未订阅时先展示订阅操作。
   Widget _recommended() {
     final top = _top;
     if (_topFailed) {
@@ -278,10 +310,11 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
     );
   }
 
-  Widget _searchResults() => Swap(
+  Widget _searchResults(List<PodcastDirectoryShow>? results) => Swap(
+    key: ValueKey(_query),
     resize: true,
     alignment: Alignment.topCenter,
-    child: switch (_results) {
+    child: switch (results) {
       _ when _searching => _spinner('searching'),
       _ when _searchFailed => BroadcastFeedback(
         context.l10n.podcastDirectoryUnavailable,
@@ -318,6 +351,7 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
     final c = EchoColors.of(context);
     final list = feeds;
     final term = _query.toLowerCase();
+    final link = _isLink;
     final matches = [
       for (final feed in list ?? const <PodcastFeed>[])
         if (term.isEmpty ||
@@ -325,10 +359,24 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
             feed.author.toLowerCase().contains(term))
           feed,
     ];
+    final urls = {
+      for (final feed in matches)
+        if (feed.url.isNotEmpty) podcastUrlKey(feed.url),
+    };
+    final remaining = _results
+        ?.where(
+          (show) =>
+              show.feedUrl.isEmpty ||
+              !urls.contains(podcastUrlKey(show.feedUrl)),
+        )
+        .toList();
     _position.restore(
       context,
-      '${widget.memoryKey}/${Uri.encodeComponent(term)}',
-      ready: list != null,
+      link
+          ? '${widget.memoryKey}/link'
+          : '${widget.memoryKey}/${Uri.encodeComponent(term)}',
+      ready: list != null && !_searching,
+      persist: !link,
     );
     return ListView(
       controller: _position.controller,
@@ -344,20 +392,37 @@ class PodcastPageState extends State<PodcastPage> with PodcastSubscribing {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: EchoSearchField(
             controller: _search,
-            hint: l10n.searchPodcasts,
+            hint: l10n.podcastSearchHint,
             onChanged: _changed,
-            onSubmitted: _searchFor,
+            onSubmitted: (value) {
+              if (_isLink) {
+                unawaited(add());
+              } else if (_delay?.isActive == true || _searchFailed) {
+                unawaited(_searchFor(value));
+              }
+            },
           ),
         ),
         if (feedsFailed)
           BroadcastFeedback(l10n.podcastSubscriptionsError, onRetry: loadFeeds),
-        if (_query.isNotEmpty) ...[
+        if (link)
+          BroadcastLinkAction(
+            label: _existingLink == null
+                ? l10n.podcastLink
+                : l10n.podcastOpenExisting,
+            onTap: add,
+          )
+        else if (_query.isNotEmpty) ...[
           if (matches.isNotEmpty) ...[
             _heading(l10n.mySubscriptions, top: 24),
             _grid(matches),
           ],
-          _heading(l10n.searchResults, top: matches.isEmpty ? 24 : 30),
-          _searchResults(),
+          if (_query.length < 2)
+            BroadcastFeedback(l10n.podcastMoreLetters)
+          else if (matches.isEmpty || remaining?.isEmpty != true) ...[
+            _heading(l10n.searchResults, top: matches.isEmpty ? 24 : 30),
+            _searchResults(remaining),
+          ],
         ] else ...[
           if (matches.isNotEmpty) ...[
             _heading(

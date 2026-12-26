@@ -17,25 +17,57 @@ List<PlaybackParametricBand> parametricEqualizerBands(SettingsController s) =>
 List<PlaybackParametricBand> peqBandsOf(SettingsController s) =>
     parseParametricEqualizer(s.text('peqBands')) ?? const [];
 
-/// One filter per line, using the Equalizer APO abbreviations for gain filters.
-List<PlaybackParametricBand>? parseParametricEqualizer(String text) {
-  if (text.length > 2048) return null;
+const peqTextLimit = 2048;
+
+enum PeqInputProblem { length, count, fields, type, frequency, gain, quality }
+
+/// 每行一个滤波器。编辑时复用播放侧的校验，按原文返回行号和错误字段的选区。
+List<PlaybackParametricBand>? parseParametricEqualizer(
+  String text, {
+  void Function(PeqInputProblem problem, int line, int start, int end)?
+  onInvalid,
+}) {
+  if (text.length > peqTextLimit) {
+    onInvalid?.call(PeqInputProblem.length, 1, peqTextLimit, text.length);
+    return null;
+  }
   final bands = <PlaybackParametricBand>[];
-  for (final raw in text.split('\n')) {
+  var offset = 0;
+  for (final (index, raw) in text.split('\n').indexed) {
+    final start = offset;
+    offset += raw.length + 1;
     final line = raw.trim();
     if (line.isEmpty) continue;
     final fields = line.split(RegExp(r'\s+'));
-    if (fields.length != 4 || bands.length == peqMaxFilters) return null;
+    List<PlaybackParametricBand>? fail(PeqInputProblem problem, [int? field]) {
+      if (onInvalid != null) {
+        final token = field == null
+            ? null
+            : RegExp(r'\S+').allMatches(raw).elementAt(field);
+        onInvalid(
+          problem,
+          index + 1,
+          start + (token?.start ?? 0),
+          start + (token?.end ?? raw.length),
+        );
+      }
+      return null;
+    }
+
+    if (bands.length == peqMaxFilters) return fail(PeqInputProblem.count);
+    if (fields.length != 4) return fail(PeqInputProblem.fields);
     final type = fields[0].toUpperCase();
     final frequency = double.tryParse(fields[1]);
     final gain = double.tryParse(fields[2]);
     final q = double.tryParse(fields[3]);
-    if (!const {'PK', 'LS', 'HS'}.contains(type) ||
-        !_inRange(frequency, 20, 20000) ||
-        !_inRange(gain, -12, 12) ||
-        !_inRange(q, .1, 12)) {
-      return null;
+    if (!const {'PK', 'LS', 'HS'}.contains(type)) {
+      return fail(PeqInputProblem.type, 0);
     }
+    if (!_inRange(frequency, 20, 20000)) {
+      return fail(PeqInputProblem.frequency, 1);
+    }
+    if (!_inRange(gain, -12, 12)) return fail(PeqInputProblem.gain, 2);
+    if (!_inRange(q, .1, 12)) return fail(PeqInputProblem.quality, 3);
     bands.add((type: type, frequencyHz: frequency!, gainDb: gain!, q: q!));
   }
   return bands.isEmpty ? null : bands;

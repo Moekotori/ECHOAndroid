@@ -14,6 +14,7 @@ import '../design/colors.dart';
 import '../design/cover_tint.dart';
 import '../design/glass.dart';
 import '../design/motion.dart';
+import '../design/motion_transform.dart';
 import '../design/page_surface.dart';
 import '../design/toast.dart';
 import '../features/backdrop/app_background.dart';
@@ -27,7 +28,7 @@ import '../features/home/side_menu.dart';
 import '../features/connect/hub/link_directory.dart';
 import '../features/library/album_page.dart';
 import '../features/library/catalog_playlist_actions.dart';
-import '../features/library/device_playlist_actions.dart';
+import '../features/library/playing_playlist.dart';
 import '../features/library/device_album_catalog.dart';
 import '../features/library/device_library_page.dart';
 import '../features/library/device_library_sources.dart';
@@ -232,10 +233,10 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  /// 播放页「加入歌单」：本机播放写 Room 歌单，样例模式写样例曲库里收录该曲的来源。
+  /// 歌单写入归属曲目所在的资料库。
   Future<void> _addToPlaylist(BuildContext context, Track track) async {
     if (PlayerScope.read(context).isNative) {
-      await chooseDevicePlaylist(context, [track.id]);
+      await addPlayingTrack(context, track.id, ios: widget.iosAudioFiles);
       return;
     }
     if (widget.catalog case final catalog?) {
@@ -1319,12 +1320,9 @@ class _TabPaneState extends State<_TabPane>
       ignoring: !widget.active,
       child: FadeTransition(
         opacity: _v,
-        child: AnimatedBuilder(
-          animation: _v,
-          builder: (context, child) => Transform.translate(
-            offset: Offset(0, 10 * (1 - _v.value)),
-            child: child,
-          ),
+        child: MotionTransform.slideY(
+          progress: _v,
+          map: (value) => 10 * (1 - value),
           child: TickerMode(
             enabled: widget.active,
             child: RepaintBoundary(child: widget.child),

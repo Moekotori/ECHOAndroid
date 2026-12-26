@@ -11,6 +11,7 @@ import '../player/player_controller.dart';
 import '../player/player_options.dart';
 import 'output_info.dart';
 import 'output_sound_profiles.dart';
+import 'preset_name_sheet.dart';
 import 'settings_controller.dart';
 import 'settings_rows.dart';
 import 'sound_audition_sheet.dart';
@@ -45,6 +46,11 @@ class _SoundSchemesSheet extends StatelessWidget {
       context,
       title: context.l10n.soundSchemeSave,
       initial: '',
+      suggestion: nextPresetName(
+        context.l10n.soundSchemes,
+        OutputSoundProfiles(SettingsScope.read(context)).names,
+      ),
+      invalidMessage: context.l10n.soundSchemeTaken,
       accepts: (name) => !OutputSoundProfiles(
         SettingsScope.read(context),
       ).names.contains(name),
@@ -75,6 +81,7 @@ class _SoundSchemesSheet extends StatelessWidget {
         context,
         title: l.rename,
         initial: name,
+        invalidMessage: context.l10n.soundSchemeTaken,
         accepts: (name) => !OutputSoundProfiles(
           SettingsScope.read(context),
         ).names.contains(name),

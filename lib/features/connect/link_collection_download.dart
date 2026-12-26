@@ -50,6 +50,7 @@ planCollectionDownload({
       );
       for (final row in results.entries) {
         if (!row.canPlay ||
+            !row.canDownload ||
             normalize(row.title) != normalize(title) ||
             normalize(row.metadata['artist']) != normalize(track['artist']) ||
             (album.isNotEmpty && normalize(row.metadata['album']) != album) ||

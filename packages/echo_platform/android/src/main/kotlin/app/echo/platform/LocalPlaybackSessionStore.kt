@@ -83,7 +83,7 @@ internal class LocalPlaybackSessionStore(
 
     /** A transient grant might still be valid in this process; check actual read access. */
     private fun canReadIncomingAudio(source: String): Boolean = try {
-        val uri = Uri.parse(source)
+        val uri = Uri.parse(app.echo.android.model.library.CueSheetPolicy.playbackUri(source))
         when (uri.scheme) {
             "content" -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
             "file" -> uri.path?.let(::File)?.let { it.isFile && it.canRead() } ?: false

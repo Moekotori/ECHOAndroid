@@ -51,6 +51,8 @@ class SheetFrame extends StatelessWidget {
     this.note,
     this.leading,
     this.action,
+    this.footer,
+    this.compact = false,
     required this.children,
   });
 
@@ -63,6 +65,10 @@ class SheetFrame extends StatelessWidget {
 
   /// 标题行右侧的小按钮，例如「新建」。
   final Widget? action;
+
+  /// 输入弹层固定底部操作，内容独立滚动。高度不足时省去标题和拖动条。
+  final bool compact;
+  final Widget? footer;
   final List<Widget> children;
 
   @override
@@ -72,7 +78,7 @@ class SheetFrame extends StatelessWidget {
     // 弹层贴满屏幕两侧和底边，只露出上方两个圆角。玻璃面只支持四角同半径，
     // 所以把整块面板往下推出一个半径，下方两个圆角落在屏幕外。
     return Transform.translate(
-      offset: const Offset(0, _radius),
+      offset: Offset(0, compact ? 0 : _radius),
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(_radius),
@@ -91,126 +97,158 @@ class SheetFrame extends StatelessWidget {
           clip: true,
           child: Padding(
             padding: EdgeInsets.only(
-              top: 10,
-              bottom: 12 + pad.bottom + _radius,
+              top: compact ? 6 : 10,
+              bottom: pad.bottom + (compact ? 4 : 12 + _radius),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: _SheetBody(
+              footer: footer,
               children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: c.hair,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                if (leading case final leading?) ...[
-                  Padding(
-                    padding: EdgeInsets.only(
-                      left: 20,
-                      right: action == null ? 24 : 12,
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox.square(dimension: 46, child: leading),
-                        const SizedBox(width: 13),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              RiseSwap(
-                                value: title,
-                                child: Text(
-                                  title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    height: 22 / 16,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -.1,
-                                    color: c.fg,
-                                  ),
-                                ),
-                              ),
-                              if (note case final note?)
-                                Text(
-                                  note,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    height: 18 / 12.5,
-                                    color: c.fg2,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        ?action,
-                      ],
+                if (!compact) ...[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: c.hair,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Container(
-                    height: .5,
-                    margin: const EdgeInsets.symmetric(horizontal: 20),
-                    color: c.line,
-                  ),
-                  const SizedBox(height: 6),
-                  ...children,
-                ] else ...[
-                  Padding(
-                    padding: EdgeInsets.only(
-                      left: 24,
-                      right: action == null ? 24 : 12,
+                  if (leading case final leading?) ...[
+                    Padding(
+                      padding: EdgeInsets.only(
+                        left: 20,
+                        right: action == null ? 24 : 12,
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox.square(dimension: 46, child: leading),
+                          const SizedBox(width: 13),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                RiseSwap(
+                                  value: title,
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      height: 22 / 16,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: -.1,
+                                      color: c.fg,
+                                    ),
+                                  ),
+                                ),
+                                if (note case final note?)
+                                  Text(
+                                    note,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      height: 18 / 12.5,
+                                      color: c.fg2,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          ?action,
+                        ],
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        // 同一弹层里换模式（例如进入导出）时标题升入替换。
-                        Expanded(
-                          child: RiseSwap(
-                            value: title,
-                            child: Text(
-                              title,
-                              style: TextStyle(
-                                fontSize: 17,
-                                height: 24 / 17,
-                                fontWeight: FontWeight.w600,
-                                color: c.fg,
+                    const SizedBox(height: 14),
+                    Container(
+                      height: .5,
+                      margin: const EdgeInsets.symmetric(horizontal: 20),
+                      color: c.line,
+                    ),
+                    const SizedBox(height: 6),
+                  ] else ...[
+                    Padding(
+                      padding: EdgeInsets.only(
+                        left: 24,
+                        right: action == null ? 24 : 12,
+                      ),
+                      child: Row(
+                        children: [
+                          // 同一弹层里换模式（例如进入导出）时标题升入替换。
+                          Expanded(
+                            child: RiseSwap(
+                              value: title,
+                              child: Text(
+                                title,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  height: 24 / 17,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.fg,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        ?action,
-                      ],
-                    ),
-                  ),
-                  if (note case final note?)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
-                      child: Text(
-                        note,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 18 / 13,
-                          color: c.fg2,
-                        ),
+                          ?action,
+                        ],
                       ),
                     ),
-                  const SizedBox(height: 10),
-                  ...children,
+                    if (note case final note?)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
+                        child: Text(
+                          note,
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 18 / 13,
+                            color: c.fg2,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                  ],
                 ],
+                ...children,
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SheetBody extends StatelessWidget {
+  const _SheetBody({required this.children, required this.footer});
+  final List<Widget> children;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+    final actions = footer;
+    if (actions == null) return body;
+    return LayoutBuilder(
+      builder: (context, box) {
+        // 横屏弹出键盘或分屏时，给编辑区保留空间。切换尺寸时保持输入框和焦点。
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(child: SingleChildScrollView(primary: false, child: body)),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: box.maxHeight * .55),
+              child: SingleChildScrollView(primary: false, child: actions),
+            ),
+          ],
+        );
+      },
     );
   }
 }

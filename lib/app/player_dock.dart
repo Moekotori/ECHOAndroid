@@ -1,10 +1,11 @@
 import 'package:flutter/physics.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
+import '../design/echo_haptics.dart';
 import '../design/motion.dart';
 import '../design/pressable.dart';
+import '../design/single_pointer_guard.dart';
 import '../features/player/mini_player.dart';
 import 'nav_bar.dart';
 import '../l10n/localization.dart';
@@ -111,7 +112,7 @@ class _PlayerDockState extends State<PlayerDock>
 
   void _set(bool collapsed, [double velocity = 0]) {
     widget.onManualFold?.call();
-    if (widget.collapsed.value != collapsed) HapticFeedback.selectionClick();
+    if (widget.collapsed.value != collapsed) EchoHaptics.selectionClick(context);
     widget.collapsed.value = collapsed;
     _sync(velocity);
   }
@@ -183,9 +184,9 @@ class _PlayerDockState extends State<PlayerDock>
     final nav = widget.nav(
       DockFoldButton(collapsed: false, onTap: () => _set(true)),
     );
-    return Listener(
-      onPointerDown: (_) => _cancelled = false,
-      onPointerCancel: (_) => _cancelled = true,
+    return SinglePointerGuard(
+      onBegin: () => _cancelled = false,
+      onAbort: () => _cancelled = true,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onVerticalDragStart: _start,

@@ -46,6 +46,7 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
   int _generation = 0;
   int _offset = 0;
   bool _busy = false;
+  String? _queueRevision;
   bool get _queue => widget.view == NavidromeAccountView.queue;
   bool get _bookmarks => widget.view == NavidromeAccountView.bookmarks;
   bool get _radio => widget.view == NavidromeAccountView.radio;
@@ -53,6 +54,7 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
 
   Future<NavidromeAccountData> _load(int offset) async {
     final generation = ++_generation;
+    if (_queue) _queueRevision = null;
     final data = await widget.library.account(
       widget.source,
       widget.view,
@@ -61,6 +63,9 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
     if (mounted && generation == _generation) {
       if (offset == 0) _rows.clear();
       _rows.addAll(data.rows);
+      if (_queue && data.revision?.isNotEmpty == true) {
+        setState(() => _queueRevision = data.revision);
+      }
     }
     return data;
   }
@@ -118,6 +123,7 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
       continuation: start + limit < rows.length || next != null
           ? {
               'view': widget.view.name,
+              if (_queue) 'revision': ?_queueRevision,
               'cursor': start + limit < rows.length ? start + limit : next,
             }
           : null,
@@ -125,6 +131,9 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
   }
 
   Future<void> _saveQueue() async {
+    final revision = _queueRevision;
+    final generation = _generation;
+    if (_busy || revision == null) return;
     if (_rows.length > NavidromeLibrary.playbackQueueLimit) {
       final l10n = context.l10n;
       final confirmed = await showEchoDialog<bool>(
@@ -146,9 +155,18 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
       );
       if (!mounted || confirmed != true) return;
     }
+    if (!mounted || generation != _generation || revision != _queueRevision) {
+      return;
+    }
     await _run(() async {
-      await widget.library.savePlayingQueue(widget.source);
-      if (mounted) _reload();
+      try {
+        await widget.library.savePlayingQueue(
+          widget.source,
+          revision: revision,
+        );
+      } finally {
+        if (mounted) _reload();
+      }
     });
   }
 
@@ -234,16 +252,15 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
   }
 
   Future<void> _playRadio(NavidromeRow row) => _run(() async {
-    context
-        .getInheritedWidgetOfExactType<ConnectedDevice>()
-        ?.controller
-        ?.setRemoteMode(false);
     final broadcasts = BroadcastLibrary.device;
-    await broadcasts?.playRadio(
-      BroadcastStation(
-        id: '${widget.source}:${row.key}',
-        name: row.name,
-        url: row.stream,
+    if (broadcasts == null) return;
+    await PlayerScope.read(context).startLocal(
+      () => broadcasts.playRadio(
+        BroadcastStation(
+          id: '${widget.source}:${row.key}',
+          name: row.name,
+          url: row.stream,
+        ),
       ),
     );
   });
@@ -320,7 +337,7 @@ class _NavidromeAccountPageState extends State<NavidromeAccountPage> {
             IconButton(
               tooltip: _queue ? l10n.paritySaveQueue : l10n.add,
               icon: Icon(_queue ? Icons.cloud_upload_outlined : Icons.add),
-              onPressed: _busy
+              onPressed: _busy || (_queue && _queueRevision == null)
                   ? null
                   : () {
                       if (_queue) {

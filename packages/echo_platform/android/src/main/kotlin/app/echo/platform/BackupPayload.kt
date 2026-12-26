@@ -17,6 +17,9 @@ import org.json.JSONObject
 
 private const val BACKUP_BYTES = 32 * 1024 * 1024
 internal const val MAX_FILE_PLAYLISTS = 100
+internal const val PLAYLIST_COVER_BYTES = 12 * 1024 * 1024
+internal const val PLAYLIST_COVERS_BYTES = 64 * 1024 * 1024
+private val playlistCoverName = Regex("""assets/playlist-[0-9]{1,6}\.jpg""")
 
 /** StandardMessageCodec cannot encode arbitrary Number implementations such as JSON BigDecimal. */
 internal fun backupSettingValue(value: Any?): Any? = when (value) {
@@ -26,11 +29,13 @@ internal fun backupSettingValue(value: Any?): Any? = when (value) {
 }
 
 internal fun encodeBackupPayload(document: EchoBackupDocument, preferences: Map<String, Any>, filePlaylists: JSONArray,
-    clips: JSONArray = JSONArray(), albums: JSONArray = JSONArray(), choices: JSONArray = JSONArray()): ByteArray {
+    clips: JSONArray = JSONArray(), albums: JSONArray = JSONArray(), choices: JSONArray = JSONArray(),
+    playlistAppearance: JSONArray = JSONArray()): ByteArray {
     require(filePlaylists.length() <= MAX_FILE_PLAYLISTS)
     val settings = preferences.filterKeys { it != "linkSavedDevices" && !EchoBackupCodec.isForbiddenKey(it) }
     val bytes = JSONObject(EchoBackupCodec.encode(document))
         .put("mobileSettings", JSONObject(settings)).put("mobileFilePlaylists", filePlaylists)
+        .put("mobilePlaylistAppearance", playlistAppearance)
         .put("mobileClips", clips).put("mobileAlbums", albums).put("mobileTrackChoices", choices)
         .toString().toByteArray(Charsets.UTF_8)
     require(bytes.size <= BACKUP_BYTES)
@@ -74,11 +79,22 @@ internal suspend fun readBackupArchive(source: InputStream): BackupArchive {
             val assets = mutableMapOf<String, ByteArray>()
             // Never create a file using a path supplied by the archive.
             var remaining = 64 * 1024 * 1024
+            var coverBudget = PLAYLIST_COVERS_BYTES
+            var covers = 0
+            var general = 0
             while (true) {
                 val next = archive.nextEntry ?: break
                 val name = next.name
+                require(name !in assets && !next.isDirectory)
+                if (playlistCoverName.matches(name)) {
+                    require(++covers <= 10_000)
+                    val data = readEntry(archive, minOf(PLAYLIST_COVER_BYTES, coverBudget))
+                    coverBudget -= data.size
+                    assets[name] = data
+                    continue
+                }
                 require(Regex("""assets/(background|startup|font)\.[a-zA-Z0-9]{1,8}""").matches(name))
-                require(assets.size < 3 && name !in assets)
+                require(++general <= 3)
                 val maxBytes = if (name.startsWith("assets/font.")) 16 * 1024 * 1024 else 48 * 1024 * 1024
                 val data = readEntry(archive, minOf(maxBytes, remaining))
                 remaining -= data.size

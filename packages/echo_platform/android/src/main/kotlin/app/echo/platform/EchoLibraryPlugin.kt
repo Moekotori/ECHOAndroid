@@ -78,6 +78,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
     private lateinit var channelTestTone: EchoChannelTestTone
     private lateinit var scope: CoroutineScope
     private var activityBinding: ActivityPluginBinding? = null
+    private var previousBarBehavior: Int? = null
     private var subscription: Job? = null
     private val searchWindows = mutableMapOf<Int, Job>()
     private lateinit var searchHistory: EchoSearchHistoryStore
@@ -87,6 +88,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
     private var folderAction: (suspend (Uri, Int) -> Any?)? = null
     private var documentAction: (suspend (Uri) -> Any?)? = null
     private var pendingPermission: MethodChannel.Result? = null
+    private var audioNeedsSettingsAfterDenial: Boolean? = null
     private var autoScanRequested = false
     private var incomingRequest: Job? = null
     private val albumGainRequests = mutableMapOf<String, Job>()
@@ -293,6 +295,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
         activityBinding?.removeActivityResultListener(this)
         activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding?.removeOnNewIntentListener(incoming)
+        previousBarBehavior = null
         activityBinding = null
         library.setAutoScan(false)
         if (keepRequests) return
@@ -315,7 +318,16 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 val window = activity.window
                 val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                 val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
-                if (call.argument<Boolean>("hide") == true) bars.hide(status) else bars.show(status)
+                if (call.argument<Boolean>("hide") == true) {
+                    if (previousBarBehavior == null) previousBarBehavior = bars.systemBarsBehavior
+                    bars.systemBarsBehavior =
+                        androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    bars.hide(status)
+                } else {
+                    bars.show(status)
+                    previousBarBehavior?.let { bars.systemBarsBehavior = it }
+                    previousBarBehavior = null
+                }
                 result.success(null)
             }
             "readLegacyFolderWatch" -> reply(result) { library.readLegacyFolderWatch() }
@@ -327,7 +339,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 hidden.size
             }
             "hiddenTracks", "restoreHiddenTrack", "restoreAllHiddenTracks", "trackRating", "setTrackRating",
-            "searchMoments", "trackClips", "saveTrackClip", "deleteTrackClip", "saveSmartPlaylist", "smartPlaylistRule", "pinSmartPlaylist", "copyPlaylist", "inspectFiles", "repairTrack", "removeMissingPlaylistTrack", "trackVersions", "preferVersion" ->
+            "trackBookmarks", "editTrackBookmark", "searchMoments", "trackClips", "saveTrackClip", "deleteTrackClip", "saveSmartPlaylist", "smartPlaylistRule", "pinSmartPlaylist", "copyPlaylist", "inspectFiles", "repairTrack", "removeMissingPlaylistTrack", "trackVersions", "preferVersion" ->
                 reply(result) { library.tools.call(call) }
             "repairDocument" -> pickDocument(result, "audio/*", null) { uri ->
                 library.tools.repairDocument(requireNotNull(call.argument<String>("id")), uri)
@@ -355,10 +367,15 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                     filePlaylistId = call.argument<String>("id")
                 }
             }
+            "playlistAlbumTracks" -> reply(result) { library.albums.playlistTrackIds(requireNotNull(call.argument("albumId"))) }
             "collection", "homeFeed", "pinnedPlaylists", "collectionChange", "artwork", "isFavorite",
-            "playlistTargets", "playlistContains", "playlistQueueTracks",
+            "playlistTargets", "playlistContains", "playlistQueueTracks", "playlistFolders", "trackPlaylists", "playlistHistory", "playlistSelection",
+            "listeningEvents", "deleteListeningEvent", "clearListeningEvents", "pruneListeningEvents", "listeningEventTrack",
             "listeningReport", "listeningRanking", "monthlyListeningRecap" -> reply(result) {
                 library.collections.call(call)
+            }
+            "exportListeningEvents" -> pickDocument(result, "text/markdown", "echo-history.md") { uri ->
+                library.collections.events.export(appContext.contentResolver, uri, call)
             }
             "echoLinkLocalSync" -> reply(result) {
                 library.linkSync.call(
@@ -496,6 +513,49 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             }
             "pickTagCover" -> pickDocument(result, "image/*", null) { library.files.cover(it) }
             "pickBackgroundImage" -> pickDocument(result, "image/*", null) { library.files.background(it) }
+            "openedLyrics" -> reply(result) {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                val item = playback.activeResource(id) ?: return@reply null
+                when {
+                    id.startsWith(INCOMING_AUDIO_ID_PREFIX) -> systemAudio.openedLyrics(item)
+                    id.startsWith("cloud:") -> MobileCloudLibrary.get(appContext).resourceLyrics(item, library.trackLyrics.sharedPriority)
+                    else -> null
+                }
+            }
+            "cueAssignment" -> reply(result) {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                val row = library.trackForLyrics(id)
+                val name = row.fileName ?: return@reply null
+                if (name.endsWith(".bin", true)) return@reply null
+                library.cueAssociations.find(id, name) != null
+            }
+            "chooseCue" -> {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                pickDocument(result, "*/*", null) { uri ->
+                    library.cueAssociations.preview(library.trackForLyrics(id), uri)
+                }
+            }
+            "assignCue", "clearCue" -> reply(result) {
+                library.assignCue(requireNotNull(call.argument<String>("trackId")),
+                    if (call.method == "assignCue") requireNotNull(call.argument<String>("token")) else null)
+                null
+            }
+            "cueChapters" -> reply(result) {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                val item = playback.activeResource(id) ?: return@reply emptyList<Any>()
+                val program = app.echo.android.model.library.CueProgram.from(item.uri)
+                program.indices.mapNotNull { (index, time) ->
+                    val target = time + program.beforeMs
+                    if (item.durationMs > 0 && target >= item.durationMs - program.afterMs) null
+                    else mapOf("index" to index, "positionMs" to target)
+                }
+            }
+            "chooseLyricsFolder" -> chooseFolder(result, readOnly = true) { uri, flags ->
+                library.updateLyricsFolder("choose", uri, flags)
+            }
+            "lyricsFolder" -> reply(result) {
+                library.updateLyricsFolder(requireNotNull(call.argument<String>("action")))
+            }
             "lyricsCalibration" -> reply(result) {
                 library.trackLyrics.timingCalibration(requireNotNull(call.argument<String>("trackId")))
             }
@@ -504,7 +564,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 library.trackLyrics.setTimingCalibration(row.id, call.argument("calibration"))
                 null
             }
-            "lyricsSelection", "saveLyricsSelection", "clearLyricsSelection", "searchTrackLyrics", "setLyricsOffset",
+            "lyricsSelection", "previewDiscLyrics", "saveLyricsSelection", "clearLyricsSelection", "searchTrackLyrics", "setLyricsOffset",
             "hasPreviousLyrics", "restorePreviousLyrics" -> reply(result) {
                 val row = library.trackForLyrics(requireNotNull(call.argument<String>("trackId")))
                 when (call.method) {
@@ -518,10 +578,12 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                         )
                         library.trackLyrics.search(request, plugins::searchLyrics)
                     }
+                    "previewDiscLyrics" -> library.trackLyrics.previewDisc(row,
+                        requireNotNull(call.argument<String>("text")), call.argument("fileName"))
                     "saveLyricsSelection" -> {
                         library.trackLyrics.saveSelection(
-                            row.id, requireNotNull(call.argument<String>("text")), call.argument("fileName"),
-                            edited = call.argument<Boolean>("edited") == true,
+                            row, requireNotNull(call.argument<String>("text")), call.argument("fileName"),
+                            edited = call.argument<Boolean>("edited") == true, wholeFile = call.argument<Boolean>("wholeFile"),
                         )
                         null
                     }
@@ -549,7 +611,10 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             "setSharedLyricsPriority" -> reply(result) {
                 val priority = requireNotNull(call.argument<String>("priority"))
                 require(priority == "embedded" || priority == "file" || priority == "online")
-                library.trackLyrics.sharedPriority = priority
+                if (library.trackLyrics.sharedPriority != priority) {
+                    library.trackLyrics.sharedPriority = priority
+                    library.lyricSearch.rebuild(force = true)
+                }
                 null
             }
             "searchHistory" -> reply(result) {
@@ -566,6 +631,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 searchWindows[call.argument<Int>("id")]?.cancel()
                 result.success(null)
             }
+            "awaitLyricIndex" -> reply(result) { library.lyricSearch.awaitIndex(); null }
             "searchTrackWindow", "searchAlbumWindow", "searchLyricWindow" -> reply(result, searchId = call.argument<Int>("id")) {
                 val query = call.argument<String>("query").orEmpty().trim()
                 val offset = requireNotNull(call.argument<Int>("offset"))
@@ -644,6 +710,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 null
             }
             "requestAudioAccess" -> requestAudioAccess(result)
+            "audioNeedsSettingsAfterDenial" -> result.success(audioNeedsSettingsAfterDenial)
             "requestNotifications" -> requestNotifications(result)
             "hasLocalNetworkAccess" -> {
                 val origin = call.argument<String>("origin")
@@ -736,6 +803,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
     }
 
     private fun requestAudioAccess(result: MethodChannel.Result) {
+        audioNeedsSettingsAfterDenial = null
         if (library.hasAudioAccess()) {
             result.success(true)
             return
@@ -780,13 +848,21 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
         if (requestCode != APP_PERMISSION_REQUEST) return false
         val result = pendingPermission ?: return false
         pendingPermission = null
+        // Before the first request and on a cancelled dialog, false does not
+        // imply that Android will suppress the next permission prompt.
+        if (permissions.firstOrNull() == library.audioPermission &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_DENIED
+        ) {
+            audioNeedsSettingsAfterDenial = activityBinding?.activity
+                ?.shouldShowRequestPermissionRationale(library.audioPermission)?.not()
+        }
         result.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         return true
     }
 
-    private fun chooseFolder(result: MethodChannel.Result, action: suspend (Uri, Int) -> Any?) {
+    private fun chooseFolder(result: MethodChannel.Result, readOnly: Boolean = false, action: suspend (Uri, Int) -> Any?) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (readOnly) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION) or
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
         )
         launchPicker(result, FOLDER_REQUEST, intent)
@@ -869,6 +945,11 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
         if (first is EmbeddedTagWriteResult.NeedsMediaStoreConsent || first == EmbeddedTagWriteResult.NeedsStoragePermission) {
             if (!requestTagConsent(first)) throw LibraryFailure("permissionDenied", "Write access was declined")
             saved = library.saveTrackTags(trackId, patch)
+        }
+        if (saved.indexUpdated && saved.fileWrite == EmbeddedTagWriteResult.NotLocal &&
+            app.echo.android.model.library.CueSheetPolicy.isCueTrackId(trackId)) {
+            EchoPlaybackProcessRuntime.updateTrackTags(library.trackForLyrics(trackId).toEchoTrack())
+            return
         }
         when (saved.fileWrite) {
             is EmbeddedTagWriteResult.Written -> {

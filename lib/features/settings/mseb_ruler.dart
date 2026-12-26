@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import 'equalizer_presets.dart';
 import 'settings_catalog.dart';
@@ -30,7 +30,7 @@ class _MsebRulerState extends State<MsebRuler> {
     final s = SettingsScope.read(context);
     final old = s.number(_key);
     if (v == old) return;
-    if (v == 0 && s.flag('haptics')) HapticFeedback.selectionClick();
+    if (v == 0 && s.flag('haptics')) EchoHaptics.selectionClick(context);
     s.set(_key, v);
   }
 

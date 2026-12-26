@@ -51,3 +51,4 @@ android/.kotlin/
 
 # Real songs exported from the local ECHO PC library for web previews
 /web/preview-songs/
+/packages/echo_platform/ios/echo_platform/Vendor/EchoCueFFmpeg.xcframework/

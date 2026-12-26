@@ -1,9 +1,9 @@
 import 'package:echo_link/echo_link.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/choice_sheet.dart';
 import '../../../design/colors.dart';
+import '../../../design/echo_haptics.dart';
 import '../../../design/glass.dart';
 import '../../../design/motion.dart';
 import '../../../design/swap.dart';
@@ -35,7 +35,7 @@ class _DspWorkbenchState extends State<DspWorkbench> {
 
   void _select(int index) {
     if (index == _selected) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() => _selected = index);
   }
 

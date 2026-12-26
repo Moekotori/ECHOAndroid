@@ -1,8 +1,8 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -129,7 +129,7 @@ class _StickerKeyState extends State<_StickerKey>
       scale: .93,
       semanticLabel: widget.label,
       onTap: () {
-        HapticFeedback.lightImpact();
+        EchoHaptics.lightImpact(context);
         widget.onTap();
       },
       child: SizedBox.square(
@@ -351,7 +351,7 @@ class _SkipKeyState extends State<_SkipKey> {
         scale: .9,
         semanticLabel: widget.label,
         onTap: () {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           widget.onTap();
         },
         child: SizedBox.square(
@@ -545,7 +545,7 @@ class _Tool extends StatelessWidget {
     scale: .9,
     semanticLabel: label,
     onTap: () {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
       onTap();
     },
     onLongPress: onLongPress,

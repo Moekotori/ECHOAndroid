@@ -262,6 +262,9 @@ void main() {
 
     // A directory show whose feed answers with a web page blames the network, not the address.
     await tester.tap(find.text('受限节目'));
+    await tester.pumpAndSettle();
+    expect(attempts, isEmpty);
+    await tester.tap(find.text('订阅并打开'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('节目源在当前网络下暂时读不到，请稍后或换个网络再试'), findsOneWidget);

@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import '../../library/track.dart';
 import '../lyric_line.dart';
@@ -115,7 +115,7 @@ class _PhosphorTailState extends State<PhosphorTail> {
   }
 
   void _seek(Duration at) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     widget.onSeek(at);
   }
 

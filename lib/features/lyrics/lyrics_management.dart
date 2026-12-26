@@ -9,6 +9,7 @@ import '../player/player_sheet.dart';
 import 'lyric_line.dart';
 import 'lyric_calibration.dart';
 import 'lyrics_edit.dart';
+import 'lyrics_offset.dart';
 import '../tag_editor/discard_sheet.dart';
 import 'lyrics_calibration_dialog.dart';
 import 'track_lyrics_search.dart';
@@ -21,10 +22,16 @@ Future<bool> manageTrackLyrics(
   required String artist,
   required List<LyricLine> current,
   required Duration? Function() position,
+  Duration displayDelay = Duration.zero,
+  Listenable? trackChanges,
 }) async {
   final library = LocalMusicLibrary.device;
   if (library == null) return false;
+  final offset = TrackLyricsOffset(trackId);
   final sheet = _LyricsManagement(
+    offset: offset,
+    displayDelay: displayDelay,
+    trackChanges: trackChanges,
     trackId: trackId,
     title: title,
     artist: artist,
@@ -32,13 +39,16 @@ Future<bool> manageTrackLyrics(
     current: current,
     position: position,
   );
-  return await showPlayerSheet<bool>(
-        context,
-        title: context.l10n.manageTrackLyrics,
-        subtitle: title,
-        builder: (_) => Material(type: MaterialType.transparency, child: sheet),
-      ) ??
-      false;
+  final edited = await showPlayerSheet<bool>(
+    context,
+    title: context.l10n.manageTrackLyrics,
+    subtitle: title,
+    builder: (_) => Material(type: MaterialType.transparency, child: sheet),
+  );
+  if (!await offset.flush(close: true) && context.mounted) {
+    showEchoToast(context, context.l10n.lyricsOffsetFailed);
+  }
+  return edited == true || offset.changed;
 }
 
 class _LyricsManagement extends StatefulWidget {
@@ -47,12 +57,18 @@ class _LyricsManagement extends StatefulWidget {
     required this.title,
     required this.artist,
     required this.library,
+    required this.offset,
+    required this.displayDelay,
+    required this.trackChanges,
     required this.current,
     required this.position,
   });
 
   final String trackId, title, artist;
   final LocalMusicLibrary library;
+  final TrackLyricsOffset offset;
+  final Duration displayDelay;
+  final Listenable? trackChanges;
   final List<LyricLine> current;
   final Duration? Function() position;
 
@@ -63,16 +79,30 @@ class _LyricsManagement extends StatefulWidget {
 class _LyricsManagementState extends State<_LyricsManagement> {
   static const _files = LocalLibraryFiles();
   LocalLyricsDocument? _selection;
-  int? _offset;
+  int? get _offset => widget.offset.value;
   LyricCalibration? _calibration;
   bool _busy = true;
   bool _hasPrevious = false;
   bool _readFailed = false;
+  bool _trackChanged = false;
 
   @override
   void initState() {
     super.initState();
+    _trackChanged = widget.position() == null;
+    widget.trackChanges?.addListener(_checkTrack);
     _load();
+  }
+
+  void _checkTrack() {
+    final changed = widget.position() == null;
+    if (_trackChanged != changed) setState(() => _trackChanged = changed);
+  }
+
+  @override
+  void dispose() {
+    widget.trackChanges?.removeListener(_checkTrack);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -80,7 +110,9 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     try {
       _hasPrevious = await _files.hasPreviousLyrics(widget.trackId);
       _selection = await _files.lyricsSelection(widget.trackId);
-      _offset = await const EchoLocalSync().lyricsOffset(widget.trackId);
+      widget.offset.load(
+        await const EchoLocalSync().lyricsOffset(widget.trackId),
+      );
       _calibration = LyricCalibration.fromMap(
         await _files.lyricsCalibration(widget.trackId),
       );
@@ -93,11 +125,21 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     }
   }
 
-  Future<void> _run(Future<bool> Function() operation) async {
+  Future<void> _run([Future<bool> Function()? operation]) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      if (await operation() && mounted) Navigator.of(context).pop(true);
+      if (!await widget.offset.flush() ||
+          operation == null ||
+          !mounted ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      if (await operation() &&
+          mounted &&
+          ModalRoute.isCurrentOf(context) != false) {
+        Navigator.of(context).pop(true);
+      }
     } on Exception {
       if (mounted) showEchoToast(context, context.l10n.libraryActionFailed);
     } finally {
@@ -105,8 +147,39 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     }
   }
 
-  Future<bool> _confirm(LocalLyricsDocument document, String title) async {
-    final lines = document.preview?.lines
+  Future<bool> _confirm(
+    LocalLyricsDocument document,
+    String title, {
+    bool picked = false,
+  }) async {
+    bool? wholeFile;
+    if (picked &&
+        widget.trackId.contains('#cue:') &&
+        document.preview?.synced == true) {
+      final l = context.l10n;
+      wholeFile = await showEchoDialog<bool>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text(l.lyricsCueTimeline),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l.lyricsCueTrack),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.lyricsCueDisc),
+            ),
+          ],
+        ),
+      );
+      if (wholeFile == null || !mounted) return false;
+    }
+    final preview = wholeFile == true
+        ? await _files.previewDiscLyrics(widget.trackId, document)
+        : document.preview;
+    if (!mounted) return false;
+    final lines = preview?.lines
         .where((line) => line.text.trim().isNotEmpty)
         .take(8)
         .toList();
@@ -153,6 +226,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
       widget.trackId,
       document.text,
       document.name,
+      wholeFile: wholeFile,
     );
     return true;
   }
@@ -160,7 +234,45 @@ class _LyricsManagementState extends State<_LyricsManagement> {
   Future<bool> _import() async {
     final document = await widget.library.chooseLyricsFile();
     if (!mounted || document == null) return false;
-    return _confirm(document, document.name);
+    return _confirm(document, document.name, picked: true);
+  }
+
+  Future<bool> _folder() async {
+    final count = await _files.lyricsFolder('status') ?? -1;
+    if (!mounted) return false;
+    final l = context.l10n;
+    final action = await showEchoDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(l.lyricsFolder),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(l.lyricsFolderHelp),
+          ),
+          if (count >= 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: Text(l.lyricsFolderCount(count)),
+            ),
+          for (final entry in {
+            'choose': l.chooseFolder,
+            if (count >= 0) 'refresh': l.rescan,
+            if (count >= 0) 'clear': l.remove,
+          }.entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, entry.key),
+              child: Text(entry.value),
+            ),
+        ],
+      ),
+    );
+    if (action == null || !mounted) return false;
+    final total = await _files.lyricsFolder(action);
+    if (total != null && total >= 0 && mounted) {
+      showEchoToast(context, l.lyricsFolderCount(total));
+    }
+    return total != null;
   }
 
   Future<bool> _search() async {
@@ -211,7 +323,9 @@ class _LyricsManagementState extends State<_LyricsManagement> {
             position: () {
               final position = widget.position();
               if (position == null) return null;
-              final ms = _originalTime(position.inMilliseconds);
+              final ms = _originalTime(
+                position.inMilliseconds - widget.offset.delta,
+              );
               return Duration(milliseconds: ms < 0 ? 0 : ms);
             },
           ),
@@ -251,7 +365,12 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     final current = position == null
         ? lines.first
         : lines.lastWhere(
-            (line) => !line.at.isNegative && line.at <= position,
+            (line) =>
+                !line.at.isNegative &&
+                line.at <=
+                    position -
+                        widget.displayDelay -
+                        Duration(milliseconds: widget.offset.delta),
             orElse: () => lines.first,
           );
     await shareEchoCard(
@@ -263,13 +382,21 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     return false;
   }
 
-  Future<bool> _setOffset(int offset) async {
-    await _files.setLyricsOffset(widget.trackId, offset.clamp(-30000, 30000));
-    return true;
+  void _adjust(int next) {
+    if (_busy) return;
+    _checkTrack();
+    if (_trackChanged) return;
+    setState(() {
+      widget.offset.adjust(next, () {
+        if (mounted) setState(() {});
+      });
+    });
   }
 
+  // The displayed lines were loaded with the initial offset. Only the live
+  // playback position and calibration inputs include the adjustment delta.
   int _originalTime(int ms) {
-    final adjusted = ms - (_offset ?? 0);
+    final adjusted = ms - (widget.offset.initial ?? 0);
     final calibration = _calibration;
     return calibration != null && calibration.matches(widget.current)
         ? calibration.original(adjusted)
@@ -296,6 +423,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
         position: widget.position,
         originalTime: _sourceTime,
         offset: _offset ?? 0,
+        displayDelta: widget.offset.delta,
       ),
     );
     if (value == null || !mounted) return false;
@@ -313,6 +441,11 @@ class _LyricsManagementState extends State<_LyricsManagement> {
         BusyBar(busy: _busy),
         ListTile(
           title: Text(l.importTrackLyrics),
+          trailing: IconButton(
+            icon: const Icon(Icons.folder_open_outlined),
+            tooltip: l.lyricsFolder,
+            onPressed: _busy ? null : () => _run(_folder),
+          ),
           onTap: _busy ? null : () => _run(_import),
         ),
         ListTile(
@@ -353,35 +486,15 @@ class _LyricsManagementState extends State<_LyricsManagement> {
                   }),
           ),
         if (offset != null)
-          ListTile(
-            title: Text(l.trackLyricsOffset),
-            subtitle: Text('${offset > 0 ? '+' : ''}$offset ms'),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: '−100 ms',
-                  onPressed: _busy || offset <= -30000
-                      ? null
-                      : () => _run(() => _setOffset(offset - 100)),
-                  icon: const Icon(Icons.remove_rounded),
-                ),
-                IconButton(
-                  tooltip: '+100 ms',
-                  onPressed: _busy || offset >= 30000
-                      ? null
-                      : () => _run(() => _setOffset(offset + 100)),
-                  icon: const Icon(Icons.add_rounded),
-                ),
-                IconButton(
-                  tooltip: l.reset,
-                  onPressed: _busy || offset == 0
-                      ? null
-                      : () => _run(() => _setOffset(0)),
-                  icon: const Icon(Icons.restart_alt_rounded),
-                ),
-              ],
-            ),
+          LyricsOffsetControls(
+            offset: widget.offset,
+            lines: widget.current,
+            position: widget.position,
+            delay: widget.displayDelay,
+            enabled: !_busy,
+            trackChanged: _trackChanged,
+            onChanged: _adjust,
+            onRetry: () => _run(),
           ),
         if (widget.current
                 .where(
@@ -395,7 +508,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
             2)
           ListTile(
             title: Text(l.lyricsCalibration),
-            onTap: _busy ? null : () => _run(_calibrate),
+            onTap: _busy || _trackChanged ? null : () => _run(_calibrate),
             trailing: _calibration == null
                 ? null
                 : IconButton(

@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/choice_sheet.dart';
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/icon_button.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
@@ -78,7 +78,7 @@ class _MsebPresetSheetState extends State<_MsebPresetSheet> {
   Timer? _close;
 
   void _apply(List<double> values) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     applyMsebValues(SettingsScope.read(context), values);
     _close?.cancel();
     _close = Timer(Motion.of(context, const Duration(milliseconds: 220)), () {

@@ -22,8 +22,9 @@ final class PcPlaylistOrder implements PlaylistOrderSource {
       );
       for (final row in result.entries) {
         final id = row.playlistItemId;
-        if (id == null || !seen.add(id))
+        if (id == null || !seen.add(id)) {
           throw const FormatException('Playlist changed');
+        }
         rows.add((id: id, title: row.title, artist: row.subtitle));
       }
       if (!result.hasNext || result.entries.isEmpty) break;

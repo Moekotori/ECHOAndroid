@@ -14,7 +14,7 @@ double? _paintedY(WidgetTester tester, String id) {
         )
         .first,
   );
-  Layer? layer = boundary.layer;
+  Layer? layer = boundary.debugLayer;
   if (layer == null || !layer.attached) return null;
   var y = 0.0;
   for (; layer != null; layer = layer.parent) {

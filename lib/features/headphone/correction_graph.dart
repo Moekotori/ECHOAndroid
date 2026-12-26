@@ -2,9 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import 'package:flutter/services.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import 'correction_motion.dart';
 import 'correction_response.dart';
 import 'headphone_pick.dart';
@@ -37,7 +37,7 @@ class CorrectionGraph extends StatelessWidget {
       double at(Offset p) =>
           ((p.dx - _padX) / (box.maxWidth - _padX * 2)).clamp(0.0, 1.0);
       void start(Offset p) {
-        if (haptics) HapticFeedback.selectionClick();
+        if (haptics) EchoHaptics.selectionClick(context);
         motion.setScrub(at(p));
       }
 

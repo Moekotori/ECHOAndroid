@@ -12,12 +12,13 @@ class LyricsCalibrationDialog extends StatefulWidget {
     required this.position,
     required this.originalTime,
     required this.offset,
+    this.displayDelta = 0,
   });
 
   final List<LyricLine> lines;
   final Duration? Function() position;
   final int Function(LyricLine) originalTime;
-  final int offset;
+  final int offset, displayDelta;
 
   @override
   State<LyricsCalibrationDialog> createState() =>
@@ -26,9 +27,14 @@ class LyricsCalibrationDialog extends StatefulWidget {
 
 class _LyricsCalibrationDialogState extends State<LyricsCalibrationDialog> {
   late final _anchors = [widget.lines.first, widget.lines.last];
+  String _displayTime(LyricLine line) {
+    final time = line.at.inMilliseconds + widget.displayDelta;
+    return _time(time < 0 ? 0 : time);
+  }
+
   late final _times = [
     for (final line in _anchors)
-      TextEditingController(text: _time(line.at.inMilliseconds)),
+      TextEditingController(text: _displayTime(line)),
   ];
 
   @override
@@ -83,7 +89,7 @@ class _LyricsCalibrationDialogState extends State<LyricsCalibrationDialog> {
     if (!mounted || line == null) return;
     setState(() {
       _anchors[point] = line;
-      _times[point].text = _time(line.at.inMilliseconds);
+      _times[point].text = _displayTime(line);
     });
   }
 

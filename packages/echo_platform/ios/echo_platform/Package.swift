@@ -1,5 +1,12 @@
 // swift-tools-version: 5.9
 import PackageDescription
+import Foundation
+
+let cueFramework = "Vendor/EchoCueFFmpeg.xcframework"
+let withCue = FileManager.default.fileExists(atPath: URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().appendingPathComponent(cueFramework).appendingPathComponent("Info.plist").path)
+let cueDependencies: [Target.Dependency] = withCue ? ["EchoCueFFmpeg"] : []
+let cueTargets: [Target] = withCue ? [.binaryTarget(name: "EchoCueFFmpeg", path: cueFramework)] : []
 
 let package = Package(
     name: "echo_platform",
@@ -11,10 +18,11 @@ let package = Package(
             .linkedFramework("AVFoundation"),
             .linkedFramework("MediaToolbox")
         ]),
-        .target(name: "echo_platform", dependencies: [
+        .target(name: "echo_platform", dependencies: cueDependencies + [
             "EchoAudioDSP",
             .product(name: "FlutterFramework", package: "FlutterFramework")
-        ])
-    ],
+        ]),
+        .testTarget(name: "echo_platformTests", dependencies: ["echo_platform"])
+    ] + cueTargets,
     cxxLanguageStandard: .cxx17
 )

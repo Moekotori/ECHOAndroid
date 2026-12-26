@@ -20,6 +20,7 @@ import 'monthly_recap.dart';
 import 'history_habits.dart';
 import 'history_ranking.dart';
 import 'history_recent.dart';
+import 'history_timeline.dart';
 import 'history_summary.dart';
 import '../../design/page_surface.dart';
 import '../../design/echo_dialog.dart';
@@ -439,6 +440,15 @@ class _HistoryPageState extends State<HistoryPage> with PageActivity {
   Widget _recentPage(BuildContext context, EdgeInsets pad) {
     final report = _report;
     final l10n = context.l10n;
+    if (widget.source case final DeviceListeningHistory source) {
+      return _scroller('recent', pad, [
+        HistoryTimeline(
+          source: source,
+          now: widget.clock(),
+          recent: report?.recent,
+        ),
+      ]);
+    }
     return _scroller('recent', pad, [
       if (report == null)
         SliverToBoxAdapter(child: _state(context)!)

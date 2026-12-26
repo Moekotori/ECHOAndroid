@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -106,7 +106,7 @@ class _BackgroundTunePanelState extends State<BackgroundTunePanel> {
                     selected: i == _selected,
                     onTap: () {
                       if (i == _selected) return;
-                      HapticFeedback.selectionClick();
+                      EchoHaptics.selectionClick(context);
                       setState(() => _selected = i);
                     },
                   ),
@@ -290,7 +290,7 @@ class _ToneSliderState extends State<_ToneSlider> {
     final track = width - _thumb * 2;
     final next = _snap((local.dx - _thumb) / track);
     if ((next - value).abs() < 1e-9) return;
-    if ((next - fallback).abs() < 1e-9) HapticFeedback.selectionClick();
+    if ((next - fallback).abs() < 1e-9) EchoHaptics.selectionClick(context);
     onChanged(next);
   }
 
@@ -319,7 +319,7 @@ class _ToneSliderState extends State<_ToneSlider> {
           onHorizontalDragCancel: () => _drag(false),
           onDoubleTap: () {
             if ((value - fallback).abs() > 1e-9) {
-              HapticFeedback.selectionClick();
+              EchoHaptics.selectionClick(context);
               onChanged(fallback);
             }
           },

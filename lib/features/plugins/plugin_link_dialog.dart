@@ -2,10 +2,11 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_dialog.dart';
+import '../../design/input_sheet.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
 import 'plugin_labels.dart';
-import '../../design/echo_dialog.dart';
 
 Future<bool> showPluginLinkDialog(
   BuildContext context,
@@ -32,6 +33,31 @@ class _PluginLinkDialogState extends State<_PluginLinkDialog> {
   PluginPackagePreview? _package;
   String? _error;
   bool _busy = false;
+
+  String _draft = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _url.addListener(() {
+      if (_draft == _url.text) return;
+      setState(() {
+        _draft = _url.text;
+        _error = null;
+      });
+    });
+  }
+
+  void _editLink() {
+    _url.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _url.text.length,
+    );
+    setState(() {
+      _package = null;
+      _error = null;
+    });
+  }
 
   @override
   void dispose() {
@@ -118,7 +144,26 @@ class _PluginLinkDialogState extends State<_PluginLinkDialog> {
                   keyboardType: TextInputType.url,
                   textInputAction: TextInputAction.go,
                   inputFormatters: [LengthLimitingTextInputFormatter(2048)],
-                  decoration: InputDecoration(labelText: l.pluginLinkUrl),
+                  decoration: InputDecoration(
+                    labelText: l.pluginLinkUrl,
+                    suffixIcon: _draft.isEmpty
+                        ? IconButton(
+                            tooltip: l.pasteText,
+                            icon: const Icon(Icons.content_paste_rounded),
+                            onPressed: _busy
+                                ? null
+                                : () => pasteIntoField(
+                                    context,
+                                    _url,
+                                    pasteLimit: 2048,
+                                  ),
+                          )
+                        : IconButton(
+                            tooltip: l.clearText,
+                            icon: const Icon(Icons.cancel_rounded),
+                            onPressed: _busy ? null : _url.clear,
+                          ),
+                  ),
                   onSubmitted: (_) => _preview(),
                 )
               else ...[
@@ -152,13 +197,20 @@ class _PluginLinkDialogState extends State<_PluginLinkDialog> {
             onPressed: installing ? null : () => Navigator.pop(context),
             child: Text(l.cancel),
           ),
+          if (package != null)
+            TextButton(
+              onPressed: _busy ? null : _editLink,
+              child: Text(l.pluginEditLink),
+            ),
           FilledButton(
-            onPressed: _busy
+            onPressed: _busy || (package == null && _draft.trim().isEmpty)
                 ? null
                 : package == null
                 ? _preview
                 : () => _install(package),
-            child: Text(package == null ? l.updateDownload : l.updateInstall),
+            child: Text(
+              package == null ? l.pluginLinkPreview : l.updateInstall,
+            ),
           ),
         ],
       ),

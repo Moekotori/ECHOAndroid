@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/pressable.dart';
@@ -44,7 +45,7 @@ class _GenreSheetState extends State<_GenreSheet> {
   }
 
   void _pick(String value) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     Navigator.of(context).pop(value);
   }
 

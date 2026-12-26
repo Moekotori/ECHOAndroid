@@ -1,13 +1,14 @@
 import 'dart:async';
 
 import 'package:echo_platform/echo_platform.dart' show LocalCollections;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
 import '../design/cover_art.dart';
 import '../design/cover_tint.dart';
+import '../design/echo_haptics.dart';
 import '../design/motion.dart';
+import '../design/single_pointer_guard.dart';
 import '../design/visual_ticks.dart';
 import '../design/pressable.dart';
 import '../features/library/device_playlist_actions.dart';
@@ -114,16 +115,20 @@ class TabletPlayerBar extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  if (onChooseControls case final choose?)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8, bottom: 6),
-                      child: OutputBadge(
-                        label: context.l10n.local,
-                        usb: false,
-                        icon: Icons.tablet_android_rounded,
-                        onTap: choose,
-                      ),
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final output = OutputBadge.forPlayer(
+                        context,
+                        onTap: onChooseControls,
+                        deviceIcon: Icons.tablet_android_rounded,
+                      );
+                      if (output == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8, bottom: 6),
+                        child: output,
+                      );
+                    },
+                  ),
                   _Aside(onQueue: onQueue, onLyrics: onOpen, lyrics: lyrics),
                 ],
               ),
@@ -170,19 +175,19 @@ class _Identity extends StatefulWidget {
 
 class _IdentityState extends State<_Identity> {
   double _dx = 0;
-  bool _cancelled = false;
+  Object? _swipeOrigin;
 
   /// 左右甩动换曲，和迷你播放条一样。
   void _swipe(PlayerController player, double velocity) {
-    if (_cancelled) return;
+    if (_swipeOrigin != seekIdentity(player)) return;
     final forward = _dx < -40 || velocity < -500;
     final back = _dx > 40 || velocity > 500;
     _dx = 0;
     if (forward && player.hasNext) {
-      HapticFeedback.lightImpact();
+      EchoHaptics.trackSwipe(context);
       player.next();
     } else if (back && player.hasPrevious) {
-      HapticFeedback.lightImpact();
+      EchoHaptics.trackSwipe(context);
       player.previous();
     }
   }
@@ -218,9 +223,9 @@ class _IdentityState extends State<_Identity> {
       track.artist,
       track.album,
     ].where((s) => s.trim().isNotEmpty).join(' · ');
-    return Listener(
-      onPointerDown: (_) => _cancelled = false,
-      onPointerCancel: (_) => _cancelled = true,
+    return SinglePointerGuard(
+      onBegin: () => _swipeOrigin = seekIdentity(player),
+      onAbort: () => _swipeOrigin = null,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onHorizontalDragStart: (_) => _dx = 0,
@@ -394,7 +399,7 @@ class _Transport extends StatelessWidget {
                 color: c.fg,
                 onTap: ready
                     ? () {
-                        HapticFeedback.selectionClick();
+                        EchoHaptics.selectionClick(context);
                         player.toggle();
                       }
                     : null,
@@ -502,7 +507,7 @@ class _FavoriteState extends State<_Favorite> {
 
   Future<void> _toggle() async {
     if (_saving) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     final id = widget.localId;
     if (id == null) {
       setState(() => _on = !_on);
@@ -708,7 +713,7 @@ class _BarProgressState extends State<_BarProgress> with VisualTicks {
     final had = _scrub.active;
     final fraction = _scrub.end();
     if (fraction != null) {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
       widget.player.seek(widget.player.duration * fraction);
     }
     if (had) _settle();
@@ -766,7 +771,9 @@ class _BarProgressState extends State<_BarProgress> with VisualTicks {
             slider: true,
             label: context.l10n.playbackProgressControl,
             child: LayoutBuilder(
-              builder: (context, box) => SeekPointerGuard(
+              builder: (context, box) => SinglePointerGuard(
+                onBegin: _scrub.press,
+                onFinish: _scrub.release,
                 onAbort: _cancel,
                 child: GestureDetector(
                   excludeFromSemantics: true,
@@ -776,10 +783,10 @@ class _BarProgressState extends State<_BarProgress> with VisualTicks {
                   onHorizontalDragUpdate: (d) =>
                       _move(d.localPosition, box.maxWidth),
                   onHorizontalDragEnd: (_) => _commit(),
-                  onHorizontalDragCancel: _cancel,
+                  onHorizontalDragCancel: _scrub.cancelPreview,
                   onTapDown: (d) => _begin(d.localPosition, box.maxWidth),
                   onTapUp: (_) => _commit(),
-                  onTapCancel: _cancel,
+                  onTapCancel: _scrub.cancelPreview,
                   child: Center(
                     child: AnimatedContainer(
                       duration: Motion.of(context, Motion.fast),

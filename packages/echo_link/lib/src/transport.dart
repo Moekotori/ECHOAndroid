@@ -39,6 +39,17 @@ class LinkTransport {
   bool _saved = false;
   bool credentialSaveFailed = false;
   bool _closed = false;
+  int activeZone = 1;
+  int _zoneGeneration = 0;
+
+  void selectZone(int zone) {
+    activeZone = zone;
+    _zoneGeneration++;
+  }
+
+  static final _zonePath = RegExp(
+    r'^/echo-link/v[12]/(status|queue|dsp|playback/command|actions/playback|events(/ticket)?|artwork/current|big-screen/lyrics)$',
+  );
 
   static const readTimeout = Duration(seconds: 6);
   static const commandTimeout = Duration(seconds: 20);
@@ -64,8 +75,30 @@ class LinkTransport {
       });
 
   Future<LinkAuthorization> _authorize() async {
+    if (target.previousOrigin case final previous?) {
+      const mismatch = LinkException('请重新配对此设备', code: 'identity_mismatch');
+      if ((previous.scheme == 'https' && target.origin.scheme != 'https') ||
+          target.expectedDeviceId?.isNotEmpty != true) {
+        throw mismatch;
+      }
+      final identity = await _json(
+        'GET',
+        '/echo-link/v2/identity',
+        authenticated: false,
+        headers: {'X-ECHO-Link-Version': '1'},
+      );
+      if (identity['apiVersion'] != 2 ||
+          identity['direct'] != true ||
+          identity['deviceId'] != target.expectedDeviceId ||
+          identity['role'] !=
+              (target.roleHint == LinkRole.player ? 'player' : 'bridge')) {
+        throw mismatch;
+      }
+    }
     if (target.useSavedCredential) {
-      _credential = await credentials?.load(target.origin);
+      _credential = await credentials?.load(
+        target.previousOrigin ?? target.origin,
+      );
       if (_credential == null) {
         throw const LinkException(
           '找不到此地址的配对凭据，请重新配对',
@@ -108,6 +141,26 @@ class LinkTransport {
     return _credential?.authorization ?? LinkAuthorization.direct;
   }
 
+  Future<bool> commitRelocation(bool Function() current) async {
+    final store = credentials;
+    final credential = _credential;
+    if (!target.useSavedCredential) return current();
+    if (store == null ||
+        credential == null ||
+        target.previousOrigin == null ||
+        await store.load(target.origin) != null ||
+        !current()) {
+      return false;
+    }
+    await store.save(target.origin, credential);
+    if (current()) return true;
+    // A different device may have completed pairing while the store was busy.
+    if ((await store.load(target.origin))?.token == credential.token) {
+      await store.remove(target.origin);
+    }
+    return false;
+  }
+
   Future<void> remember() async {
     final store = credentials;
     final credential = _credential;
@@ -127,8 +180,12 @@ class LinkTransport {
     }
   }
 
-  Uri endpoint(String path, [Map<String, String>? query]) =>
-      target.origin.resolve(path).replace(queryParameters: query);
+  Uri endpoint(String path, [Map<String, String>? query]) {
+    if (activeZone != 1 && _zonePath.hasMatch(path)) {
+      query = {'zone': '$activeZone', ...?query};
+    }
+    return target.origin.resolve(path).replace(queryParameters: query);
+  }
 
   /// GPUI can advertise a different hostname for a media grant. Use the
   /// current session origin and the opaque, IP-bound grant path.
@@ -154,8 +211,16 @@ class LinkTransport {
     Duration timeout = readTimeout,
     Future<void>? abort,
   }) async {
+    final generation = _zoneGeneration;
+    void checkZone() {
+      if (generation != _zoneGeneration && _zonePath.hasMatch(path)) {
+        throw const LinkException('播放区已切换', code: 'zone_changed');
+      }
+    }
+
     await authorize();
-    return _json(
+    checkZone();
+    final result = await _json(
       method,
       path,
       query: query,
@@ -166,6 +231,8 @@ class LinkTransport {
       timeout: timeout,
       abort: abort,
     );
+    checkZone();
+    return result;
   }
 
   Future<Map<String, dynamic>> _json(

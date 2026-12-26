@@ -4,9 +4,11 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/commit_slider.dart';
 import '../../design/cover_art.dart';
 import '../../design/glass.dart';
 import '../../design/swap.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../connect/hub/cast_outputs.dart';
 import '../library/track.dart';
@@ -22,10 +24,9 @@ class LanCastControls extends StatefulWidget {
   State<LanCastControls> createState() => _LanCastControlsState();
 }
 
-class _LanCastControlsState extends State<LanCastControls> {
+class _LanCastControlsState extends State<LanCastControls> with VisualTicks {
   double? _seek;
   double? _volume;
-  Timer? _clock;
 
   @override
   void didChangeDependencies() {
@@ -36,28 +37,29 @@ class _LanCastControlsState extends State<LanCastControls> {
   @override
   void didUpdateWidget(LanCastControls oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.session.index != widget.session.index) _seek = null;
+    final changed = oldWidget.cast != widget.cast;
+    if (changed ||
+        oldWidget.session.playbackKey != widget.session.playbackKey) {
+      _seek = null;
+    }
+    if (changed ||
+        oldWidget.session.outputKey != widget.session.outputKey ||
+        widget.session.volume == null) {
+      _volume = null;
+    }
     _updateClock();
   }
 
   void _updateClock() {
-    if (TickerMode.valuesOf(context).enabled &&
-        widget.session.playing &&
-        widget.session.renderer.kind == 'chromecast') {
-      _clock ??= Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => setState(() {}),
-      );
-    } else {
-      _clock?.cancel();
-      _clock = null;
-    }
+    visualRate =
+        widget.session.playing && widget.session.renderer.kind == 'chromecast'
+        ? VisualRate.seconds
+        : null;
   }
 
   @override
-  void dispose() {
-    _clock?.cancel();
-    super.dispose();
+  void onVisualTick(Duration delta) {
+    if (_seek == null) setState(() {});
   }
 
   @override
@@ -115,16 +117,20 @@ class _LanCastControlsState extends State<LanCastControls> {
             ],
           ),
           if (s.durationMs > 0) ...[
-            Slider(
+            CommitSlider(
+              target: (cast, s.playbackKey),
               value: position.clamp(0, s.durationMs.toDouble()),
               max: s.durationMs.toDouble(),
               semanticFormatterCallback: (value) =>
                   formatDuration(Duration(milliseconds: value.round())),
-              onChanged: (value) => setState(() => _seek = value),
-              onChangeEnd: (value) {
-                if (_seek == null) return;
+              onPreview: (value) => setState(() => _seek = value),
+              onCancel: () => setState(() => _seek = null),
+              onCommit: (value) {
                 setState(() => _seek = null);
-                cast.seek(value.round());
+                if (cast.active?.playbackKey == s.playbackKey &&
+                    value.round() != s.positionAt(DateTime.now())) {
+                  cast.seek(value.round());
+                }
               },
             ),
             Row(
@@ -170,12 +176,18 @@ class _LanCastControlsState extends State<LanCastControls> {
                 Expanded(
                   child: Semantics(
                     label: l10n.volume,
-                    child: Slider(
+                    child: CommitSlider(
+                      target: (cast, s.outputKey),
                       value: volume.clamp(0, 1),
-                      onChanged: (value) => setState(() => _volume = value),
-                      onChangeEnd: (value) {
+                      onPreview: (value) => setState(() => _volume = value),
+                      onCancel: () => setState(() => _volume = null),
+                      onCommit: (value) {
                         setState(() => _volume = null);
-                        cast.setVolume(value);
+                        final current = cast.active;
+                        if (current?.outputKey == s.outputKey &&
+                            current?.volume != null) {
+                          cast.setVolume(value);
+                        }
                       },
                     ),
                   ),

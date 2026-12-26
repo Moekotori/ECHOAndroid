@@ -14,6 +14,7 @@ import '../../design/stagger.dart';
 import '../../design/toast.dart';
 import '../artist_info/artist_about.dart';
 import '../artist_info/artist_info.dart';
+import '../bands/artist_bands.dart';
 import '../connect/pc_playback_route.dart';
 import '../home/section_header.dart';
 import '../player/player_controller.dart';
@@ -39,6 +40,7 @@ void openArtist(
   required LibraryCatalog catalog,
   required LibrarySource source,
   required ArtistSummary artist,
+  bool fromBand = false,
   Object? heroTag,
 }) {
   Navigator.of(context).push(
@@ -47,6 +49,7 @@ void openArtist(
         catalog: catalog,
         source: source,
         artist: artist,
+        fromBand: fromBand,
         heroTag: heroTag,
       ),
     ),
@@ -87,6 +90,7 @@ class ArtistPage extends StatefulWidget {
     required this.catalog,
     required this.source,
     required this.artist,
+    this.fromBand = false,
     this.heroTag,
     this.totalTracks,
     this.onPlayTrack,
@@ -99,6 +103,7 @@ class ArtistPage extends StatefulWidget {
   final LibraryCatalog catalog;
   final LibrarySource source;
   final ArtistSummary artist;
+  final bool fromBand;
   final Object? heroTag;
   final int? totalTracks;
   final ValueChanged<int>? onPlayTrack;
@@ -203,9 +208,9 @@ class _ArtistPageState extends State<ArtistPage> {
               SliverToBoxAdapter(child: SizedBox(height: heroTop + 8)),
               SliverToBoxAdapter(
                 child: ArtistAbout(
-                  // 专辑线索齐全后只查一次简介。
-                  name: _partial ? '' : _artist.group.name,
-                  albums: _albumTitles,
+                  // 乐队入口使用离线阵容，联网开关只授权乐队资料查询。
+                  name: _partial || widget.fromBand ? '' : _artist.group.name,
+                  albums: widget.fromBand ? const [] : _albumTitles,
                   heading: (context, portrait) => CollectionHeading(
                     landscape: landscape,
                     artwork: _Avatar(
@@ -227,6 +232,21 @@ class _ArtistPageState extends State<ArtistPage> {
                   ),
                 ),
               ),
+              if (_artist.group.name.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: ArtistBands(
+                    name: _artist.group.name,
+                    count: widget.totalTracks ?? _tracks.length,
+                    cover: _artist.cover,
+                    includeLocal: widget.source.kind == SourceKind.device,
+                    onArtist: (context, name) => openArtistNamed(
+                      context,
+                      catalog: widget.catalog,
+                      source: widget.source,
+                      name: name,
+                    ),
+                  ),
+                ),
               if (widget.onRetry != null)
                 SliverToBoxAdapter(
                   child: Center(
@@ -398,6 +418,9 @@ class _ArtistPageState extends State<ArtistPage> {
                           ),
                         ),
                       ),
+                      if (_artist.group.name.isNotEmpty &&
+                          widget.source.kind == SourceKind.device)
+                        ArtistBandMenu(_artist.group.name),
                       if (widget.searchPending)
                         const Padding(
                           padding: EdgeInsets.all(12),
@@ -675,7 +698,7 @@ class _AlbumShelf extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: 148 + 64,
+    height: 148 + 12 + AlbumTile.captionHeight(context),
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
       clipBehavior: Clip.none,

@@ -9,6 +9,7 @@ import '../settings/settings_controller.dart';
 import 'player_controller.dart';
 import 'player_more_sheet.dart';
 import 'player_options.dart';
+import 'seek_scrub.dart';
 
 /// 选中「Afterglow」样式时的播放页内容：把本机播放、队列、投送和播放设置交给 [JizuraLyricsPage]。
 /// 顶栏「更多」打开与其他整页样式相同的操作抽屉。
@@ -37,6 +38,7 @@ class JizuraPlayer extends StatelessWidget {
     final track = player.track;
     if (track == null) return const SizedBox.shrink();
     return JizuraLyricsPage(
+      seekTarget: seekIdentity(player),
       trackKey: track.id,
       title: track.title,
       artist: track.artist,

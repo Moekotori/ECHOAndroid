@@ -42,7 +42,7 @@ internal class CloudSmb(address: String, user: String, private val secret: Strin
                 val key = listOfNotNull(folder?.takeIf(String::isNotEmpty), name).joinToString("/")
                 if (FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value and row.fileAttributes != 0L) {
                     CloudEntry.folder(key, name)
-                } else CloudEntry.audio(key, name, null)
+                } else CloudEntry.sibling(key, name, null)
             }
             mountedPage(rows, cursor)
         }
@@ -165,7 +165,7 @@ internal class CloudDocumentTree(private val resolver: ContentResolver, private 
                 val name = result.getString(1) ?: continue
                 val mime = result.getString(2)
                 val row = if (mime == DocumentsContract.Document.MIME_TYPE_DIR) CloudEntry.folder(key, name)
-                    else CloudEntry.audio(key, name, mime)
+                    else CloudEntry.sibling(key, name, mime)
                 if (row != null) rows += row
             }
         }
@@ -177,6 +177,7 @@ private fun mountedPage(rows: List<CloudEntry>, cursor: String?): CloudDirectory
     if (rows.size > 20_000) throw CloudFailure("directoryTooLarge")
     val offset = cursor?.toIntOrNull() ?: 0
     require(offset >= 0 && (cursor == null || cursor == offset.toString()))
-    val page = rows.sortedWith(compareBy({ !it.folder }, { it.name.lowercase() })).drop(offset).take(100)
-    return CloudDirectory(page, (offset + page.size).toString().takeIf { page.isNotEmpty() && offset + page.size < rows.size })
+    val visible = rows.filterNot { it.companionFile }
+    val page = visible.sortedWith(compareBy({ !it.folder }, { it.name.lowercase() })).drop(offset).take(100)
+    return CloudDirectory(page, (offset + page.size).toString().takeIf { page.isNotEmpty() && offset + page.size < visible.size }, rows)
 }

@@ -54,7 +54,7 @@ internal class EchoCastChannel(
     private var watch: Job? = null
     private val browser by lazy { EchoLanRendererBrowser(context) }
     private val catalog = library.sharedTracks()
-    private val media = LanCastMedia(context.contentResolver)
+    private val media = LanCastMedia(context)
     private val dlna = EchoDlnaClient()
     private val chromecast = EchoChromecastClient()
     private val outputLock = Mutex()
@@ -169,8 +169,14 @@ internal class EchoCastChannel(
             published = withContext(Dispatchers.IO) {
                 val indexed = sources.filter { EchoLinkCastPolicy.isLocalFileUri(it.uri) }.distinctBy { it.id }
                     .associate { source -> source.id to catalog.track(source.id)?.let(::sharedPublication) }
-                if (indexed.values.any { it?.sourceRange != null }) {
+                if (sources.any { indexed[it.id]?.sourceRange != null && !it.canRenderCue() }) {
                     throw CastFailure("clippedTrack", "The queue contains a clipped track")
+                }
+                // Preflight just the first movement. Remaining movements are opened on demand.
+                val selected = sources[first]
+                if (selected.canRenderCue()) {
+                    val uri = selected.castPublication(target.host, indexed[selected.id]).uri
+                    media.open(uri, 0)?.close() ?: throw CastFailure("unsupportedFormat", "Cannot prepare this CUE movement")
                 }
                 val port = listener.start()
                 listener.publish(

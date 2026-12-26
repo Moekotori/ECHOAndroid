@@ -1,0 +1,363 @@
+diff --git a/core/model/src/main/java/app/echo/android/model/library/PlaylistImportPreview.kt b/core/model/src/main/java/app/echo/android/model/library/PlaylistImportPreview.kt
+--- a/core/model/src/main/java/app/echo/android/model/library/PlaylistImportPreview.kt
++++ b/core/model/src/main/java/app/echo/android/model/library/PlaylistImportPreview.kt
+@@ -33,7 +33,7 @@
+ }
+ 
+ object PlaylistImportLimits {
+-    const val MaxBytes = 256 * 1024
+-    const val MaxEntries = 2_000
++    const val MaxBytes = 16 * 1024 * 1024
++    const val MaxEntries = 10_000
+     const val MaxUnresolvedPreview = 12
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+@@ -33,9 +33,12 @@
+         FilePlaylistEntryEntity::class,
+         LibraryLikedAlbumEntity::class,
+         LibraryHiddenBuiltinPlaylistEntity::class,
++        MobilePlaylistLayout::class,
++        MobilePlaylistChange::class,
++        MobilePlaylistItem::class,
+     ],
+     views = [VisibleLibraryTrackView::class],
+-    version = 36,
++    version = 37,
+     exportSchema = true,
+ )
+ abstract class EchoLibraryDatabase : RoomDatabase() {
+@@ -99,9 +102,23 @@
+                         Migration33To34,
+                         Migration34To35,
+                         Migration35To36,
++                        Migration36To37,
+                     )
+                     .build()
+                     .also { instance = it }
++            }
++        }
++
++        internal val Migration36To37 = object : Migration(36, 37) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("CREATE TABLE IF NOT EXISTS mobile_playlist_layout (playlistId TEXT NOT NULL PRIMARY KEY, folder TEXT NOT NULL, pinned INTEGER NOT NULL)")
++                db.execSQL("""CREATE TABLE IF NOT EXISTS mobile_playlist_history (
++                    event INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, playlistId TEXT NOT NULL, name TEXT NOT NULL,
++                    source TEXT NOT NULL, artwork TEXT, reason TEXT NOT NULL, created INTEGER NOT NULL,
++                    expected INTEGER, total INTEGER NOT NULL, rule TEXT, folder TEXT NOT NULL, pinned INTEGER NOT NULL)""")
++                db.execSQL("""CREATE TABLE IF NOT EXISTS mobile_playlist_history_items (
++                    event INTEGER NOT NULL, position INTEGER NOT NULL, trackId TEXT NOT NULL, uriKey TEXT, duration INTEGER,
++                    document TEXT, PRIMARY KEY(event, position))""")
+             }
+         }
+ 
+@@ -841,3 +858,19 @@
+             """
+     }
+ }
++
++// History deliberately outlives the active playlist. Write it inside the same Room transaction.
++@androidx.room.Entity(tableName = "mobile_playlist_layout")
++internal data class MobilePlaylistLayout(@androidx.room.PrimaryKey val playlistId: String, val folder: String, val pinned: Boolean)
++
++@androidx.room.Entity(tableName = "mobile_playlist_history")
++internal data class MobilePlaylistChange(
++    @androidx.room.PrimaryKey(autoGenerate = true) val event: Long, val playlistId: String, val name: String,
++    val source: String, val artwork: String?, val reason: String, val created: Long, val expected: Long?,
++    val total: Int, val rule: String?, val folder: String, val pinned: Boolean,
++)
++
++@androidx.room.Entity(tableName = "mobile_playlist_history_items", primaryKeys = ["event", "position"])
++internal data class MobilePlaylistItem(
++    val event: Long, val position: Int, val trackId: String, val uriKey: String?, val duration: Long?, val document: String?,
++)
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+@@ -47,33 +47,56 @@
+     }
+ 
+     /** File and Room playlists share one order and one page boundary in the mobile browser. */
+-    suspend fun mobilePlaylists(query: EchoPhoneCatalogQuery, sort: String, descending: Boolean): EchoPhoneCatalogPage =
+-        withContext(Dispatchers.IO) {
+-            database.withTransaction {
+-                val regular = groups(query, mutableListOf())
+-                val body = """$local SELECT * FROM ($regular UNION ALL
+-                    SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists WHERE source = 'file-playlist')"""
+-                val filter = if (query.search.isEmpty()) "" else " WHERE title LIKE ? ESCAPE '\\'"
+-                val args = if (query.search.isEmpty()) emptyList() else listOf("%${escapeSqlLikeArgument(query.search)}%")
+-                val column = when (sort) {
+-                    "count" -> "count"
+-                    "name" -> "title COLLATE NOCASE"
+-                    else -> throw IllegalArgumentException("Unknown playlist order")
+-                }
+-                val direction = if (descending) "DESC" else "ASC"
+-                val offset = (query.page - 1) * 50
+-                val entries = database.query(SimpleSQLiteQuery(
+-                    "$body$filter ORDER BY $column $direction, title COLLATE NOCASE, id LIMIT 50 OFFSET ?",
+-                    (args + offset.toString()).toTypedArray(),
+-                )).use { cursor -> buildList { while (cursor.moveToNext()) add(entry(cursor)) } }
+-                val total = if (entries.size < 50 && (offset == 0 || entries.isNotEmpty())) offset + entries.size else {
+-                    val countFilter = filter.replace("title LIKE", "name LIKE").replace(" WHERE", " AND")
+-                    database.query(SimpleSQLiteQuery("SELECT COUNT(*) FROM library_playlists WHERE source IN ('mediastore','saf','file-playlist')$countFilter", args.toTypedArray()))
+-                        .use { it.moveToFirst(); it.getInt(0) }
+-                }
+-                EchoPhoneCatalogPage(entries, total, query.page)
+-            }
+-        }
++    suspend fun mobilePlaylists(query: EchoPhoneCatalogQuery, sort: String, descending: Boolean,
++        scope: String = "", folder: String? = null): EchoPhoneCatalogPage = withContext(Dispatchers.IO) {
++        database.withTransaction {
++            val regular = groups(query, mutableListOf())
++            val args = mutableListOf<Any>()
++            val where = buildString {
++                if (query.search.isNotEmpty()) {
++                    append(" AND p.name LIKE ? ESCAPE '\\'")
++                    args.add("%${escapeSqlLikeArgument(query.search)}%")
++                }
++                when (scope) {
++                    "smart" -> append(" AND r.playlistId IS NOT NULL")
++                    "regular" -> append(" AND r.playlistId IS NULL AND p.source != 'file-playlist'")
++                    "files" -> append(" AND p.source = 'file-playlist'")
++                    "pinned" -> append(" AND (m.pinned=1 OR r.pinned=1)")
++                }
++                if (folder != null) {
++                    append(" AND (COALESCE(m.folder,'')=? OR instr(m.folder, ?)=1)")
++                    args.add(folder)
++                    args.add("$folder/")
++                }
++            }
++            val projection = """FROM library_playlists p
++                LEFT JOIN mobile_playlist_layout m ON m.playlistId=p.id
++                LEFT JOIN library_smart_rules r ON r.playlistId=p.id
++                WHERE p.source IN ('mediastore','saf','file-playlist')$where"""
++            val column = when (sort) {
++                "count" -> "rows_.count"
++                "modified" -> "p.updatedAtEpochMs"
++                "name" -> "p.name COLLATE NOCASE"
++                else -> throw IllegalArgumentException("Unknown playlist order")
++            }
++            val direction = if (descending) "DESC" else "ASC"
++            val offset = (query.page - 1) * 50
++            val body = """$local, rows_ AS ($regular UNION ALL
++                SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists WHERE source='file-playlist')
++                SELECT rows_.* FROM rows_ JOIN library_playlists p ON p.id=rows_.id
++                LEFT JOIN mobile_playlist_layout m ON m.playlistId=p.id
++                LEFT JOIN library_smart_rules r ON r.playlistId=p.id WHERE 1=1$where
++                ORDER BY CASE WHEN m.pinned=1 OR r.pinned=1 THEN 0 ELSE 1 END,
++                $column $direction, p.name COLLATE NOCASE, p.id LIMIT 50 OFFSET ?"""
++            val entries = database.query(SimpleSQLiteQuery(body, (args + offset).toTypedArray())).use { cursor ->
++                buildList { while (cursor.moveToNext()) add(entry(cursor)) }
++            }
++            val total = if (entries.size < 50 && (offset == 0 || entries.isNotEmpty())) offset + entries.size else
++                database.query(SimpleSQLiteQuery("SELECT COUNT(*) $projection", args.toTypedArray()))
++                    .use { it.moveToFirst(); it.getInt(0) }
++            EchoPhoneCatalogPage(entries, total, query.page)
++        }
++    }
+ 
+     /** Explicit display order for scoped song lists. Manual playlist order remains the default. */
+     suspend fun browsedTracks(
+diff --git a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+@@ -16,20 +16,27 @@
+ internal fun syncLocalId(key: String): String = if (key.startsWith("android:local:")) key.removePrefix("android:")
+     else SyncPlaylistPrefix + Base64.encodeToString(key.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+ 
+-suspend fun EchoLibraryRepository.syncCollections(): List<EchoSyncCollection> = withContext(Dispatchers.IO) {
+-    val rows = database.playlistDao().getPlaylistsBySource(LibrarySource.MediaStore.id)
+-        .filterNot { it.id.startsWith(EchoSmartPlaylistRule.IdPrefix) || LibrarySmartPlaylistKind.fromId(it.id) != null }
+-    require(rows.size <= 500)
+-    val count = database.openHelper.readableDatabase.query("SELECT COUNT(*) FROM library_favorites f JOIN visible_library_tracks t ON t.id = f.trackId WHERE t.source IN ('mediastore','saf')").use {
+-        if (it.moveToFirst()) it.getInt(0) else 0
++suspend fun EchoLibraryRepository.syncCollections(offset: Int = 0, limit: Int = Int.MAX_VALUE): List<EchoSyncCollection> =
++    withContext(Dispatchers.IO) {
++        require(offset >= 0 && limit > 0)
++        val db = database.openHelper.readableDatabase
++        buildList {
++            if (offset == 0) {
++                val count = db.query("SELECT COUNT(*) FROM library_favorites f JOIN visible_library_tracks t ON t.id=f.trackId WHERE t.source IN ('mediastore','saf')")
++                    .use { it.moveToFirst(); it.getInt(0) }
++                add(EchoSyncCollection("favorites", "", count, true))
++            }
++            db.query("""SELECT p.id, p.name, (SELECT COUNT(*) FROM library_playlist_tracks m
++                JOIN visible_library_tracks t ON t.id=m.trackId WHERE m.playlistId=p.id)
++                FROM library_playlists p WHERE p.source='mediastore' AND p.id NOT LIKE 'local:rule:%'
++                AND p.id NOT IN ('local:recent','local:frequent','local:never','local:added','local:liked')
++                ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?""",
++                arrayOf<Any>(limit - size, maxOf(0, offset - 1))).use { cursor ->
++                while (cursor.moveToNext()) add(EchoSyncCollection(canonicalSyncKey(cursor.getString(0)),
++                    cursor.getString(1), cursor.getInt(2)))
++            }
++        }
+     }
+-    val counts = database.openHelper.readableDatabase.query(
+-        "SELECT m.playlistId, COUNT(*) FROM library_playlist_tracks m JOIN visible_library_tracks t ON t.id=m.trackId GROUP BY m.playlistId"
+-    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+-    listOf(EchoSyncCollection("favorites", "", count, true)) + rows.map {
+-        EchoSyncCollection(canonicalSyncKey(it.id), it.name, counts[it.id] ?: 0)
+-    }
+-}
+ 
+ suspend fun EchoLibraryRepository.syncExportBatch(collection: EchoSyncCollection, offset: Int): EchoSyncBatch = withContext(Dispatchers.IO) {
+     val rows = if (collection.favorites) database.trackDao().queryTracks(SimpleSQLiteQuery(
+diff --git a/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt b/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/PlaylistManagementRepository.kt
+@@ -150,11 +150,12 @@
+         val valid = ids.chunked(400).flatMap { database.trackDao().getTracksByIds(it).map { row -> row.id } }.toSet()
+         val existing = ids.chunked(400).flatMap { dao.existingMembers(id, it) }.toSet()
+         val additions = ids.filter { it in valid && it !in existing }
++        require(playlist.trackCount + additions.size <= 10_000) { "Playlist exceeds 10,000 tracks" }
+         val start = dao.lastPosition(id) + 1
+         additions.chunked(400).forEachIndexed { batch, tracks ->
+             dao.insertPlaylistTracks(tracks.mapIndexed { index, trackId -> LibraryPlaylistTrackEntity(id, trackId, start + batch * 400 + index) })
+         }
+-        if (additions.isNotEmpty()) dao.refreshMembershipSummary(id, System.currentTimeMillis())
++        if (additions.isNotEmpty()) dao.refreshMembershipSummary(id, maxOf(playlist.updatedAtEpochMs + 1, System.currentTimeMillis()))
+         additions.size
+     }
+ }
+diff --git a/core/data/src/main/java/app/echo/android/data/SmartPlaylistRepository.kt b/core/data/src/main/java/app/echo/android/data/SmartPlaylistRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/SmartPlaylistRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/SmartPlaylistRepository.kt
+@@ -95,3 +95,12 @@
+ suspend fun EchoLibraryRepository.deleteBookmark(id: String) = withContext(Dispatchers.IO) {
+     database.experienceDao().deleteBookmark(id)
+ }
++
++
++suspend fun EchoLibraryRepository.matchingSmartPlaylists(trackId: String): List<String> = withContext(Dispatchers.IO) {
++    database.query(SimpleSQLiteQuery("""SELECT r.playlistId FROM visible_library_tracks t
++        JOIN library_smart_rules r LEFT JOIN library_playback_stats s ON s.trackId=t.id
++        WHERE t.id=? AND ($SmartRuleMatchSql) ORDER BY r.playlistId""", arrayOf(trackId))).use { cursor ->
++        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
++    }
++}
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -395,7 +395,8 @@
+         }
+     }
+ 
+-    suspend fun exportBackupPlaylists(archived: List<ArchivedSelection> = archivedSelections()): List<app.echo.android.model.backup.EchoBackupPlaylist> {
++    suspend fun exportBackupPlaylists(archived: List<ArchivedSelection> = archivedSelections(),
++        onExport: ((String) -> Unit)? = null): List<app.echo.android.model.backup.EchoBackupPlaylist> {
+         val dao = database.playlistDao()
+         val missing = archived.flatMap { entry -> entry.members.map { (id, pos) -> id to (pos to entry.track.id) } }
+             .groupBy({ it.first }, { it.second })
+@@ -416,7 +417,7 @@
+                 pinnedToHome = rule?.pinned ?: false,
+                 sourceId = playlist.id.takeIf { rule == null && it.startsWith("local:") && !it.startsWith("local:sync:") },
+                 tracks = ids.mapNotNull(refs::get),
+-            ).partsForBackup(playlist.id)
++            ).partsForBackup(playlist.id).also { parts -> parts.forEach { onExport?.invoke(playlist.id) } }
+         }
+     }
+ 
+@@ -456,6 +457,7 @@
+         favorites: List<app.echo.android.model.backup.EchoBackupTrackRef>,
+         matches: Map<app.echo.android.model.backup.EchoBackupTrackRef, String?>? = null,
+         replaceRules: Boolean = false,
++        onRestore: ((Int, String) -> Unit)? = null,
+     ): app.echo.android.model.backup.EchoBackupRestoreResult {
+         // A null value in a confirmed preview is an explicit non-match.
+         val resolved = matches ?: (playlists.flatMap { it.tracks } + favorites).distinct().associateWith { resolveBackupTrack(it) }
+@@ -473,13 +475,16 @@
+         var playlistsRestored = 0
+         val existing = database.playlistDao().getPlaylistsBySource(LibrarySource.MediaStore.id)
+         val destinations = planBackupPlaylists(playlists, resolved).iterator()
++        var listIndex = -1
+         playlists.forEach { playlist ->
++            listIndex++
+             val smartRule = playlist.smartRule
+             if (smartRule != null) {
+                 val current = existing.firstOrNull { it.name.equals(playlist.name, true) && it.id.startsWith(app.echo.android.model.library.EchoSmartPlaylistRule.IdPrefix) }
+                 if (current != null && !replaceRules && smartPlaylistRule(current.id) != smartRule) return@forEach
+                 val restored = saveSmartPlaylist(current?.id, playlist.name, smartRule)
+                 if (playlist.pinnedToHome) pinSmartPlaylistToHome(restored.id, true)
++                onRestore?.invoke(listIndex, restored.id)
+                 playlistsRestored++
+                 return@forEach
+             }
+@@ -504,6 +509,7 @@
+                 )
+             }
+             persistPlaylistRecord(record)
++            onRestore?.invoke(listIndex, record.id)
+             playlistsRestored++
+         }
+         var favoritesRestored = 0
+diff --git a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+--- a/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
++++ b/core/data/src/main/java/app/echo/android/data/FilePlaylistStore.kt
+@@ -47,6 +47,18 @@
+ 
+     suspend fun readOrdered(id: String): List<LibraryTrackEntity> =
+         read(id, PlaylistOrderStore(context).observe(id).first())
++
++    /** Common manual-order pages need only decode the visible entries. */
++    suspend fun manualWindow(id: String, offset: Int, limit: Int): Pair<List<LibraryTrackEntity>, Int>? {
++        if (!owns(id)) return null
++        val order = PlaylistOrderStore(context).observe(id).first()
++        if (!order.isManual || order.descending) return null
++        val dao = database.playlistDao()
++        return database.withTransaction {
++            val total = dao.getPlaylist(id)?.trackCount ?: 0
++            dao.fileWindow(id, offset, limit).map { decode(it) } to total
++        }
++    }
+ 
+     internal fun pagingSource(id: String, order: PlaylistTrackOrder) = FilePlaylistPagingSource(
+         readRows = { read(id, order) }, observe = { source ->
+@@ -166,6 +178,7 @@
+         targetId: String? = null,
+         createId: String? = null,
+         planned: Boolean = false,
++        onRestore: ((String) -> Unit)? = null,
+     ) = withContext(Dispatchers.IO) {
+         validateFilePlaylistTracks(rows)
+         database.withTransaction {
+@@ -175,6 +188,7 @@
+                 val ordered = restored + readOrdered(targetId).filter { it.contentUri !in restoredUris }
+                 if (ordered.size <= MaxEntries) {
+                     save(targetId, ordered)
++                    onRestore?.invoke(targetId)
+                     return@withTransaction
+                 }
+             }
+@@ -186,6 +200,7 @@
+             val id = createId ?: "files:${UUID.randomUUID()}"
+             require(owns(id) && database.playlistDao().getPlaylist(id) == null)
+             createRows(id, name, restored)
++            onRestore?.invoke(id)
+             Unit
+         }
+     }
+@@ -242,7 +257,7 @@
+             0L, LibrarySource.FilePlaylist.id, fileName = text("name"), clipStartMs = obj.optLong("clipStart"), clipEndMs = obj.optLong("clipEnd"), rating = obj.optInt("rating").coerceIn(0, 5))
+     }
+     companion object {
+-        const val MaxEntries = 2_000
++        const val MaxEntries = 10_000
+         fun owns(id: String) = id.matches(Regex("files:[0-9a-fA-F-]{36}"))
+         fun ownsTrack(id: String) = id.startsWith("file:")
+         fun uriKey(uri: String) = MessageDigest.getInstance("SHA-256").digest(uri.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+diff --git a/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt b/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryPlaylistDao.kt
+@@ -36,8 +36,10 @@
+     fun observePlaylist(id: String): Flow<LibraryPlaylistEntity?>
+     @Query("SELECT playlistId FROM file_playlist_entries WHERE uriKey = :uriKey")
+     fun observePrivateMemberships(uriKey: String): Flow<List<String>>
+-    @Query("SELECT * FROM file_playlist_entries WHERE playlistId = :id ORDER BY position LIMIT 2001")
++    @Query("SELECT * FROM file_playlist_entries WHERE playlistId = :id ORDER BY position LIMIT 10001")
+     suspend fun fileEntries(id: String): List<FilePlaylistEntryEntity>
++    @Query("SELECT * FROM file_playlist_entries WHERE playlistId = :id ORDER BY position LIMIT :limit OFFSET :offset")
++    suspend fun fileWindow(id: String, offset: Int, limit: Int): List<FilePlaylistEntryEntity>
+     @Query("SELECT * FROM file_playlist_entries WHERE id = :id LIMIT 1")
+     suspend fun fileEntry(id: String): FilePlaylistEntryEntity?
+     @Query("SELECT * FROM file_playlist_entries WHERE id IN (:ids)")

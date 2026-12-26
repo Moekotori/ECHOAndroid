@@ -9,10 +9,13 @@ import '../lyrics/lyric_sidecars.dart';
 
 Future<List<LyricLine>> loadPcLyrics(
   CompanionSession session,
-  String trackId,
-) async {
+  String trackId, {
+  void Function()? onInstrumental,
+}) async {
   try {
-    return pcLyricsFromResponse(await session.catalog.lyrics(trackId));
+    final response = await session.catalog.lyrics(trackId);
+    if (response?['kind'] == 'instrumental') onInstrumental?.call();
+    return pcLyricsFromResponse(response);
   } on Exception {
     return [];
   }
@@ -20,40 +23,47 @@ Future<List<LyricLine>> loadPcLyrics(
 
 /// 把 Echo Link 歌词响应（与 PC 歌词覆盖文件同形）转成歌词行。
 List<LyricLine> pcLyricsFromResponse(Map<String, Object?>? response) {
-  if (response case {'kind': 'plain', 'plainText': final String text}) {
-    return LyricsParser.parsePlain(text).lines;
-  }
-  if (response?['kind'] != 'synced') return [];
+  final plain = response?['kind'] == 'plain';
+  if (!plain && response?['kind'] != 'synced') return [];
   final offset = (response?['offsetMs'] as num?)?.round() ?? 0;
   // 不用 1 << 53 做上限：网页上位移按 32 位算，结果是 0，所有行都会落到 0:00。
   Duration time(num milliseconds) =>
       Duration(milliseconds: math.max(0, milliseconds.round() + offset));
   final lines = <LyricLine>[];
   void addLine(Map line, {bool background = false}) {
-    if (line case {'timeMs': final num start, 'text': final String text}) {
-      final words = [
-        for (final word in (line['words'] as List? ?? const []))
-          if (word case {'startMs': final num start, 'text': final String text})
-            LyricWord(
-              time(start),
-              text,
-              end: switch (word['endMs']) {
-                final num end => time(end),
-                _ => null,
-              },
-            ),
+    final at = line['timeMs'];
+    if (line['text'] case final String text when plain || at is num) {
+      List<LyricWord> wordsFor(String key) => [
+        if (!plain)
+          for (final word in (line[key] as List? ?? const []).take(1024))
+            if (word case {
+              'startMs': final num start,
+              'text': final String text,
+            })
+              LyricWord(
+                time(start),
+                text,
+                end: switch (word['endMs']) {
+                  final num end => time(end),
+                  _ => null,
+                },
+              ),
       ];
       lines.add(
         LyricLine(
-          time(start),
+          plain ? LyricLine.untimed : time(at as num),
           text,
-          end: switch (line['endMs']) {
+          end: switch (plain ? null : line['endMs']) {
             final num end => time(end),
             _ => null,
           },
           background: background,
           speaker: (line['agentId'] ?? line['agentName']) as String?,
-          words: LyricWord.alignToText(text, words),
+          words: LyricWord.alignToText(text, wordsFor('words')),
+          romanizationWords: LyricWord.alignToText(
+            line['romanization'] as String? ?? '',
+            wordsFor('romanizationWords'),
+          ),
           translation: line['translation'] as String?,
           romanization: line['romanization'] as String?,
           alternates: [
@@ -76,6 +86,18 @@ List<LyricLine> pcLyricsFromResponse(Map<String, Object?>? response) {
   for (final line
       in (response?['lines'] as List? ?? const []).whereType<Map>()) {
     addLine(line);
+  }
+  if (!lines.any((line) => line.text.trim().isNotEmpty)) {
+    if (plain && response?['plainText'] is String) {
+      return LyricsParser.parsePlain(response!['plainText'] as String).lines;
+    }
+    if (response?['syncedText'] case final String text when !plain) {
+      final parsed = LyricsParser.parse(text);
+      return [
+        for (final line in parsed.lines)
+          line.retimed((d) => time(d.inMilliseconds)),
+      ];
+    }
   }
   mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
   return dropBorrowedCompanions(lines);

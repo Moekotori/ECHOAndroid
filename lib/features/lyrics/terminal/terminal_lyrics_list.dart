@@ -7,9 +7,9 @@ import '../lyrics_clock.dart';
 import 'terminal_tone.dart';
 import 'terminal_usage.dart';
 
-/// 终端样式的歌词行：时间戳、`❯` 指示和正文，当前行下方附逐字进度。
+/// 终端样式的歌词行：时间戳、指示和正文，当前行下方附逐字进度。
 ///
-/// 行高固定，换行时各行平移到位；拖动列表进入浏览，点一行跳转。
+/// 按系统字号给歌词和附加行留位。拖动列表进入浏览，点一行跳转。
 /// 移植自 PC 端 `terminal_code/lyrics.rs`。
 class TerminalLyricsList extends StatefulWidget {
   const TerminalLyricsList({
@@ -20,6 +20,7 @@ class TerminalLyricsList extends StatefulWidget {
     required this.tone,
     required this.em,
     required this.cursor,
+    this.focusFirst = false,
     required this.moving,
     required this.translation,
     this.pronunciation = false,
@@ -38,6 +39,7 @@ class TerminalLyricsList extends StatefulWidget {
 
   /// 浏览光标所在行；跟随播放时为 null。
   final int? cursor;
+  final bool focusFirst;
 
   /// 正在播放且允许动效：当前行才逐字打出来。
   final bool moving;
@@ -67,7 +69,10 @@ class TerminalLyricsList extends StatefulWidget {
 class _TerminalLyricsListState extends State<TerminalLyricsList> {
   double _drag = 0;
 
-  double get _pitch => widget.em * TerminalLyricsList.pitch;
+  double get _scaledEm => MediaQuery.textScalerOf(
+    context,
+  ).scale(widget.em).clamp(widget.em, double.infinity);
+  double get _pitch => _scaledEm * TerminalLyricsList.pitch;
 
   void _dragBy(double dy) {
     _drag -= dy;
@@ -88,17 +93,20 @@ class _TerminalLyricsListState extends State<TerminalLyricsList> {
   );
 
   Widget _rows(BuildContext context, int active, double height) {
-    final em = widget.em, lines = widget.lines;
+    final lines = widget.lines;
     final lit = widget.clock.activeRows.value;
     final extra = lit.contains(active)
-        ? em * TerminalLyricsList._extra(_secondary(lines[active]).length)
+        ? _scaledEm *
+              TerminalLyricsList._extra(_secondary(lines[active]).length)
         : 0.0;
     final rows = ((height - extra + 1) / _pitch).floor().clamp(2, 12);
     final focus = widget.cursor ?? active;
-    final first = (focus - rows * 3 ~/ 8).clamp(
-      0,
-      (lines.length - rows).clamp(0, lines.length),
-    );
+    final first = widget.focusFirst
+        ? focus.clamp(0, lines.length)
+        : (focus - rows * 3 ~/ 8).clamp(
+            0,
+            (lines.length - rows).clamp(0, lines.length),
+          );
     final duration = Motion.of(context, const Duration(milliseconds: 280));
     final from = (first - 1).clamp(0, lines.length);
     final to = (first + rows + 1).clamp(0, lines.length);
@@ -117,13 +125,16 @@ class _TerminalLyricsListState extends State<TerminalLyricsList> {
                 left: 0,
                 right: 0,
                 top: (i - first) * _pitch + (i > active ? extra : 0),
-                height: _pitch + (i == active ? extra : 0),
-                child: AnimatedOpacity(
-                  duration: duration,
-                  opacity: lit.contains(i) || i == widget.cursor
-                      ? 1
-                      : 1 - ((i - focus).abs().clamp(0, 6)) * .075,
-                  child: _row(i, active),
+                // 换行时附加内容立即出现，只有位置做动画，避免把新内容挤进上一帧的单行高度。
+                child: SizedBox(
+                  height: _pitch + (i == active ? extra : 0),
+                  child: AnimatedOpacity(
+                    duration: duration,
+                    opacity: lit.contains(i) || i == widget.cursor
+                        ? 1
+                        : 1 - ((i - focus).abs().clamp(0, 6)) * .075,
+                    child: _row(i, active),
+                  ),
                 ),
               ),
           ],
@@ -211,7 +222,7 @@ class _TerminalLyricsListState extends State<TerminalLyricsList> {
                 width: em * 1.3,
                 child: Text(
                   current
-                      ? '❯'
+                      ? '>'
                       : cursor
                       ? '›'
                       : '',

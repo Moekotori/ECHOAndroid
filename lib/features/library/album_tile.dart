@@ -15,6 +15,14 @@ class AlbumTile extends StatelessWidget {
     this.onLongPress,
     this.heroTag,
   });
+  // 正方形封面下有两行文字。横向货架和曲库网格共用高度，保留默认行距。
+  static double captionHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context);
+    final title = (scale.scale(13.5) * 18 / 13.5).ceilToDouble();
+    final artist = (scale.scale(12) * 16 / 12).ceilToDouble();
+    return 18 + title + artist;
+  }
+
   final Album album;
   final VoidCallback onTap;
 
@@ -61,25 +69,38 @@ class AlbumTile extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 13.5,
+              height: 18 / 13.5,
               fontWeight: FontWeight.w600,
               letterSpacing: -.1,
               color: c.fg,
             ),
           ),
           const SizedBox(height: 3),
-          Row(
-            children: [
-              FormatBadge(album.lead.quality),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  album.artist,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: c.fg2),
+          LayoutBuilder(
+            builder: (context, box) => Row(
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: box.maxWidth * .55),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: FormatBadge(album.lead.quality),
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    album.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 16 / 12,
+                      color: c.fg2,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

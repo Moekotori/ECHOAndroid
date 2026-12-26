@@ -263,6 +263,7 @@ class _DeviceFoldersPageState extends State<DeviceFoldersPage> {
                           key: const ValueKey('empty'),
                           dense: true,
                           title: l10n.libraryFolderEmpty,
+                          detail: l10n.libraryFoldersHint,
                         )
                       : const SizedBox(
                           key: ValueKey('ok'),

@@ -478,13 +478,31 @@ class PluginController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetHomeLayout() {
-    _saved.remove('order:home');
-    for (final key in orderedComponents('home')) {
-      _saved.remove('hidden:$key');
+  bool get hasHomeLayoutChanges =>
+      _order('home').isNotEmpty ||
+      orderedComponents('home').any(componentHidden);
+
+  /// 只保存本次重置涉及的首页排序和显隐。撤销不碰插件授权、设置或其他页面。
+  VoidCallback resetHomeLayout() {
+    final keys = [
+      'order:home',
+      for (final key in orderedComponents('home')) 'hidden:$key',
+    ];
+    final before = <String, Object>{
+      for (final key in keys)
+        if (_saved.containsKey(key)) key: _saved[key]!,
+    };
+    for (final key in keys) {
+      _saved.remove(key);
     }
     _scheduleSave();
     notifyListeners();
+    return () {
+      if (hasHomeLayoutChanges) return;
+      _saved.addAll(before);
+      _scheduleSave();
+      notifyListeners();
+    };
   }
 
   String surfaceKey(SurfaceEntry entry) =>

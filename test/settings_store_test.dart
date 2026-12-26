@@ -61,6 +61,31 @@ void main() {
     settings.dispose();
   });
 
+  test('滑动切歌振动默认关闭，升级不继承按键振动，显式选择能保存和恢复', () async {
+    for (final previous in [null, true, false]) {
+      final store = MemorySettingsStore({
+        'haptics': ?previous,
+      });
+      final settings = await SettingsController.load(store);
+      addTearDown(settings.dispose);
+      expect(settings.flag('swipeTrackHaptics'), isFalse);
+      expect(settings.flag('haptics'), previous ?? true);
+      settings.set('swipeTrackHaptics', true);
+      await settings.flush();
+      final reopened = await SettingsController.load(store);
+      addTearDown(reopened.dispose);
+      expect(reopened.flag('swipeTrackHaptics'), isTrue);
+      expect(reopened.flag('haptics'), previous ?? true);
+      final backup = reopened.backupPreferences();
+      reopened.set('swipeTrackHaptics', false);
+      reopened.restorePreferences(backup);
+      expect(reopened.flag('swipeTrackHaptics'), isTrue);
+      reopened.set('swipeTrackHaptics', false);
+      await reopened.flush();
+      expect((await store.load())['swipeTrackHaptics'], isFalse);
+    }
+  });
+
   test('旧声道校准在载入和还原后继续生效，显式关闭优先', () async {
     final settings = await SettingsController.load(
       MemorySettingsStore({'channel.left.delay': 3.5}),

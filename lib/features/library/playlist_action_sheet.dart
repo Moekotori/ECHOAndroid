@@ -6,6 +6,10 @@ import '../../design/sheet_frame.dart';
 import '../../l10n/localization.dart';
 
 enum PlaylistAction {
+  play,
+  shuffle,
+  enqueue,
+  folder,
   missing,
   add,
   select,
@@ -45,9 +49,17 @@ Future<PlaylistAction?> showPlaylistActions(
   bool canChangeCover = false,
   bool canShare = false,
   bool? pinnedToHome,
+  bool canPlay = false,
+  bool canOrganize = false,
+  bool smart = false,
 }) {
   final l10n = context.l10n;
   final rows = [
+    if (canPlay) ...[
+      (PlaylistAction.play, Icons.play_arrow_rounded, l10n.playlistPlayAll),
+      (PlaylistAction.shuffle, Icons.shuffle_rounded, l10n.shuffle),
+      (PlaylistAction.enqueue, Icons.playlist_add_rounded, l10n.addToQueue),
+    ],
     if (inPage) ...[
       if (canAdd)
         (PlaylistAction.add, Icons.add_rounded, l10n.playlistAddSongs),
@@ -60,14 +72,8 @@ Future<PlaylistAction?> showPlaylistActions(
       if (canOrder)
         (PlaylistAction.order, Icons.swap_vert_rounded, l10n.playlistOrder),
     ],
-    if (pinnedToHome != null) ...[
+    if (smart)
       (PlaylistAction.rules, Icons.tune_rounded, l10n.playlistEditRules),
-      (
-        PlaylistAction.pinHome,
-        Icons.push_pin_outlined,
-        pinnedToHome ? l10n.playlistUnpinHome : l10n.playlistPinHome,
-      ),
-    ],
     if (canRename)
       (PlaylistAction.rename, Icons.mode_edit_outline_outlined, l10n.rename),
     (
@@ -78,6 +84,18 @@ Future<PlaylistAction?> showPlaylistActions(
   ];
   // 低频操作收在「更多操作」里，抽屉默认只有日常几项。
   final more = [
+    if (pinnedToHome != null)
+      (
+        PlaylistAction.pinHome,
+        Icons.push_pin_outlined,
+        pinnedToHome ? l10n.playlistUnpinHome : l10n.playlistPinHome,
+      ),
+    if (canOrganize)
+      (
+        PlaylistAction.folder,
+        Icons.drive_file_move_outline,
+        l10n.playlistSetFolder,
+      ),
     if (canChangeCover)
       (PlaylistAction.cover, Icons.image_outlined, l10n.playlistChangeCover),
     if (canExport)
@@ -89,7 +107,11 @@ Future<PlaylistAction?> showPlaylistActions(
     if (canShare)
       (PlaylistAction.share, Icons.ios_share_rounded, l10n.playlistShare),
     if (canCopy)
-      (PlaylistAction.copy, Icons.content_copy_rounded, l10n.playlistCopy),
+      (
+        PlaylistAction.copy,
+        Icons.content_copy_rounded,
+        smart ? l10n.playlistSmartCopy : l10n.playlistCopy,
+      ),
     if (canManageMissing)
       (
         PlaylistAction.missing,

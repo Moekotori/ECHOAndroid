@@ -1,8 +1,8 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../l10n/localization.dart';
 import 'correction_graph.dart';
@@ -386,7 +386,7 @@ class _HoldButton extends StatelessWidget {
       child: Listener(
         onPointerDown: enabled
             ? (_) {
-                if (haptics) HapticFeedback.lightImpact();
+                if (haptics) EchoHaptics.lightImpact(context);
                 onHold(true);
               }
             : null,

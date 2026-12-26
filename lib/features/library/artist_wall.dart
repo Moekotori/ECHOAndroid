@@ -129,116 +129,133 @@ class ArtistSpotlight extends StatelessWidget {
       semanticLabel: context.l10n.topArtistSemantics(
         artist.displayName(context.l10n),
       ),
-      child: Container(
-        height: 156,
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          color: c.surface,
-        ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36),
-              child: Transform.scale(
-                scale: 1.6,
-                child: CoverImage(artist.cover, radius: 0, border: false),
-              ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // 保留播放按钮的触控区，文字较大时缩小头像，把播放次数另起一行。
+          final scaled = MediaQuery.textScalerOf(context).scale(12.5);
+          final compact = box.maxWidth < 210 + 14 * scaled;
+          final gap = compact ? 12.0 : 18.0;
+          final avatar = (box.maxWidth - 34 - 46 - gap - 10 * scaled).clamp(
+            64.0,
+            112.0,
+          );
+          final summary = artist.summary(context.l10n);
+          final plays = context.l10n.playCountValue(artist.plays);
+          return Container(
+            constraints: const BoxConstraints(minHeight: 156),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              color: c.surface,
             ),
-            // 宽卡（平板横屏）上文字离左缘很近，提亮层要在头像后就铺满，否则文字压在饱和色上看不清。
-            LayoutBuilder(
-              builder: (context, box) => DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    stops: box.maxWidth > 640 ? const [.08, .3] : null,
-                    colors: c.isDark
-                        ? const [Color(0x33000000), Color(0x99000000)]
-                        : const [Color(0x22FFFFFF), Color(0xB3FFFFFF)],
+            child: Stack(
+              fit: StackFit.passthrough,
+              children: [
+                Positioned.fill(
+                  child: ImageFiltered(
+                    imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36),
+                    child: Transform.scale(
+                      scale: 1.6,
+                      child: CoverImage(artist.cover, radius: 0, border: false),
+                    ),
                   ),
                 ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 18, 16, 18),
-              child: Row(
-                children: [
-                  SizedBox.square(
-                    dimension: 112,
-                    child: ArtistAvatar(artist: artist, ring: false),
+                // 宽卡（平板横屏）上文字离左缘很近，提亮层要在头像后就铺满，否则文字压在饱和色上看不清。
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        stops: box.maxWidth > 640 ? const [.08, .3] : null,
+                        colors: c.isDark
+                            ? const [Color(0x33000000), Color(0x99000000)]
+                            : const [Color(0x22FFFFFF), Color(0xB3FFFFFF)],
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 18),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          context.l10n.topArtist,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 1.2,
-                            color: ink,
-                          ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 16, 18),
+                  child: Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: avatar,
+                        child: ArtistAvatar(artist: artist, ring: false),
+                      ),
+                      SizedBox(width: gap),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              context.l10n.topArtist,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 1.2,
+                                color: ink,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              artist.displayName(context.l10n),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 22,
+                                height: 1.15,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -.4,
+                                color: c.fg,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              compact
+                                  ? '$summary\n$plays'
+                                  : context.l10n.itemSummary(summary, plays),
+                              maxLines: compact ? 3 : 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: c.fg2,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
+                      ),
+                      Pressable(
+                        scale: .9,
+                        onTap: onPlay,
+                        semanticLabel: context.l10n.playNamedItem(
                           artist.displayName(context.l10n),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 22,
-                            height: 1.15,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -.4,
+                        ),
+                        child: Container(
+                          width: 46,
+                          height: 46,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
                             color: c.fg,
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          context.l10n.itemSummary(
-                            artist.summary(context.l10n),
-                            context.l10n.playCountValue(artist.plays),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: c.fg2,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            size: 28,
+                            color: c.bg,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  Pressable(
-                    scale: .9,
-                    onTap: onPlay,
-                    semanticLabel: context.l10n.playNamedItem(
-                      artist.displayName(context.l10n),
-                    ),
-                    child: Container(
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c.fg,
                       ),
-                      child: Icon(
-                        Icons.play_arrow_rounded,
-                        size: 28,
-                        color: c.bg,
-                      ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -254,6 +271,14 @@ class ArtistTile extends StatelessWidget {
     required this.onTap,
     this.heroTag,
   });
+  // 头像比网格宽度少 8，文字上方和两行之间合计 12。
+  static double captionHeight(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context);
+    final name = (scale.scale(13.5) * 18 / 13.5).ceilToDouble();
+    final summary = (scale.scale(11.5) * 16 / 11.5).ceilToDouble();
+    return 6 + name + summary;
+  }
+
   final ArtistSummary artist;
   final bool nowPlaying, playing;
   final VoidCallback onTap;

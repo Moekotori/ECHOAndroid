@@ -1,4 +1,352 @@
 {
+  "tagExtraContent": "Tag values, one per line",
+  "tagExtraNameHelp": "Start with a letter or digit. Use A–Z, 0–9, spaces, dots, underscores or hyphens.",
+  "tagExtraReserved": "Choose another name. This field is built in or protected.",
+  "tagExtraExists": "This field is already listed. Tap the existing field to edit it.",
+  "tagExtraTotal": "Enter a whole number from 1 to 65535",
+  "tagExtraDate": "Enter a valid date as YYYY, YYYY-MM or YYYY-MM-DD",
+  "tagExtraLength": "Use up to 32 values, each up to 4096 characters.",
+  "pluginColorQuick": "Tap a color to apply it, or enter a code and save.",
+  "pluginColorFormat": "Enter a 6- or 8-digit hex color such as #3388FF or #3388FF80",
+  "eqBundleFormat": "ECHO bundle",
+  "eqImportEmpty": "No imported presets yet. Choose an ECHO preset bundle or a PC JSON file.",
+  "eqFileCount": "{count} selected",
+  "@eqFileCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "eqFileLimit": "Export up to {count} presets at a time",
+  "@eqFileLimit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "eqFileFill": "Select up to {count}",
+  "@eqFileFill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "eqImportConflict": "{count} name conflicts",
+  "@eqImportConflict": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "eqImportLimit": "You can keep up to {count} imported presets. Remove some first.",
+  "@eqImportLimit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "eqImportSkipped": "Duplicate names skipped. No changes made.",
+  "pluginEditLink": "Edit link",
+  "pluginLinkPreview": "Download and preview",
+  "pluginLayoutHint": "Drag a handle to reorder. Tap a name or switch to show or hide it.",
+  "pluginUndoLayout": "Undo reset",
+  "soundSchemeTaken": "That sound profile already exists. Choose another name.",
+  "eqReplaceAction": "Overwrite",
+  "eqManageUser": "Manage “{name}”",
+  "@eqManageUser": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "peqTypeHint": "Use PK, LS or HS",
+  "peqFrequencyHint": "Frequency must be 20–20000 Hz",
+  "peqGainHint": "Gain must be between −12 and +12 dB",
+  "peqQualityHint": "Q must be between 0.1 and 12",
+  "peqSyntaxHint": "Enter type, frequency, gain and Q on each line",
+  "peqLinesHint": "Use up to {count} filters",
+  "@peqLinesHint": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "peqTextLimit": "Shorten the text to {count} characters or fewer",
+  "@peqTextLimit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "peqLineError": "Line {line} · {problem}",
+  "@peqLineError": {
+    "placeholders": {
+      "line": {
+        "type": "int"
+      },
+      "problem": {
+        "type": "String"
+      }
+    }
+  },
+  "peqClearSave": "Clear filters",
+  "pluginConfigJsonError": "Check the JSON near line {line}, column {column}",
+  "@pluginConfigJsonError": {
+    "placeholders": {
+      "line": {
+        "type": "int"
+      },
+      "column": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginConfigFormat": "Use a configuration exported from ECHO’s Plugins page.",
+  "pasteText": "Paste",
+  "pasteUnavailable": "No text available to paste",
+  "pluginSearchPrompt": "Search {source}",
+  "@pluginSearchPrompt": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "themeFind": "Search themes or styles",
+  "themeCurrent": "Current theme",
+  "themeUseBuiltIn": "Switch to built-in colors",
+  "offlineNoLocalMatch": "No matches in the items loaded so far",
+  "playlistHistoryReadFailed": "Couldn’t load recent playlist changes",
+  "hpMatchesOtherKind": "“{query}” matches another type",
+  "@hpMatchesOtherKind": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "hpAllKinds": "Show all types",
+  "clipPickRange": "Drag the ends to select a clip or mark A and B during playback.",
+  "clipMinLength": "Set B at least 0.5 seconds after A",
+  "clipUpdateLoop": "Update loop",
+  "clipTrackChanged": "The song changed. Open clips for the current song.",
+  "momentNameRequired": "Enter a name",
+  "playlistDeletedNotice": "Playlist deleted",
+  "cueAssign": "Link a CUE sheet",
+  "cueAssignSingle": "Choose a sheet for this single audio file",
+  "cueAutomatic": "Restore automatic CUE matching",
+  "cueAssignHint": "Rescanning updates the tracks in your library. Your audio and CUE files stay unchanged.",
+  "lyricIndexing": "Indexing local lyrics. Results will refresh when ready.",
+  "lyricsFolder": "Lyrics folder",
+  "lyricsFolderHelp": "Match files by song title or audio filename. Rescan after adding lyrics. Removing the folder keeps all files.",
+  "lyricsFolderCount": "{count} lyric files",
+  "lyricsCueTimeline": "Which timeline does this file use?",
+  "lyricsCueDisc": "Start of disc",
+  "lyricsCueTrack": "Start of this track",
+  "cueChapters": "CUE chapters",
+  "@lyricsFolderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistPlayAll": "Play all",
+  "playlistSelectAll": "Select all",
+  "playlistClearSelection": "Deselect all",
+  "playlistMoveTo": "Move to playlist",
+  "playlistMoved": "Tracks moved",
+  "playlistFolders": "Playlist folders",
+  "playlistSetFolder": "Move to folder",
+  "playlistAllFolders": "All folders",
+  "playlistUngrouped": "Unfiled",
+  "playlistNewFolder": "New folder",
+  "playlistFolderPath": "Separate folders with /. Use up to 6 levels and 60 characters per name.",
+  "playlistRegular": "Regular",
+  "playlistSmart": "Smart",
+  "playlistFileLists": "File playlists",
+  "playlistHomePinned": "Pinned",
+  "playlistHistory": "Playlist history",
+  "playlistHistoryHint": "Keeps the last 30 versions. Restoring a move keeps the tracks in the destination too.",
+  "playlistHistoryEmpty": "No playlists to restore",
+  "playlistHistoryRestore": "Restore playlist",
+  "playlistHistoryRestored": "Playlist restored",
+  "playlistHistoryForget": "Permanently delete this version?",
+  "playlistHistoryDiscard": "Delete permanently",
+  "playlistHistoryCopy": "This playlist has changed. Restore it as a new playlist.",
+  "playlistHistoryMissing": "Some tracks are missing. Rescan the library before restoring.",
+  "playlistHistoryDeleted": "Before deletion",
+  "playlistHistoryRemoved": "Before removal",
+  "playlistHistoryMoved": "Before moving tracks",
+  "playlistHistoryReplaced": "Before replacement",
+  "playlistWhole": "Whole playlist",
+  "playlistResults": "Current results",
+  "playlistSmartCopy": "Copy as regular playlist",
+  "playlistMembership": "Appears in playlists",
+  "playlistMembershipEmpty": "This track isn’t in any playlists yet",
+  "playlistRecentlyModified": "Recently modified",
+  "playlistContentChanged": "Playlist changed. Select again.",
+  "playlistUndo": "Undo",
+  "podcastSubscribeOpen": "Subscribe and open",
+  "stationLibraryMatch": "Station already saved",
+  "podcastOpenExisting": "Open subscribed show",
+  "offlineRefresh": "Refresh offline library",
+  "offlineFind": "Search offline files or sources",
+  "offlineListFailed": "Couldn’t load offline files",
+  "offlineServersFailed": "Couldn’t load music servers",
+  "historyAllDates": "Search all dates",
+  "historyFilterEmpty": "No matching plays · {period}",
+  "@historyFilterEmpty": {
+    "placeholders": {
+      "period": {
+        "type": "String"
+      }
+    }
+  },
+  "historyPickDates": "Choose a date range",
+  "radioAddress": "Add this station address",
+  "podcastLink": "Subscribe using this link",
+  "podcastMoreLetters": "Type one more character to search the podcast directory",
+  "radioSearchHint": "Find a station or paste a stream URL",
+  "podcastSearchHint": "Find a podcast or paste a feed URL",
+  "playlistNoEditableTargets": "No editable playlists found",
+  "playlistPendingAfterAdd": "{count} left to add",
+  "@playlistPendingAfterAdd": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "searchNoMatchesInCategory": "No results for “{query}” in {category}",
+  "@searchNoMatchesInCategory": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      },
+      "category": {
+        "type": "String"
+      }
+    }
+  },
+  "searchAllCategories": "Show all categories",
+  "playlistCreateAndAdd": "Create “{name}” and add",
+  "@playlistCreateAndAdd": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistNoMatch": "No matching playlists",
+  "playlistTooLarge": "A playlist can contain up to 10,000 tracks. Select fewer tracks and try again.",
+  "playlistReviewPicked": "View selected",
+  "playlistKeepPicking": "Keep picking",
+  "playlistLeavePicking": "Discard your selection of {count} tracks?",
+  "@playlistLeavePicking": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistPickFailed": "Couldn’t load tracks",
+  "playlistWriteFailed": "Couldn’t add tracks. Your selection is saved here.",
+  "queueAddMatches": "Add search results to playlist ({count})",
+  "@queueAddMatches": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueAddAll": "Add entire queue to playlist ({count})",
+  "@queueAddAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "gaplessDisablesMixAndFade": "Gapless playback turns off smart transitions and track fades.",
+  "shareAndCast": "Share and cast",
+  "castCheckPhone": "Sent to {name}. Check whether this phone is still playing.",
+  "@castCheckPhone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "allowPhoneMusic": "Allow access to music",
+  "grantMusicInSettings": "Allow in settings",
+  "scanAccessScope": "Allow access to scan music on this phone, or scan just the folder you choose.",
+  "scanAccessSettingsScope": "Allow music and audio access in Settings. Scanning resumes when you return. You can also scan just one folder.",
+  "scanOneFolder": "Choose one folder",
+  "libraryFilterCount": "Filters ({count})",
+  "@libraryFilterCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "editTagsShort": "Edit tags",
+  "transitionChoice": "Transition",
+  "currentPlayMode": "Play mode",
+  "choosePlayModeHint": "Hold to choose a mode",
+  "transitionFadeDuration": "Fade {duration}",
+  "@transitionFadeDuration": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "transitionUsbLimit": "Smart transitions are unavailable with exclusive USB output.",
+  "transitionDirectLimit": "Bit-Perfect output disables fades.",
+  "transitionLockedLimit": "Fades are unavailable with the current direct output.",
+  "transitionBothLimit": "Exclusive USB disables smart transitions. Bit-Perfect disables fades.",
+  "audioInterruptionsGroup": "Other apps and volume",
+  "lyricsEarlier": "Earlier",
+  "lyricsLater": "Later",
+  "lyricsOffsetFailed": "Lyrics timing wasn’t saved",
+  "lyricsOffsetSongChanged": "Song changed. Reopen Manage lyrics.",
+  "remoteForDevice": "Control {name}",
+  "@remoteForDevice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castCurrentToPc": "Cast current song to {name}",
+  "@castCurrentToPc": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castSentToPc": "Song cast to {name}",
+  "@castSentToPc": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pcSongsOnPhone": "On phone",
+  "pcSongsOnPc": "On PC",
+  "controlPhoneOnly": "Controlling this phone. Computer playback is unchanged.",
   "controlPlaybackOn": "Control playback on",
   "controlPlaybackHint": "Choose what the player controls. Music stays on its current device.",
   "scanPermissionNeeded": "Allow music and audio access or choose a folder to scan.",
@@ -191,9 +539,10 @@
   "headphoneModel": "Headphone model",
   "diffuseField": "Diffuse field",
   "balanceDetail": "Adjust when one ear hears less or your headphone channels sound uneven.",
-  "shuffleMode": "Shuffle mode",
+  "shuffleMode": "Shuffle rules",
   "randomShuffle": "Full Library Shuffle",
   "haptics": "Haptic feedback",
+  "swipeTrackHaptics": "Vibrate when swiping to change tracks",
   "keyboardShortcuts": "Keyboard shortcuts",
   "keyboardShortcutsDetail": "Use an external keyboard to control playback, search, and switch pages.",
   "keyboardShortcutsHelp": "View keyboard shortcuts",
@@ -204,7 +553,7 @@
   "onlineLyricsDetail": "Search online when local lyrics are missing",
   "lyricsPriority": "Preferred lyrics source",
   "embeddedLyrics": "Embedded lyrics",
-  "matchingLrc": "Matching .lrc file",
+  "matchingLrc": "Matching lyrics file",
   "nowPlayingPage": "Now Playing",
   "textSize": "Text size",
   "lyricsFont": "Lyrics font",
@@ -228,6 +577,9 @@
   "outsidePlayer": "Outside Now Playing",
   "lockScreen": "Lock screen",
   "statusBar": "Status bar",
+  "centerLyrics": "Center lyrics",
+  "statusBarLyrics": "Status bar lyrics",
+  "notificationLyrics": "Notification and lock screen lyrics",
   "miniPlayerLyrics": "Mini player",
   "floatingLyrics": "Floating lyrics",
   "floatingPermissionDetail": "Requires permission to display over other apps",
@@ -1597,6 +1949,18 @@
   "lyricsAuroraDetail": "Flowing artwork colors, large lyrics with depth",
   "lyricsTerminalDetail": "Full-page terminal player with its own colors",
   "lyricsCatbotDetail": "Full-page audio stage with a cover orbit, spectrum and lyric deck",
+  "lyricsGroupClassic": "Classic",
+  "lyricsGroupThemed": "Themed",
+  "lyricsGroupArtwork": "Artwork effects",
+  "lyricsHyperlaneSpDetail": "Tap the cover for Tunnel, Glass or Echo",
+  "lyricsHyperlaneSwitch": "Switch light trail background",
+  "lyricsStarflow": "Starflow",
+  "lyricsStarflowDetail": "Gold and pink bars under a drifting sky",
+  "lyricsPrismFlip": "Prism Flip",
+  "lyricsPrismFlipDetail": "Tap the cover to flip the layered prints",
+  "lyricsMirrorPulse": "Mirror Pulse",
+  "lyricsMirrorPulseDetail": "Twin spectra spread from the cover",
+  "lyricsFlipCover": "Flip cover",
   "lyricsRetroImmersive": "Immersive",
   "lyricsRetroImmersiveDetail": "Artwork-colored backdrop and bold left-aligned lyrics",
   "lyricsRetroSleeve": "Record sleeve",
@@ -1766,6 +2130,51 @@
   "remoteConnectionInterrupted": "The Echo Link connection was interrupted",
   "episodes": "Episodes",
   "libraryArtists": "Artists",
+  "libraryBands": "Bands",
+  "bandDirectory": "Directory",
+  "bandBrowse": "Browse band directory",
+  "bandSearch": "Search bands, members, roles or aliases",
+  "bandEmpty": "No matching bands in this library",
+  "bandEmptyHint": "You can mark a group as a band on its artist page.",
+  "bandTourCount": "{count, plural, one{{count} touring musician} other{{count} touring musicians}}",
+  "@bandTourCount": {"placeholders":{"count":{"type":"int"}}},
+  "bandMemberCount": "{count, plural, one{{count} member} other{{count} members}}",
+  "@bandMemberCount": {"placeholders":{"count":{"type":"int"}}},
+  "bandFormerCount": "{count, plural, one{{count} former member} other{{count} former members}}",
+  "@bandFormerCount": {"placeholders":{"count":{"type":"int"}}},
+  "bandFilter": "All categories",
+  "bandChinese": "Chinese-language bands",
+  "bandJapanese": "Japanese bands",
+  "bandGirls": "Japanese girl bands",
+  "bandWestern": "Western bands",
+  "bandClassical": "Classical orchestras",
+  "bandProgressive": "Progressive rock",
+  "bandProjects": "Other projects",
+  "bandExtra": "More bands",
+  "bandLineup": "Lineup",
+  "bandAllYears": "All years",
+  "bandTour": "Touring musicians",
+  "bandFormer": "Former member",
+  "bandProfileRole": "Personal specialty",
+  "bandRelated": "Related bands",
+  "bandProject": "Music project",
+  "bandCharacters": "Characters and voices",
+  "bandRecordings": "Recording credits",
+  "bandVocal": "Vocals",
+  "bandAliases": "Aliases",
+  "bandHomeCity": "Home city",
+  "bandMark": "Mark as band",
+  "bandRemove": "Remove from Bands",
+  "bandReset": "Reset band override",
+  "bandRetry": "Retry band matching",
+  "bandOnline": "Online matching",
+  "bandOnlineOff": "Turn off online matching",
+  "bandConsent": "Enable online band matching?",
+  "bandPrivacy": "ECHO looks up artist names or public IDs on MusicBrainz, Wikidata and Wikipedia to identify bands and load photos. Album titles are compared on this device. Audio, file paths and playlists stay private.",
+  "bandEnable": "Enable",
+  "bandPaused": "Online matching paused",
+  "bandNoSongs": "No songs by this band in this library",
+  "bandInstruments": "Vocals|Guitar|Bass|Drums|Keyboards|Violin|Composition|Piano|Lead vocals|Rap|Dance|Production",
   "libraryFavorites": "Favorites",
   "likedPlaylist": "Liked Songs",
   "libraryFolderManage": "Manage folders",
@@ -1802,6 +2211,10 @@
   "linkPlayThere": "Play on computer",
   "linkDownloadTrack": "Download to phone",
   "linkSharePhoneDetail": "Let this computer browse and play music from your phone.",
+  "linkShareAddressNeeded": "Enter the phone’s return address on the computer to finish sharing.",
+  "linkShareAddressChecking": "Checking whether the computer can reach your phone…",
+  "linkZoneOne": "Zone 1",
+  "linkZoneTwo": "Zone 2",
   "linkSharePhone": "Share phone library",
   "linkStopSharePhone": "Stop sharing",
   "linkSendSongs": "Transfer songs",
@@ -1947,6 +2360,7 @@
   "linkSyncReviewHint": "Removals affect collection entries only. Tracks without a unique match are skipped.",
   "linkSyncUnsupported": "This computer version does not support this sync.",
   "linkSyncChanged": "Data changed after the preview. Review it again before applying.",
+  "linkSyncOlderListLimit": "This computer can list up to 500 playlists. Update ECHO on the computer to see any remaining playlists.",
   "linkSyncTooLarge": "This collection exceeds the sync limit.",
   "linkSyncLocalTrackMissing": "No matching track in the phone library.",
   "linkSyncAppendOnly": "This computer can add tracks to existing collections.",
@@ -2604,6 +3018,20 @@
   "historyCompletion": "Completion",
   "historyCompletionDetail": "Played at least 80%",
   "historyActiveDays": "Active days",
+  "historyCopy": "Copy track details",
+  "historyCopied": "Track details copied",
+  "historyRemoveEvent": "Delete this listen",
+  "historyPrune": "Remove unavailable entries",
+  "historyPruneDetail": "Remove listening events for tracks no longer in the library? Hidden tracks are kept.",
+  "historyClearAll": "Clear all listening history",
+  "historyClearDetail": "This clears all dates and filters, including entries outside this view. Music files and playlists are kept.",
+  "historyExport": "Export filtered history as Markdown",
+  "historyExported": "Exported {count} listening events",
+  "@historyExported": {"placeholders":{"count":{"type":"int"}}},
+  "historyRemoved": "Removed {count} listening events",
+  "@historyRemoved": {"placeholders":{"count":{"type":"int"}}},
+  "historyUnavailable": "This track is unavailable or hidden.",
+  "historySearch": "Search title, artist or album",
   "historyRecent": "Recently played",
   "historyToday": "Today",
   "historyYesterday": "Yesterday",
@@ -2836,8 +3264,13 @@
   "paritySaveQueue": "Save current queue to server",
   "parityResumeQueue": "Resume from the server position",
   "parityQueueMismatch": "Play tracks from this account first. The queue must contain tracks from this account only.",
+  "navidromeQueueChanged": "The queue on the server changed. Refresh and try again.",
   "parityQueueLimit": "The phone can load up to 1,000 tracks from the server queue.",
   "parityBookmarks": "Playback bookmarks",
+  "pointSave": "Save playback bookmark",
+  "pointRename": "Rename bookmark",
+  "pointDelete": "Delete bookmark",
+  "pointChanged": "The bookmark changed. Refresh and try again.",
   "parityComment": "Comment",
   "parityHomepage": "Website",
   "parityOffline": "Offline",
@@ -3068,6 +3501,8 @@
       }
     }
   },
+  "backupSeparatePlaylists": "{count, plural, one{One playlist with the same name will be saved separately} other{{count} playlists with the same name will be saved separately}}",
+  "@backupSeparatePlaylists": {"placeholders":{"count":{"type":"int"}}},
   "backupAlbumCount": "Favorite albums to restore · {count}",
   "@backupAlbumCount": {
     "placeholders": {
@@ -3510,7 +3945,7 @@
   "castStop": "Stop casting",
   "castOutputsFooter": "Local files and compatible HTTP audio can play over DLNA or Chromecast. Playing on the phone takes the output back.",
   "castSearching": "Searching for players…",
-  "castClippedTrack": "The cast queue contains a CUE track or a clipped track.",
+  "castClippedTrack": "A track or clip in this queue cannot be exported for casting.",
   "castDsdOnTv": "This TV can’t play DSD.",
   "castNoControl": "This DLNA device doesn’t offer playback controls.",
   "castLocalNetworkPermission": "Allow local network access to find and control playback devices.",
@@ -3552,7 +3987,7 @@
   "stampTrackLyrics": "Stamp current time",
   "permissionNotGranted": "Permission not granted",
   "linkReconnectOnDiscovery": "Reconnect to the last computer",
-  "trackClipTitle": "A–B loop and clips",
+  "trackClipTitle": "Bookmarks and A–B loops",
   "clipSetStart": "Set A here",
   "clipSetEnd": "Set B here",
   "clipStartLoop": "Start loop",
@@ -4010,7 +4445,7 @@
   "themeFamilyStudio": "Studio",
   "themeFamilyExpressive": "Expressive",
   "libraryAddFolder": "Add folder",
-  "libraryFoldersHint": "Your system music library is used by default",
+  "libraryFoldersHint": "ECHO uses your system music library by default. To match cover images by filename, choose the folder containing both the songs and images.",
   "radioDiscover": "Discover",
   "radioGenres": "Genres",
   "radioRegions": "Regions",
@@ -4368,7 +4803,13 @@
   "restartTrackOnLaunch": "Restart the current song on relaunch",
   "hidePlayerStatusBar": "Hide status bar in the player",
   "keepOutro": "Keep the full outro",
-  "keepOutroDetail": "Play the ending in full and overlap only at the end.",
+  "smartFadeLimit": "Limit overlap and fade if mixing is unavailable",
+  "smartTransitionWindow": "Overlap wasn’t ready. Continuing in queue order.",
+  "smartTransitionSpeed": "Set playback speed to 1× to mix tracks.",
+  "smartTransitionSource": "Mixing requires two full local tracks.",
+  "smartTransitionLoop": "Mixing is off for repeat one, A–B loops and stop after track.",
+  "smartTransitionShort": "The track or remaining time is too short to mix.",
+  "keepOutroDetail": "Keep the full ending, including silence. When off, the next song blends in earlier only if a trimmable tail is detected.",
   "mediaModeButton": "Show play mode in media controls",
   "mediaStopButton": "Show Stop in media controls",
   "systemMediaLayout": "Android controls button placement and visibility. Stop ends playback and dismisses the notification.",

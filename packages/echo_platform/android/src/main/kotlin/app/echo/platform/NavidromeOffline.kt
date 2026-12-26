@@ -124,18 +124,15 @@ internal class NavidromeOffline(context: Context) {
         val songs = server.offlineSongs(kind, key)
         if (songs.isEmpty() && kind != "favorites") throw CloudFailure("folderMissing")
         checkNetwork()
-        val group = groups(source).put(kind, key, title, songs)
-        val saved = HashSet<String>()
-        for (song in group.songs.distinct()) {
-            try {
-                download(NavidromeMedia(source, song), server, standalone = false, checkNetwork)
-                saved.add(song)
-            } catch (failure: CloudFailure) {
-                if (failure.code != "folderMissing") throw failure
-            }
+        val store = groups(source)
+        val previous = store.read(NavidromeOfflineGroups.token(source, kind, key))
+        val ready = refreshOfflineGroup(songs, hasPrevious = previous != null,
+            publish = { store.put(kind, key, title, songs) },
+        ) { song ->
+            download(NavidromeMedia(source, song), server, standalone = false, checkNetwork)
         }
         reclaim(source)
-        mapOf("ready" to group.songs.count { it in saved }, "total" to group.songs.size)
+        mapOf("ready" to ready, "total" to songs.size)
     }
 
     suspend fun removeGroup(source: String, token: String) = changes.withLock {

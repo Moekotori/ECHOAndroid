@@ -126,6 +126,7 @@ abstract final class LrcParser {
     for (var i = 0; i < parsed.length;) {
       final start = parsed[i].at;
       final extra = <String>[];
+      List<LyricWord> reading = const [];
       _Parsed? main;
       var j = i;
       for (; j < parsed.length && parsed[j].at == start; j++) {
@@ -133,10 +134,19 @@ abstract final class LrcParser {
         if (row.text.isEmpty) continue;
         if (main == null) {
           main = row;
-        } else if (extra.length < 2) {
+        } else if (extra.length < 10) {
           extra.add(row.text);
+          if (extra.length == 2) reading = row.words;
         }
       }
+      final alternates = [
+        for (var index = 2; index < extra.length; index++)
+          LyricAlternate(
+            'translation',
+            extra[index],
+            language: 'und-x-lrc${index + 2}',
+          ),
+      ];
       final primary = main ?? parsed[i];
       final at = Duration(milliseconds: _clamp(start + offsetMs));
       final translation = extra.isNotEmpty ? extra[0] : null;
@@ -148,12 +158,16 @@ abstract final class LrcParser {
                 primary.words,
                 translation: translation,
                 romanization: romanization,
+                alternates: alternates,
+                romanizationWords: reading,
               )
             : LyricLine(
                 at,
                 primary.text,
                 translation: translation,
                 romanization: romanization,
+                alternates: alternates,
+                romanizationWords: reading,
               ),
       );
       originalStarts.add(start);

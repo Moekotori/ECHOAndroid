@@ -6,6 +6,35 @@ import 'package:echo_link/echo_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final needsAddress in [true, false]) {
+    test(
+      'registered but not yet reachable, needsAddress=$needsAddress',
+      () async {
+        final session = await _session(_Host([]), (route, body) {
+          if (route == 'POST /echo-link/v1/phone-library') {
+            return {
+              ..._registered,
+              'accessReady': false,
+              'needsAddress': needsAddress,
+            };
+          }
+          return _defaultReply(route);
+        });
+        final sharing = session.phoneLibrary!;
+        await sharing.start(name: 'Phone');
+        expect(
+          sharing.state,
+          needsAddress
+              ? PhoneLibraryState.needsAddress
+              : PhoneLibraryState.checkingAddress,
+        );
+        await expectLater(sharing.play('local'), throwsA(isA<LinkException>()));
+        await sharing.stop();
+        expect(sharing.state, PhoneLibraryState.inactive);
+      },
+    );
+  }
+
   test('注册后投送单曲和重复队列，关闭时先撤销音源再注销', () async {
     final requests = <(String, Map<String, dynamic>)>[];
     final trace = <String>[];

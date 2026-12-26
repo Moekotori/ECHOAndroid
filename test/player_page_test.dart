@@ -116,6 +116,24 @@ void main() {
     await step();
     expect(settings.flag('smartTransition'), isTrue);
     expect(settings.flag('trackFade'), isFalse);
+    final outro = find.text('保留完整尾奏');
+    final limit = find.text('限制重叠时长并在无法混音时淡化');
+    for (final option in [outro, limit]) {
+      final toggle = find.descendant(
+        of: find.ancestor(of: option, matching: find.byType(Row)),
+        matching: find.byType(EchoSwitch),
+      );
+      expect(toggle, findsOneWidget);
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await step();
+    }
+    expect(settings.flag('keepOutro'), isTrue);
+    expect(settings.flag('trackFade'), isTrue);
+    expect(settings.flag('smartTransition'), isTrue);
+    expect(find.text('淡化时长'), findsOneWidget);
+    await tester.ensureVisible(gapless);
+    await step();
     await tester.tap(find.text('淡入淡出'));
     await step();
     expect(settings.flag('trackFade'), isTrue);

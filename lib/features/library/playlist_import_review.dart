@@ -5,6 +5,7 @@ import '../../design/choice_sheet.dart';
 import '../../design/swap.dart';
 import '../../design/toast.dart';
 import 'library_organize_actions.dart';
+import 'device_playlist_picker.dart';
 import '../../design/echo_dialog.dart';
 
 class PlaylistImportReview extends StatefulWidget {
@@ -78,7 +79,8 @@ class _ReviewState extends State<PlaylistImportReview> {
   Future<void> accept() async {
     final targets = (widget.preview['targets'] as List? ?? const [])
         .cast<LibraryToolRow>();
-    if (targets.isEmpty) {
+    final paged = widget.preview['pagedTargets'] == true;
+    if (targets.isEmpty && !paged) {
       Navigator.pop(context, true);
       return;
     }
@@ -101,21 +103,47 @@ class _ReviewState extends State<PlaylistImportReview> {
         Navigator.pop(context, true);
         return;
       }
-      final byId = {for (final row in targets) row['id'] as String: row};
-      final target = await showChoiceSheet(
-        context,
-        title: mode == 'append' ? l.playlistM3uAppend : l.playlistM3uReplace,
-        options: [
-          for (final row in targets)
-            (row['id'] as String, l.trackCount(row['count'] as int)),
-        ],
-        selected: '',
-        optionLabel: (id) => byId[id]!['name'] as String,
-      );
-      if (!mounted || target == null) return;
-      final row = byId[target]!;
+      final title = mode == 'append'
+          ? l.playlistM3uAppend
+          : l.playlistM3uReplace;
+      final Map row;
+      final String target;
+      if (paged) {
+        final picked = (await pickLocalPlaylist(
+          context,
+          trackIds: const [],
+          header: title,
+          allowCreate: false,
+        ))?.row;
+        if (!mounted || picked == null || picked.revision == null) return;
+        target = picked.id;
+        row = {
+          'name': picked.title,
+          'count': picked.count,
+          'revision': picked.revision,
+        };
+      } else {
+        final byId = {for (final row in targets) row['id'] as String: row};
+        final picked = await showChoiceSheet(
+          context,
+          title: title,
+          options: [
+            for (final item in targets)
+              (item['id'] as String, l.trackCount(item['count'] as int)),
+          ],
+          selected: '',
+          optionLabel: (id) => byId[id]!['name'] as String,
+        );
+        if (!mounted || picked == null) return;
+        target = picked;
+        row = byId[target]!;
+      }
       final before = row['count'] as int;
       final after = matched + (mode == 'append' ? before : 0);
+      if (after > 10000) {
+        showEchoToast(context, l.playlistTooLarge);
+        return;
+      }
       final confirmed = await showEchoDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(

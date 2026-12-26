@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
+import '../../design/empty_state.dart';
 import '../../design/search_field.dart';
 import '../../design/toast.dart';
 import '../../design/stagger.dart';
@@ -67,6 +68,7 @@ final _browsePlugins = Object();
 class _SearchState extends State<UnifiedSearchPage> {
   final _input = TextEditingController();
   final _focus = FocusNode();
+  final _categoryScroll = ScrollController();
   final _position = RememberedScroll();
   ScrollController get _scroll => _position.controller;
   late final _memory = PageMemory.maybeOf(context);
@@ -106,6 +108,30 @@ class _SearchState extends State<UnifiedSearchPage> {
   List<String> _recent = const [];
   Timer? _debounce;
   var _localAbort = Completer<void>();
+  Future<void>? _pendingIndex;
+  bool _indexingLyrics = false;
+
+  Future<void> _finishLyricSearch(Future<void> source) async {
+    if (_indexingLyrics || source != _localAbort.future || !mounted) return;
+    setState(() => _indexingLyrics = true);
+    final ready = _pendingIndex ??= widget.library.awaitLyricIndex();
+    var completed = false;
+    try {
+      await ready;
+      completed = true;
+    } on Exception {
+      // Keep already indexed results available on older or disconnected hosts.
+    } finally {
+      if (identical(_pendingIndex, ready)) _pendingIndex = null;
+      if (mounted && source == _localAbort.future) {
+        setState(() {
+          _indexingLyrics = false;
+          if (completed) _sections.remove(_Category.lyrics);
+        });
+      }
+    }
+  }
+
   var _pcAbort = Completer<void>();
   RemoteController? _remote;
   CompanionSession? _session;
@@ -239,6 +265,7 @@ class _SearchState extends State<UnifiedSearchPage> {
   }
 
   void _resetSearch() {
+    _indexingLyrics = false;
     _sections.clear();
     _localAbort.complete();
     _localAbort = Completer<void>();
@@ -254,6 +281,7 @@ class _SearchState extends State<UnifiedSearchPage> {
     _remote?.removeListener(_deviceChanged);
     _input.dispose();
     _focus.dispose();
+    _categoryScroll.dispose();
     _position.dispose();
     super.dispose();
   }
@@ -340,6 +368,20 @@ class _SearchState extends State<UnifiedSearchPage> {
       selection: TextSelection.collapsed(offset: term.length),
     );
     _submit(term);
+  }
+
+  void _selectCategory(_Category next) {
+    if (_category == next) return;
+    final value = _input.value;
+    if (!value.isComposingRangeValid || value.composing.isCollapsed) {
+      _commit(value.text.trim());
+    }
+    _playRequest++;
+    _memory?.write('$_key/category', next.name);
+    setState(() => _category = next);
+    if (next == _Category.all && _categoryScroll.hasClients) {
+      _categoryScroll.jumpTo(0);
+    }
   }
 
   void _selectSource(Object source) {
@@ -499,7 +541,9 @@ class _SearchState extends State<UnifiedSearchPage> {
         scope == _Scope.all && _category == _Category.all && _query.isNotEmpty
         ? global?.slivers(context, _query) ?? const <Widget>[]
         : const <Widget>[];
-    final loading = groups.any((group) => group.section.loading);
+    final buildingLyrics = _category == _Category.lyrics && _indexingLyrics;
+    final loading =
+        buildingLyrics || groups.any((group) => group.section.loading);
     _position.restore(
       context,
       '$_key/${Uri.encodeComponent(_query)}/${Uri.encodeComponent(_sourceKey(scope))}/${_category.name}',
@@ -507,6 +551,9 @@ class _SearchState extends State<UnifiedSearchPage> {
     );
     final hasResults =
         shortcuts.isNotEmpty || groups.any((group) => group.section.hasContent);
+    final categoryLabel = selected == null && _category != _Category.all
+        ? categories[_category]
+        : null;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -581,6 +628,7 @@ class _SearchState extends State<UnifiedSearchPage> {
             ),
           if (selected == null)
             SingleChildScrollView(
+              controller: _categoryScroll,
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
@@ -591,11 +639,7 @@ class _SearchState extends State<UnifiedSearchPage> {
                       child: ChoiceChip(
                         label: Text(entry.value),
                         selected: _category == entry.key,
-                        onSelected: (_) {
-                          if (_category == entry.key) return;
-                          _memory?.write('$_key/category', entry.key.name);
-                          setState(() => _category = entry.key);
-                        },
+                        onSelected: (_) => _selectCategory(entry.key),
                       ),
                     ),
                 ],
@@ -637,17 +681,44 @@ class _SearchState extends State<UnifiedSearchPage> {
                   if (_query.isEmpty && _recent.isNotEmpty)
                     ..._historySlivers(context),
                   ...shortcuts,
+                  if (buildingLyrics)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 10,
+                        ),
+                        child: Text(
+                          l.lyricIndexing,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ),
                   if (_query.isNotEmpty && !loading && !hasResults)
                     SliverFillRemaining(
                       hasScrollBody: false,
-                      child: Center(
-                        child: StaggerIn(
-                          order: 0,
-                          child: Text(
-                            l.libraryNoEntries,
-                            style: Theme.of(context).textTheme.bodyLarge,
-                          ),
-                        ),
+                      child: EchoEmptyState(
+                        dense: true,
+                        title: categoryLabel == null
+                            ? l.libraryNoEntries
+                            : l.searchNoMatchesInCategory(
+                                _query,
+                                categoryLabel,
+                              ),
+                        detail: categoryLabel == null
+                            ? l.searchNoResultsDetail
+                            : null,
+                        action: categoryLabel == null
+                            ? l.clearSearch
+                            : l.searchAllCategories,
+                        onAction: () {
+                          if (categoryLabel != null) {
+                            _selectCategory(_Category.all);
+                          } else {
+                            _input.clear();
+                            _focus.requestFocus();
+                          }
+                        },
                       ),
                     ),
                   for (final group in groups)

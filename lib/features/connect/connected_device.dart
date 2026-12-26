@@ -30,5 +30,9 @@ class ConnectedDevice extends InheritedWidget {
 
   @override
   bool updateShouldNotify(ConnectedDevice old) =>
-      name != old.name || sample != old.sample || remoteMode != old.remoteMode;
+      name != old.name ||
+      sample != old.sample ||
+      remoteMode != old.remoteMode ||
+      controller != old.controller ||
+      directory != old.directory;
 }

@@ -1,7 +1,11 @@
+import 'package:echo_mobile/app/tablet_player_bar.dart';
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/design/sheet_pull.dart';
+import 'package:echo_mobile/features/connect/remote_controller.dart';
+import 'package:echo_mobile/features/connect/remote_mini_player.dart';
 import 'package:echo_mobile/features/library/track.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
+import 'package:echo_mobile/features/player/hold_scrub.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/player/player_options.dart';
@@ -9,7 +13,9 @@ import 'package:echo_mobile/features/player/player_page.dart';
 import 'package:echo_mobile/features/player/seek_line.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/l10n/localization.dart';
+import 'package:echo_mobile/preview/sample_remote.dart';
 import 'package:flutter/gestures.dart' show DeviceGestureSettings;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -57,6 +63,105 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  group('长按快进', () {
+    Future<TestGesture> press(
+      WidgetTester tester,
+      PlayerController player, {
+      VoidCallback? onSeek,
+    }) async {
+      await tester.pumpWidget(
+        _app(
+          player,
+          Center(
+            child: HoldScrub(
+              player: player,
+              forward: true,
+              onSeek: onSeek,
+              child: const SizedBox.square(
+                dimension: 80,
+                child: ColoredBox(color: Colors.blue),
+              ),
+            ),
+          ),
+        ),
+      );
+      return tester.startGesture(tester.getCenter(find.byType(HoldScrub)));
+    }
+
+    for (final held in [false, true]) {
+      testWidgets('切歌发生在长按${held ? "期间" : "识别前"}，新歌不被旧手势快进', (tester) async {
+        final player = _pausedPlayer(tester);
+        final finger = await press(tester, player);
+        if (held) {
+          await tester.pump(const Duration(milliseconds: 550));
+          expect(player.position, const Duration(seconds: 3));
+        }
+        player.next();
+        if (player.playing) player.toggle();
+        player.seek(const Duration(seconds: 1));
+        await tester.pump(const Duration(milliseconds: 820));
+        await finger.up();
+        expect(player.track!.id, 'b');
+        expect(player.position, const Duration(seconds: 1));
+      });
+    }
+
+    testWidgets('第二指介入即停止步进，再次长按仍可用', (tester) async {
+      final player = _pausedPlayer(tester);
+      final first = await press(tester, player);
+      await tester.pump(const Duration(milliseconds: 550));
+      final center = tester.getCenter(find.byType(HoldScrub));
+      final second = await tester.startGesture(center + const Offset(8, 0));
+      await second.up();
+      await tester.pump(const Duration(milliseconds: 430));
+      await first.up();
+      expect(player.position, const Duration(seconds: 3));
+      final held = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 550));
+      final outside = await tester.startGesture(const Offset(12, 12));
+      await tester.pump(const Duration(milliseconds: 430));
+      await outside.up();
+      await held.up();
+      expect(player.position, const Duration(seconds: 6));
+      final fresh = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 550));
+      await fresh.cancel();
+      await tester.pump(const Duration(milliseconds: 430));
+      expect(player.position, const Duration(seconds: 9));
+    });
+
+    testWidgets('第一步到达曲尾后不重复定位', (tester) async {
+      final player = _pausedPlayer(tester);
+      player.seek(player.duration - const Duration(seconds: 2));
+      var seeks = 0;
+      final finger = await press(tester, player, onSeek: () => seeks++);
+      await tester.pump(const Duration(milliseconds: 1050));
+      await finger.up();
+      expect(player.position, player.duration - const Duration(seconds: 1));
+      expect(seeks, 1);
+    });
+
+    for (final short in [false, true]) {
+      testWidgets('快进不会倒退或重复定位${short ? "不足一秒的片段" : "已在最后一秒的歌曲"}', (
+        tester,
+      ) async {
+        final player = _pausedPlayer(tester);
+        if (short) {
+          player.play(_track('clip', const Duration(milliseconds: 800)));
+          if (player.playing) player.toggle();
+        }
+        final at = player.duration - const Duration(milliseconds: 200);
+        player.seek(at);
+        var seeks = 0;
+        final finger = await press(tester, player, onSeek: () => seeks++);
+        await tester.pump(const Duration(milliseconds: 900));
+        await finger.up();
+        expect(player.position, at);
+        expect(seeks, 0);
+      });
+    }
+  });
+
   group('进度条', () {
     Future<Rect> pumpSeekLine(
       WidgetTester tester,
@@ -134,6 +239,34 @@ void main() {
       await tester.pump();
       expect(player.position.inSeconds, lessThan(2));
     });
+
+    for (final interrupt in ['按下后切歌', '开始拖动前第二指按下', '点按预览后切歌']) {
+      testWidgets('$interrupt，继续拖动或松手不跳转', (tester) async {
+        final player = _pausedPlayer(tester);
+        final rail = await pumpSeekLine(tester, player);
+        final gesture = await tester.startGesture(rail.center);
+        if (interrupt == '点按预览后切歌') {
+          await tester.pump(const Duration(milliseconds: 150));
+        }
+        if (interrupt == '开始拖动前第二指按下') {
+          final other = await tester.startGesture(const Offset(10, 10));
+          await other.up();
+        } else {
+          player.next();
+          if (player.playing) player.toggle();
+        }
+        await tester.pump();
+        final at = player.position;
+        await gesture.moveBy(const Offset(30, 0));
+        await gesture.moveBy(const Offset(52, 0));
+        await gesture.up();
+        await tester.pump();
+        expect(player.position, at);
+        await tester.tapAt(rail.center);
+        await tester.pump();
+        expect(player.position, player.duration * .5);
+      });
+    }
 
     testWidgets('手势被打断：不跳转', (tester) async {
       final player = _pausedPlayer(tester);
@@ -247,10 +380,30 @@ void main() {
       await open.up();
       await _settle(tester);
       expect(find.text('播放队列'), findsOneWidget);
+      final route = ModalRoute.of(tester.element(find.text('播放队列')))!;
+      expect(route.barrierColor, const Color(0x00000000));
+      expect(route.barrierDismissible, isTrue);
       await tester.drag(find.text('播放队列'), const Offset(0, 350));
       await _settle(tester);
       expect(find.text('播放队列'), findsNothing);
       expect(title(), findsOneWidget);
+    });
+
+    testWidgets('第二指介入后不收起播放页，也不拉出队列', (tester) async {
+      final player = _pausedPlayer(tester);
+      await openPlayer(tester, player);
+      final top = tester.getTopLeft(title()).dy;
+      for (final distance in [180.0, -160.0]) {
+        final first = await pullDown(tester, distance);
+        final second = await tester.startGesture(const Offset(120, 380));
+        await second.up();
+        await first.moveBy(Offset(0, distance * .65));
+        await first.up();
+        await _settle(tester);
+        expect(find.byType(PlayerPage), findsOneWidget);
+        expect(find.text('播放队列'), findsNothing);
+        expect(tester.getTopLeft(title()).dy, moreOrLessEquals(top));
+      }
     });
 
     testWidgets('拖动被打断：弹回原位，不收起', (tester) async {
@@ -354,6 +507,164 @@ void main() {
       await cut.cancel();
       await tester.pumpAndSettle();
       expect(opened, 1);
+    });
+
+    testWidgets('滑动切歌默认无振动，主动开启后左右各一次，取消、短滑或关闭时不触发', (tester) async {
+      final player = _pausedPlayer(tester);
+      final calls = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') calls.add(call.arguments);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        _settings.setAll({'haptics': true, 'swipeTrackHaptics': false});
+      });
+      await tester.pumpWidget(
+        _app(player, Scaffold(body: MiniPlayer(onOpen: () {}, onQueue: null))),
+      );
+      Future<void> swipe(double dx, {bool cancel = false}) async {
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byType(MiniPlayer)),
+        );
+        for (var i = 0; i < 10; i++) {
+          await gesture.moveBy(Offset(dx / 10, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        await _settle(tester);
+      }
+
+      expect(_settings.flag('swipeTrackHaptics'), isFalse);
+      await swipe(-300);
+      expect(player.track?.id, 'b');
+      await swipe(300);
+      expect(player.track?.id, 'a');
+      expect(calls, isEmpty);
+
+      _settings.set('swipeTrackHaptics', true);
+      await swipe(-30);
+      await swipe(-300, cancel: true);
+      expect(calls, isEmpty);
+      await swipe(-300);
+      expect(player.track?.id, 'b');
+      await swipe(300);
+      expect(player.track?.id, 'a');
+      expect(calls, List.filled(2, 'HapticFeedbackType.mediumImpact'));
+      _settings.set('haptics', false);
+      await swipe(-300);
+      expect(player.track?.id, 'b');
+      expect(calls, hasLength(2));
+      _settings.setAll({'haptics': true, 'swipeTrackHaptics': false});
+      await swipe(300);
+      expect(player.track?.id, 'a');
+      expect(calls, hasLength(2));
+    });
+
+    testWidgets('平板和电脑遥控播放条共用默认关闭的滑动切歌振动', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = _pausedPlayer(tester);
+      final options = PlayerOptions(
+        player: player,
+        targets: const [CastTarget.local],
+      );
+      addTearDown(options.dispose);
+      final remote = RemoteController();
+      addTearDown(remote.dispose);
+      final session = SampleRemote();
+      await session.playQueue([
+        for (final track in [_a, _b])
+          PcQueueEntry(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            durationMs: track.duration.inMilliseconds,
+          ),
+      ], 0);
+      remote.open(session, sample: true);
+      final calls = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') calls.add(call.arguments);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        _settings.set('swipeTrackHaptics', false);
+      });
+      await tester.pumpWidget(
+        _app(
+          player,
+          Scaffold(
+            body: Column(
+              children: [
+                SizedBox(
+                  height: TabletPlayerBar.height,
+                  child: TabletPlayerBar(
+                    options: options,
+                    onOpen: () {},
+                    onQueue: null,
+                  ),
+                ),
+                SizedBox(
+                  width: 400,
+                  child: RemoteMiniPlayer(remote: remote, onOpen: () {}),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      Future<void> swipeBoth(double dx) async {
+        for (final bar in [
+          find.byType(TabletPlayerBar),
+          find.byType(RemoteMiniPlayer),
+        ]) {
+          await tester.flingFrom(
+            tester.getTopLeft(bar) + const Offset(148, 32),
+            Offset(dx, 0),
+            1100,
+          );
+          await _settle(tester);
+        }
+      }
+
+      await swipeBoth(-100);
+      expect(player.track?.id, 'b');
+      expect(remote.connectedPlayback?.title, 'Song b');
+      expect(calls, isEmpty);
+      _settings.set('swipeTrackHaptics', true);
+      await swipeBoth(100);
+      expect(player.track?.id, 'a');
+      expect(remote.connectedPlayback?.title, 'Song a');
+      expect(calls, List.filled(2, 'HapticFeedbackType.mediumImpact'));
+
+      // 电脑回报队列已到边界时，两边都不应振动或发出切歌指令。
+      remote.playOnPc(const [
+        PcQueueEntry(id: 'only', title: 'Only', artist: '', durationMs: 90000),
+      ], 0);
+      await _settle(tester);
+      expect(remote.canSkip(1), isFalse);
+      expect(remote.canSkip(-1), isFalse);
+      expect(remote.skip(1), isFalse);
+      for (final dx in [-100.0, 100.0]) {
+        await tester.flingFrom(
+          tester.getTopLeft(find.byType(RemoteMiniPlayer)) +
+              const Offset(148, 32),
+          Offset(dx, 0),
+          1100,
+        );
+        await _settle(tester);
+      }
+      expect(remote.connectedPlayback?.trackId, 'only');
+      expect(calls, hasLength(2));
     });
 
     testWidgets('左右滑被打断：标题回到原位，不切歌', (tester) async {

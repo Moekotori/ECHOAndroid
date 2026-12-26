@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/bit_perfect.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
@@ -197,7 +198,7 @@ String? fullCoverFormat(SignalInputs i) {
 }
 
 /// 顶栏的信号路径按钮：一颗星，颜色表示声音经过的路线。
-/// 原样直通为紫，重采样为蓝，其余正在本机输出为青，投送或无曲目时为白色描边。
+/// Bit-Perfect 为金，DSD 直通为紫，重采样为蓝，其余本机输出为青。
 class FullCoverSignalButton extends StatelessWidget {
   const FullCoverSignalButton({
     super.key,
@@ -217,6 +218,7 @@ class FullCoverSignalButton extends StatelessWidget {
     final tone = switch (verdict) {
       null => null,
       SignalVerdict.streaming => Colors.white,
+      SignalVerdict.bitPerfect => BitPerfectBadge.gold,
       final v when v.pure => const Color(0xFFB394EE),
       SignalVerdict.upsampled => const Color(0xFF89AFFF),
       _ => const Color(0xFF8BC6AC),

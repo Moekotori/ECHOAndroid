@@ -10,10 +10,12 @@ enum VisualRate {
   display(0),
   motion(1),
   calm(2),
-  progress(3);
+  progress(3),
+  seconds(30);
 
   const VisualRate(this.steps);
   final int steps;
+  int get _timerMs => this == seconds ? 1000 : 33 * steps;
   static VisualRate animation(BuildContext context) =>
       MotionPreference.calmOf(context) ? calm : motion;
 
@@ -79,7 +81,7 @@ class _VisualClock extends ChangeNotifier {
       _request();
     } else {
       _timer = Timer.periodic(
-        Duration(milliseconds: 33 * fastest.steps),
+        Duration(milliseconds: fastest._timerMs),
         (_) => _request(),
       );
     }
@@ -101,6 +103,7 @@ mixin VisualTicks<T extends StatefulWidget> on State<T> {
   _VisualClock? _clock;
   VisualRate? _rate;
   Duration? _last;
+  int _dueUs = 0;
   int? _generation;
 
   set visualRate(VisualRate? next) {
@@ -132,16 +135,28 @@ mixin VisualTicks<T extends StatefulWidget> on State<T> {
 
   void _tickVisual() {
     final now = SchedulerBinding.instance.currentFrameTimeStamp;
-    final interval = Duration(microseconds: 33333 * _rate!.steps);
-    final last = _generation == _clock!.generation ? _last : null;
-    final delta = last == null ? interval : now - last;
-    // 对齐其他控件已请求的帧，留出约半个 60 Hz 帧的舍入余量。
-    if (_rate != _clock!._fastest &&
-        delta.inMicroseconds + 8333 < interval.inMicroseconds) {
-      return;
+    final clock = _clock!;
+    final last = _generation == clock.generation ? _last : null;
+    final rate = _rate!;
+    final vsync = clock._fastest == VisualRate.display;
+    final period = vsync ? 33333 * rate.steps : rate._timerMs * 1000;
+    if (period > 0) {
+      // 用目标时间累加，不能以实际送达时刻重置周期。15 Hz 和 10 Hz 共用
+      // 时钟时需要交替间隔一、两拍；高刷下也不能每次都提前半个 60 Hz 帧。
+      final us = now.inMicroseconds;
+      final slack = vsync ? 2000 : 8333;
+      if (last == null || rate == clock._fastest || us >= _dueUs + period) {
+        _dueUs = us + period;
+      } else {
+        if (us + slack < _dueUs) return;
+        _dueUs += period;
+      }
     }
-    _generation = _clock!.generation;
+    _generation = clock.generation;
     _last = now;
+    final delta = last == null
+        ? Duration(microseconds: 33333 * rate.steps)
+        : now - last;
     onVisualTick(
       delta > const Duration(milliseconds: 100)
           ? const Duration(milliseconds: 100)
@@ -154,6 +169,44 @@ mixin VisualTicks<T extends StatefulWidget> on State<T> {
   @override
   void dispose() {
     _clock?.unsubscribe(_tickVisual);
+    super.dispose();
+  }
+}
+
+/// 呼吸灯、扩散圈等循环装饰只通知画布，共用视图时钟。
+/// 关闭动效或隐藏后停止，重新露出时从原相位继续。
+mixin VisualLoop<T extends StatefulWidget> on State<T>, VisualTicks<T> {
+  final phase = ValueNotifier(0.0);
+  Duration get cycle;
+  bool get looping => true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncLoop();
+  }
+
+  @override
+  void didUpdateWidget(covariant T oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncLoop();
+  }
+
+  void _syncLoop() {
+    visualRate = looping && !Motion.reduced(context)
+        ? VisualRate.animation(context)
+        : null;
+  }
+
+  @override
+  void onVisualTick(Duration delta) {
+    phase.value =
+        (phase.value + delta.inMicroseconds / cycle.inMicroseconds) % 1;
+  }
+
+  @override
+  void dispose() {
+    phase.dispose();
     super.dispose();
   }
 }

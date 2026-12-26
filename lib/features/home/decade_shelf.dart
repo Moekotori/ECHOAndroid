@@ -32,71 +32,84 @@ class DecadeShelf extends StatelessWidget {
     double width,
     double height, {
     double gap = 10,
-  }) => SizedBox(
-    height: 14 + height,
-    child: ListView.separated(
-      scrollDirection: Axis.horizontal,
-      clipBehavior: Clip.none,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-      itemCount: decades.length,
-      separatorBuilder: (_, _) => SizedBox(width: gap),
-      itemBuilder: (context, i) {
-        final d = decades[i];
-        return Pressable(
-          scale: .96,
-          semanticLabel: context.l10n.itemSummary(
-            d.label,
-            context.l10n.trackCount(d.count),
-          ),
-          onTap: () => onTap(d),
-          child: SizedBox(
-            width: width,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  CoverImage(d.cover, radius: 0, border: false),
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0x00000000), Color(0x99000000)],
+  }) {
+    final scale = MediaQuery.textScalerOf(context);
+    final lines =
+        (scale.scale(17) * 1.3).ceil() + (scale.scale(12) * 1.3).ceil();
+    return SizedBox(
+      height: 14 + height.clamp(lines + 24.0, double.infinity),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+        itemCount: decades.length,
+        separatorBuilder: (_, _) => SizedBox(width: gap),
+        itemBuilder: (context, i) {
+          final d = decades[i];
+          return Pressable(
+            scale: .96,
+            semanticLabel: context.l10n.itemSummary(
+              d.label,
+              context.l10n.trackCount(d.count),
+            ),
+            onTap: () => onTap(d),
+            child: SizedBox(
+              width: width,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CoverImage(d.cover, radius: 0, border: false),
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0x00000000), Color(0x99000000)],
+                        ),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          d.label,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.3,
-                            color: Color(0xFFFFFFFF),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              d.label,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                height: 1.3,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -.3,
+                                color: Color(0xFFFFFFFF),
+                              ),
+                            ),
                           ),
-                        ),
-                        Text(
-                          context.l10n.trackCount(d.count),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xCCFFFFFF),
+                          Text(
+                            context.l10n.trackCount(d.count),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              height: 1.3,
+                              color: Color(0xCCFFFFFF),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      },
-    ),
-  );
+          );
+        },
+      ),
+    );
+  }
 }

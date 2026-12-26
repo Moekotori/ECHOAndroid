@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/motion.dart';
+import '../../../design/visual_ticks.dart';
 import '../../player/player_glyphs.dart';
 import 'chat_motion.dart';
 import 'chat_tone.dart';
@@ -250,7 +251,7 @@ class _SecondaryText extends StatelessWidget {
 
 /// 按演唱进度「打」出来的一句：每个字从零宽长出、淡入、从下方浮到基线。
 /// 西文优先按词折行，单词超过气泡宽度时按字折行。
-class ChatTypedText extends StatelessWidget {
+class ChatTypedText extends StatefulWidget {
   const ChatTypedText({
     super.key,
     required this.text,
@@ -263,6 +264,24 @@ class ChatTypedText extends StatelessWidget {
   final Color color;
 
   @override
+  State<ChatTypedText> createState() => _ChatTypedTextState();
+}
+
+class _ChatTypedTextState extends State<ChatTypedText> {
+  // 只缓存正在输入的这句。已到位的字复用同一组件，只有边界字缩放和淡入。
+  final _settled = <String, Widget>{};
+  late List<String> _chars = widget.text.characters.toList(growable: false);
+
+  @override
+  void didUpdateWidget(ChatTypedText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) {
+      _chars = widget.text.characters.toList(growable: false);
+    }
+    if (old.text != widget.text || old.color != widget.color) _settled.clear();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final words = <Widget>[];
     var word = <Widget>[];
@@ -273,23 +292,31 @@ class ChatTypedText extends StatelessWidget {
     }
 
     var at = 0;
-    for (final c in text.characters) {
-      final p = Curves.easeOutCubic.transform((sung - at).clamp(0.0, 1.0));
+    final color = widget.color;
+    for (final c in _chars) {
+      final p = Curves.easeOutCubic.transform(
+        (widget.sung - at).clamp(0.0, 1.0),
+      );
       at += c.length;
       if (p <= 0) break;
-      final glyph = Align(
-        alignment: Alignment.centerLeft,
-        widthFactor: p,
-        child: Transform.translate(
-          offset: Offset(0, 5 * (1 - p)),
-          child: Text(
-            c,
-            style: chatTextStyle.copyWith(
-              color: color.withValues(alpha: color.a * p),
-            ),
-          ),
-        ),
-      );
+      final glyph = p == 1
+          ? _settled.putIfAbsent(
+              c,
+              () => Text(c, style: chatTextStyle.copyWith(color: color)),
+            )
+          : Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: p,
+              child: Transform.translate(
+                offset: Offset(0, 5 * (1 - p)),
+                child: Text(
+                  c,
+                  style: chatTextStyle.copyWith(
+                    color: color.withValues(alpha: color.a * p),
+                  ),
+                ),
+              ),
+            );
       if (_wordChar.hasMatch(c)) {
         word.add(glyph);
       } else {
@@ -314,55 +341,43 @@ class ChatTypingDots extends StatefulWidget {
 }
 
 class _ChatTypingDotsState extends State<ChatTypingDots>
-    with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1150),
-  );
+    with VisualTicks, VisualLoop {
+  @override
+  Duration get cycle => const Duration(milliseconds: 1150);
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (Motion.reduced(context)) {
-      _c.stop();
-    } else if (!_c.isAnimating) {
-      _c.repeat();
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      size: Size(38, chatTextStyle.fontSize! * chatTextStyle.height!),
+      painter: _DotsPainter(phase, widget.color),
+    ),
+  );
+}
+
+class _DotsPainter extends CustomPainter {
+  _DotsPainter(this.phase, this.color) : super(repaint: phase);
+
+  final ValueNotifier<double> phase;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint();
+    for (var d = 0; d < 3; d++) {
+      final t = (phase.value - d * .14) % 1;
+      final bump = t < .5 ? math.sin(t * 2 * math.pi) : 0.0;
+      paint.color = color.withValues(alpha: .35 + .55 * bump);
+      canvas.drawCircle(
+        Offset(3.5 + (size.width - 7) * d / 2, size.height / 2 - 3.2 * bump),
+        3.5,
+        paint,
+      );
     }
   }
 
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 38,
-    height: chatTextStyle.fontSize! * chatTextStyle.height!,
-    child: AnimatedBuilder(
-      animation: _c,
-      builder: (_, _) => Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [for (var d = 0; d < 3; d++) _dot((_c.value - d * .14) % 1)],
-      ),
-    ),
-  );
-
-  Widget _dot(double t) {
-    final bump = t < .5 ? math.sin(t * 2 * math.pi) : 0.0;
-    return Transform.translate(
-      offset: Offset(0, -3.2 * bump),
-      child: Container(
-        width: 7,
-        height: 7,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: widget.color.withValues(alpha: .35 + .55 * bump),
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(_DotsPainter old) =>
+      phase != old.phase || color != old.color;
 }
 
 class _HeartPop extends StatelessWidget {

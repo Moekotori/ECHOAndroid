@@ -133,8 +133,8 @@ class _CatbotDeckState extends State<CatbotDeck>
                   ],
                 ),
                 const SizedBox(height: 6),
-                SizedBox(
-                  height: 94,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 94),
                   child: ClipRect(
                     child: AnimatedBuilder(
                       animation: _swap,
@@ -193,9 +193,9 @@ class _CatbotDeckState extends State<CatbotDeck>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 主句和译文作为一组在 66 高的格子里竖向居中，单行、双行、有无译文时重心都一样。
-        SizedBox(
-          height: 66,
+        // 单行时保持原来的留白，两行歌词或较大系统字号可按内容撑高。
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 66),
           child: Align(
             alignment: Alignment.centerLeft,
             child: Column(
@@ -354,8 +354,8 @@ class _LineProgress extends StatelessWidget {
         clock.endOf(line) ??
         (line + 1 < lines.length ? lines[line + 1].at : frame.duration);
     final span = math.max(1, (end - start).inMicroseconds);
-    return SizedBox(
-      height: 12,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 12),
       child: Row(
         children: [
           Expanded(

@@ -5,6 +5,7 @@ import '../../design/empty_state.dart';
 import '../../design/colors.dart';
 import '../../design/press_highlight.dart';
 import '../../design/pressable.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import 'correction_graph.dart';
 import 'correction_response.dart';
@@ -351,62 +352,86 @@ class SkeletonRows extends StatefulWidget {
 }
 
 class _SkeletonRowsState extends State<SkeletonRows>
-    with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..repeat(reverse: true);
-
+    with VisualTicks, VisualLoop {
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
+  Duration get cycle => const Duration(milliseconds: 2200);
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (context, _) {
-        final fill = Color.lerp(
-          c.surface,
-          c.surfaceHigh,
-          Curves.easeInOut.transform(_c.value),
-        )!;
-        Widget bar(double w, double h) => Container(
-          width: w,
-          height: h,
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: BorderRadius.circular(h / 2.5),
+    return RepaintBoundary(
+      child: SizedBox(
+        width: double.infinity,
+        height: brandRowExtent * widget.count,
+        child: CustomPaint(
+          painter: _SkeletonPainter(
+            phase,
+            c.surface,
+            c.surfaceHigh,
+            widget.count,
+            widget.monogram,
+            Directionality.of(context),
           ),
-        );
-        return Column(
-          children: [
-            for (var i = 0; i < widget.count; i++)
-              SizedBox(
-                height: brandRowExtent,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    children: [
-                      if (widget.monogram) ...[
-                        bar(38, 38),
-                        const SizedBox(width: 14),
-                      ],
-                      bar(90.0 + (i * 37) % 80, 14),
-                      const Spacer(),
-                      bar(widget.monogram ? 22 : 72, widget.monogram ? 12 : 24),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
+        ),
+      ),
     );
   }
+}
+
+class _SkeletonPainter extends CustomPainter {
+  _SkeletonPainter(
+    this.phase,
+    this.low,
+    this.high,
+    this.count,
+    this.monogram,
+    this.direction,
+  ) : super(repaint: phase);
+
+  final ValueNotifier<double> phase;
+  final Color low, high;
+  final int count;
+  final bool monogram;
+  final TextDirection direction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = 1 - (phase.value * 2 - 1).abs();
+    final fill = Paint()
+      ..color = Color.lerp(low, high, Curves.easeInOut.transform(t))!;
+    final endWidth = monogram ? 22.0 : 72.0;
+    final labelStart = monogram ? 72.0 : 20.0;
+    final available = (size.width - labelStart - endWidth - 24).clamp(
+      0.0,
+      double.infinity,
+    );
+    void bar(double left, double y, double w, double h) {
+      final x = direction == TextDirection.rtl ? size.width - left - w : left;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, y - h / 2, w, h),
+          Radius.circular(h / 2.5),
+        ),
+        fill,
+      );
+    }
+
+    for (var i = 0; i < count; i++) {
+      final y = (i + .5) * brandRowExtent;
+      if (monogram) bar(20, y, 38, 38);
+      bar(labelStart, y, (90.0 + (i * 37) % 80).clamp(0.0, available), 14);
+      bar(size.width - 20 - endWidth, y, endWidth, monogram ? 12 : 24);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SkeletonPainter old) =>
+      phase != old.phase ||
+      low != old.low ||
+      high != old.high ||
+      count != old.count ||
+      monogram != old.monogram ||
+      direction != old.direction;
 }
 
 /// 加载失败或空结果的说明块，可带一个按钮。

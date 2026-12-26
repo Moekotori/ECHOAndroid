@@ -54,6 +54,7 @@ void main() {
       if (top != null) tops.add(top);
     }
     expect(find.text('正在遥控 MyGO'), findsOneWidget);
+    expect(find.text('电脑播放'), findsOneWidget);
     // 每帧位移都小于 6 px：没有瞬移。
     for (var i = 1; i < tops.length; i++) {
       expect((tops[i] - tops[i - 1]).abs(), lessThan(6), reason: '第 $i 帧');
@@ -65,6 +66,7 @@ void main() {
     await tester.pumpAndSettle(const Duration(milliseconds: 16));
     expect(find.byType(GlassSurface), findsOneWidget);
     expect(find.text('在手机上播放'), findsOneWidget);
+    expect(find.text('手机播放'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
@@ -79,4 +81,37 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
   });
+
+  for (final action in ['系统取消', '第二指介入', '重新连接同名电脑']) {
+    testWidgets('曲库遥控开关拖动遇到$action，保持当前输出且不提示成功', (tester) async {
+      final remote = await pumpToggle(tester);
+      final toggle = find.byType(RemoteModeToggle);
+      final at = tester.getCenter(toggle);
+      final first = await tester.startGesture(at);
+      await first.moveBy(const Offset(23, 0));
+      await first.moveBy(const Offset(15, 0));
+      await tester.pump();
+      if (action == '系统取消') {
+        await first.cancel();
+      } else {
+        if (action == '第二指介入') {
+          final second = await tester.startGesture(at);
+          await second.up();
+        } else {
+          remote.open(SampleRemote(), sample: true);
+          await tester.pump();
+        }
+        await first.moveBy(const Offset(18, 0));
+        await first.up();
+      }
+      await tester.pumpAndSettle();
+      expect(remote.remoteMode, isFalse);
+      expect(find.text('正在遥控 MyGO'), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(remote.remoteMode, isTrue);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+    });
+  }
 }

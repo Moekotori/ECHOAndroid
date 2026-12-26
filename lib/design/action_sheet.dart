@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'echo_haptics.dart';
 import 'motion.dart';
 import 'press_highlight.dart';
 import 'sheet_frame.dart';
@@ -65,12 +65,12 @@ class _ActionListState<T> extends State<_ActionList<T>>
   late final _grow = AnimationController(vsync: this);
 
   void _pick(T value) {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     Navigator.of(context).pop(value);
   }
 
   void _expand() {
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() => _open = true);
     _grow.duration = Motion.of(context, const Duration(milliseconds: 380));
     _grow.forward(from: 0);

@@ -1,10 +1,10 @@
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/empty_state.dart';
 import '../../design/colors.dart';
 import '../../design/glass.dart';
 import '../../design/motion.dart';
-import '../../design/presence.dart';
 import '../../design/pressable.dart';
 import '../../design/sheet_button.dart';
 import '../../design/sheet_frame.dart';
@@ -152,7 +152,48 @@ class BroadcastFeedback extends StatelessWidget {
   );
 }
 
-Future<void> showBroadcastInput(
+/// Recognize pasted links locally, before saving a search or calling a
+/// directory. Plain station names and frequencies such as FM 98.1 stay queries.
+bool isBroadcastLink(String value) {
+  final term = value.trim();
+  if (term.contains('://') || term.startsWith('//')) return true;
+  if (RegExp(r'^(https?:|feed:|www\.)', caseSensitive: false).hasMatch(term)) {
+    return true;
+  }
+  return RegExp(r'^[^\s/:?#]+:\d{1,5}(?:[/?#]|$)').hasMatch(term) ||
+      RegExp(r'^[^\s./?#]+(?:\.[^\s./?#]+)+[/?#]').hasMatch(term);
+}
+
+class BroadcastLinkAction extends StatelessWidget {
+  const BroadcastLinkAction({
+    super.key,
+    required this.label,
+    required this.onTap,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: BroadcastGroup(
+      children: [
+        Material(
+          type: MaterialType.transparency,
+          child: ListTile(
+            leading: const Icon(Icons.link_rounded),
+            title: Text(label),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: onTap,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<bool?> showBroadcastInput(
   BuildContext context, {
   required String title,
   required String addressLabel,
@@ -160,9 +201,10 @@ Future<void> showBroadcastInput(
   required String errorMessage,
   required Future<void> Function(String name, String address) submit,
   bool includeName = false,
+  String initialAddress = '',
   String Function(Object error)? describeError,
   String? Function(String address)? checkAddress,
-}) => showEchoSheet<void>(
+}) => showEchoSheet<bool>(
   context,
   builder: (_) => _BroadcastInput(
     title: title,
@@ -171,6 +213,7 @@ Future<void> showBroadcastInput(
     errorMessage: errorMessage,
     submit: submit,
     includeName: includeName,
+    initialAddress: initialAddress,
     describeError: describeError,
     checkAddress: checkAddress,
   ),
@@ -184,6 +227,7 @@ class _BroadcastInput extends StatefulWidget {
     required this.errorMessage,
     required this.submit,
     required this.includeName,
+    required this.initialAddress,
     this.describeError,
     this.checkAddress,
   });
@@ -191,6 +235,7 @@ class _BroadcastInput extends StatefulWidget {
   final String title, addressLabel, submitLabel, errorMessage;
   final Future<void> Function(String, String) submit;
   final bool includeName;
+  final String initialAddress;
 
   /// 把失败原因翻成给用户的话；缺省用 [errorMessage]。
   final String Function(Object error)? describeError;
@@ -204,17 +249,28 @@ class _BroadcastInput extends StatefulWidget {
 
 class _BroadcastInputState extends State<_BroadcastInput> {
   final _name = TextEditingController();
-  final _address = TextEditingController();
+  late final _address = TextEditingController(text: widget.initialAddress);
+  final _nameFocus = FocusNode();
+  final _addressFocus = FocusNode();
+  bool _nameError = false;
   bool _saving = false;
   String? _error;
 
+  void _invalid(String message, {bool name = false}) {
+    setState(() {
+      _error = message;
+      _nameError = name;
+    });
+    (name ? _nameFocus : _addressFocus).requestFocus();
+  }
+
   Future<void> _submit() async {
-    if (_saving) return;
+    if (_saving || ModalRoute.isCurrentOf(context) == false) return;
     final address = _address.text.trim();
     final uri = Uri.tryParse(address);
     if (widget.checkAddress case final check?) {
       if (check(address) case final problem?) {
-        setState(() => _error = problem);
+        _invalid(problem);
         return;
       }
     } else if (uri == null ||
@@ -223,20 +279,27 @@ class _BroadcastInputState extends State<_BroadcastInput> {
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment) {
-      setState(() => _error = context.l10n.validBroadcastAddressRequired);
+      _invalid(context.l10n.validBroadcastAddressRequired);
       return;
     }
     if (widget.includeName && _name.text.trim().isEmpty) {
-      setState(() => _error = context.l10n.stationNameRequired);
+      _invalid(context.l10n.stationNameRequired, name: true);
       return;
     }
     setState(() {
       _saving = true;
+      _nameError = false;
       _error = null;
     });
     try {
       await widget.submit(_name.text.trim(), address);
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) {
+        if (route.isActive) Navigator.of(context).removeRoute(route, true);
+      } else {
+        Navigator.of(context).pop(true);
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -252,6 +315,8 @@ class _BroadcastInputState extends State<_BroadcastInput> {
 
   @override
   void dispose() {
+    _nameFocus.dispose();
+    _addressFocus.dispose();
     _name.dispose();
     _address.dispose();
     super.dispose();
@@ -260,84 +325,98 @@ class _BroadcastInputState extends State<_BroadcastInput> {
   @override
   Widget build(BuildContext context) {
     final error = _error;
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SheetFrame(
-        title: widget.title,
-        children: [
-          if (widget.includeName) ...[
-            _InputField(
-              controller: _name,
-              icon: Icons.radio_rounded,
-              hint: context.l10n.stationName,
-              autofocus: true,
-              enabled: !_saving,
-              maxLength: 120,
-              action: TextInputAction.next,
-              onChanged: _clearError,
-            ),
-            const SizedBox(height: 8),
-          ],
-          _InputField(
-            controller: _address,
-            icon: Icons.link_rounded,
-            hint: widget.addressLabel,
-            autofocus: !widget.includeName,
-            enabled: !_saving,
-            url: true,
-            failed: error != null,
-            action: TextInputAction.done,
-            onChanged: _clearError,
-            onSubmitted: (_) => _submit(),
-          ),
-          Presence(
-            visible: error != null,
-            appear: true,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(26, 8, 26, 0),
-              child: Text(
-                error ?? '',
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 18 / 13,
-                  color: Theme.of(context).colorScheme.error,
+    return PopScope<bool>(
+      canPop: !_saving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          clipBehavior: Clip.none,
+          child: SheetFrame(
+            title: widget.title,
+            children: [
+              if (widget.includeName) ...[
+                _InputField(
+                  controller: _name,
+                  focusNode: _nameFocus,
+                  failed: error != null && _nameError,
+                  icon: Icons.radio_rounded,
+                  hint: context.l10n.stationName,
+                  autofocus: true,
+                  enabled: !_saving,
+                  maxLength: 120,
+                  action: TextInputAction.next,
+                  onChanged: _clearError,
+                ),
+                if (_nameError && error != null) _message(error),
+                const SizedBox(height: 8),
+              ],
+              _InputField(
+                controller: _address,
+                focusNode: _addressFocus,
+                icon: Icons.link_rounded,
+                hint: widget.addressLabel,
+                autofocus: !widget.includeName && widget.initialAddress.isEmpty,
+                enabled: !_saving,
+                url: true,
+                failed: error != null && !_nameError,
+                action: TextInputAction.done,
+                onChanged: _clearError,
+                onSubmitted: (_) => _submit(),
+              ),
+              if (!_nameError && error != null) _message(error),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    SheetButton(
+                      label: context.l10n.cancel,
+                      onTap: _saving ? null : () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 8),
+                    ListenableBuilder(
+                      listenable: _address,
+                      builder: (context, _) => SheetButton(
+                        label: widget.submitLabel,
+                        primary: true,
+                        busy: _saving,
+                        onTap: _address.text.trim().isEmpty ? null : _submit,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                SheetButton(
-                  label: context.l10n.cancel,
-                  onTap: _saving ? null : () => Navigator.of(context).pop(),
-                ),
-                const SizedBox(width: 8),
-                ListenableBuilder(
-                  listenable: _address,
-                  builder: (context, _) => SheetButton(
-                    label: widget.submitLabel,
-                    primary: true,
-                    busy: _saving,
-                    onTap: _address.text.trim().isEmpty ? null : _submit,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
+
+  Widget _message(String message) => Semantics(
+    liveRegion: true,
+    child: Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(26, 8, 26, 0),
+      child: Text(
+        message,
+        style: TextStyle(
+          fontSize: 13,
+          height: 18 / 13,
+          color: Theme.of(context).colorScheme.error,
+        ),
+      ),
+    ),
+  );
 }
 
 /// 弹层里的浅底输入框：左侧图标、单行输入、有字时出现的清除钮。
 class _InputField extends StatelessWidget {
   const _InputField({
     required this.controller,
+    required this.focusNode,
     required this.icon,
     required this.hint,
     required this.enabled,
@@ -351,6 +430,7 @@ class _InputField extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final FocusNode focusNode;
   final IconData icon;
   final String hint;
   final bool enabled, autofocus, url, failed;
@@ -365,9 +445,9 @@ class _InputField extends StatelessWidget {
     final errorInk = Theme.of(context).colorScheme.error;
     return AnimatedContainer(
       duration: Motion.of(context, Motion.fast),
-      height: 50,
+      constraints: const BoxConstraints(minHeight: 50),
       margin: const EdgeInsets.symmetric(horizontal: 20),
-      padding: const EdgeInsets.only(left: 14, right: 4),
+      padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
       decoration: BoxDecoration(
         color: c.isDark ? c.surfaceHigh : c.surface,
         borderRadius: BorderRadius.circular(14),
@@ -382,9 +462,15 @@ class _InputField extends StatelessWidget {
           Expanded(
             child: TextField(
               controller: controller,
+              focusNode: focusNode,
               autofocus: autofocus,
               enabled: enabled,
               maxLength: maxLength,
+              minLines: 1,
+              maxLines: url ? 3 : 1,
+              inputFormatters: url
+                  ? [FilteringTextInputFormatter.singleLineFormatter]
+                  : null,
               keyboardType: url ? TextInputType.url : TextInputType.text,
               textInputAction: action,
               autocorrect: !url,
@@ -412,11 +498,10 @@ class _InputField extends StatelessWidget {
                     scale: .86,
                     onTap: () {
                       controller.clear();
+                      focusNode.requestFocus();
                       onChanged('');
                     },
-                    semanticLabel: MaterialLocalizations.of(
-                      context,
-                    ).deleteButtonTooltip,
+                    semanticLabel: context.l10n.clearText,
                     child: SizedBox.square(
                       dimension: 40,
                       child: Icon(Icons.cancel_rounded, size: 18, color: c.fg3),

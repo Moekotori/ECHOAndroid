@@ -126,6 +126,7 @@ void main() {
       WidgetTester tester, {
       List<LyricLine>? lines,
       bool loading = false,
+      Duration Function()? position,
     }) async {
       tester.view.physicalSize = const Size(1080, 2340);
       tester.view.devicePixelRatio = 2.75;
@@ -135,7 +136,7 @@ void main() {
       final use = lines ?? sampleLyrics;
       final clock = LyricsClock(
         lines: use,
-        position: () => const Duration(milliseconds: 36600),
+        position: position ?? () => const Duration(milliseconds: 36600),
       );
       addTearDown(clock.dispose);
       await tester.pumpWidget(
@@ -180,6 +181,39 @@ void main() {
       expect(find.text('已暂停'), findsOneWidget);
     });
 
+    testWidgets('新增消息和大跨度前后定位保留正确的气泡和跳转目标', (tester) async {
+      var now = const Duration(milliseconds: 1250);
+      final result = await pump(
+        tester,
+        lines: [
+          for (var i = 0; i < 500; i++)
+            LyricLine(Duration(seconds: 4 * i), '消息 $i'),
+        ],
+        position: () => now,
+      );
+      final clock = tester
+          .widget<ChatLyricsPage>(find.byType(ChatLyricsPage))
+          .clock;
+      Future<void> move(int n) async {
+        now = Duration(seconds: 4 * n + 1);
+        clock.sync();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
+        final current = tester
+            .widgetList<ChatBubble>(find.byType(ChatBubble))
+            .where((b) => b.lit);
+        expect(current.single.text, '消息 $n');
+        expect(find.byType(ChatBubble).evaluate().length, lessThan(50));
+      }
+
+      await move(1);
+      await move(352);
+      await move(4);
+      await tester.tap(find.text('消息 3'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(result.seeks, [const Duration(seconds: 12)]);
+    });
+
     testWidgets('点消息跳到那句，双击收藏', (tester) async {
       final r = await pump(tester);
       await tester.tap(find.text('列车还没有来'));
@@ -209,9 +243,7 @@ void main() {
             LyricLine(Duration(seconds: i), '第$i条消息'),
         ],
       );
-      final list = tester.widget<SingleChildScrollView>(
-        find.byType(SingleChildScrollView),
-      );
+      final list = tester.widget<ListView>(find.byType(ListView));
       final scroll = list.controller!;
       scroll.jumpTo(180);
       await tester.pump();
@@ -221,6 +253,27 @@ void main() {
       await tester.pump();
       expect(scroll.offset, 0);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('长聊天只创建视口附近的消息，翻看时按需补齐', (tester) async {
+      await pump(
+        tester,
+        lines: [
+          for (var i = 0; i < 2000; i++)
+            LyricLine(const Duration(days: -1), '消息 $i'),
+        ],
+      );
+      expect(find.byType(ChatBubble).evaluate().length, lessThan(50));
+      expect(find.text('消息 1999'), findsOneWidget);
+      expect(find.text('消息 0'), findsNothing);
+      final list = tester.widget<ListView>(find.byType(ListView));
+      list.controller!.jumpTo(1400);
+      await tester.pump();
+      expect(find.text('消息 1999'), findsNothing);
+      expect(
+        find.byType(ChatBubble).evaluate().length,
+        inInclusiveRange(2, 50),
+      );
     });
 
     testWidgets('读取中与没有歌词', (tester) async {

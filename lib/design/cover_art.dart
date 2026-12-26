@@ -62,15 +62,21 @@ class CoverImage extends StatelessWidget {
   static final _localChanges = ValueNotifier<int>(0);
   static String? _lastScan;
 
-  /// A rescan can discover a sibling image without changing the song ID.
-  /// Drop negative hits and invalidate any reads started before the scan finished.
-  static void retryAfterScan(String? scanId) {
-    if (scanId != null && _lastScan == scanId) return;
-    _lastScan = scanId;
+  /// A manual rescan can replace a shared Android album image with a sibling
+  /// file even when the audio file, its ID and the metadata counts are unchanged.
+  static void retryAfterScan(LocalScanSnapshot scan) {
+    if (!scan.isFinished || (scan.id != null && _lastScan == scan.id)) return;
+    _lastScan = scan.id;
+    final refreshExisting =
+        scan.updatedCount > 0 ||
+        (!scan.automatic && scan.phase == LocalScanPhase.completed);
     final pending = _pending.length, cached = _covers.length;
     _pending.removeWhere((key, _) => key.$1 is String);
-    _covers.removeWhere((key, _) => key.$1 is String && !_ready.containsKey(key));
-    if (pending != _pending.length || cached != _covers.length) {
+    _covers.removeWhere(
+      (key, _) => key.$1 is String && (refreshExisting || !_ready.containsKey(key)),
+    );
+    if (refreshExisting) _ready.removeWhere((key, _) => key.$1 is String);
+    if (refreshExisting || pending != _pending.length || cached != _covers.length) {
       _localChanges.value++;
     }
   }

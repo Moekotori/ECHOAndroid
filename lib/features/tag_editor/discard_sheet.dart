@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/sheet_pull.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -9,7 +9,7 @@ import '../../l10n/localization.dart';
 
 /// 有未保存改动时离开编辑页的确认。返回 true 表示放弃改动。
 Future<bool> confirmDiscardTags(BuildContext context) async {
-  HapticFeedback.mediumImpact();
+  EchoHaptics.mediumImpact(context);
   final c = EchoColors.of(context);
   final discard = await showModalBottomSheet<bool>(
     context: context,
@@ -93,7 +93,7 @@ class _Button extends StatelessWidget {
     return Pressable(
       semanticLabel: label,
       onTap: () {
-        HapticFeedback.selectionClick();
+        EchoHaptics.selectionClick(context);
         onTap();
       },
       child: Container(

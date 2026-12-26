@@ -40,6 +40,7 @@ extension _SearchSources on _SearchState {
             limit: limit,
             abort: localAbort,
           );
+          if (page.indexing) unawaited(_finishLyricSearch(localAbort));
           return (
             next: page.next,
             rows: page.rows.map((hit) {
@@ -299,9 +300,10 @@ extension _SearchSources on _SearchState {
                 : Icons.repeat_rounded,
             onTap: (context) async {
               try {
-                await LocalPlayback.device?.playMoment(
-                  term,
-                  row['id'] as String,
+                final playback = LocalPlayback.device;
+                if (playback == null) return;
+                await PlayerScope.read(context).startLocal(
+                  () => playback.playMoment(term, row['id'] as String),
                 );
               } on Exception {
                 if (context.mounted) {

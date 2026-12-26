@@ -23,6 +23,18 @@ subprojects {
     }
     val newSubprojectBuildDir: Directory = newBuildDir.dir(subprojectBuildPath)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+    // Kotlin cannot store WebView plugin sources relative to a different Windows drive.
+    if (name == "webview_flutter_android" &&
+        projectDir.toPath().root != rootDir.toPath().root
+    ) {
+        // AGP's built-in Kotlin configures the variant tasks during project evaluation.
+        val webViewCompiles = tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>()
+        gradle.projectsEvaluated {
+            webViewCompiles.configureEach {
+                incremental = false
+            }
+        }
+    }
 }
 // The JNI plugins use an older namespace check. Finalize their Android DSL on AGP 9.
 subprojects {

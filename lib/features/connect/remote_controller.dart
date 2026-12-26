@@ -5,6 +5,12 @@ import 'package:flutter/foundation.dart';
 
 import '../../l10n/localization.dart';
 
+/// 旧版 PC 可能没有 playbackId。同一首在队列里可以出现多次。
+extension RemotePlaybackIdentity on RemotePlayback {
+  Object get playbackKey =>
+      (device, epoch, playbackId, currentQueueId, trackId ?? title, durationMs);
+}
+
 /// 发到 PC 播放队列的一首歌。样例会话没有真实曲库，靠标题和时长回显。
 class PcQueueEntry {
   const PcQueueEntry({
@@ -30,6 +36,10 @@ class RemoteController extends ChangeNotifier {
 
   final bool pcOutputOnly;
   RemoteSession? _session;
+  Object _sessionKey = Object();
+
+  /// 同名设备重连或更换播放区后，旧手势不能再控制当前输出。
+  Object get sessionKey => (_sessionKey, connectedDevice?.activeZone);
   Timer? _timer;
   StreamSubscription<LinkPlaybackEvent>? _events;
   LinkShuffleRule? _pendingShuffleRule;
@@ -66,7 +76,8 @@ class RemoteController extends ChangeNotifier {
       l10n.linkPairRequired,
     LinkException(status: 401) => l10n.linkPairRequired,
     LinkException(status: 403) => l10n.linkTestAuthorizeAgain,
-    LinkException(code: 'stale_playback') => l10n.remoteTrackChanged,
+    LinkException(code: 'stale_playback' || 'stale_queue') =>
+      l10n.remoteTrackChanged,
     LinkException(code: 'hqplayer_unavailable') => l10n.linkHqPlayerUnavailable,
     LinkException() =>
       _reachable ? l10n.remotePlaybackFailed : l10n.remoteReadFailed,
@@ -81,6 +92,8 @@ class RemoteController extends ChangeNotifier {
   /// 遥控模式：开启时 PC 曲库的点播交给电脑输出，手机只当遥控器；
   /// 关闭时从 PC 取流在手机上播放。归当前会话所有，断开或换设备即复位。
   bool _remoteMode = false;
+  int _selectionRevision = 0;
+  Object get outputSelection => (sessionKey, _selectionRevision);
   bool get remoteMode => pcOutputOnly ? canUseRemoteMode : _remoteMode;
   bool phonePresenceEnabled = true;
   bool get canUseRemoteMode =>
@@ -99,21 +112,33 @@ class RemoteController extends ChangeNotifier {
     _ => null,
   };
 
-  void open(RemoteSession session, {required bool sample}) {
+  void open(
+    RemoteSession session, {
+    required bool sample,
+    bool connected = false,
+  }) {
     _reset();
     _session = session;
     preview = sample;
     unawaited(
-      _run(() => _readStatus(session), readingStatus: true, interactive: true),
+      _run(
+        () async => connected && session is CompanionSession
+            ? session.currentPlayback
+            : await _readStatus(session),
+        readingStatus: true,
+        interactive: true,
+      ),
     );
   }
 
   void _reset() {
     _revision++;
+    _sessionKey = Object();
     _timer?.cancel();
     _stopWatching();
     _session?.close();
     _session = null;
+    _sendingHandoff = false;
     _pendingShuffleRule = null;
     playback = null;
     _reachable = false;
@@ -124,7 +149,29 @@ class RemoteController extends ChangeNotifier {
     phonePresenceEnabled = true;
   }
 
+  bool _sendingHandoff = false;
+  bool get sendingHandoff => _sendingHandoff;
+
+  /// A consent dialog and the subsequent command belong to one PC session.
+  Future<void> sendHandoff(
+    CompanionSession session,
+    Future<void> Function() send,
+  ) async {
+    if (_sendingHandoff || !identical(session, companion)) return;
+    _sendingHandoff = true;
+    notifyListeners();
+    try {
+      await send();
+    } finally {
+      if (identical(session, companion)) {
+        _sendingHandoff = false;
+        notifyListeners();
+      }
+    }
+  }
+
   void setRemoteMode(bool value) {
+    _selectionRevision++;
     if (pcOutputOnly || value == remoteMode || (value && !canUseRemoteMode)) {
       return;
     }
@@ -141,16 +188,29 @@ class RemoteController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 电脑上换曲。迷你栏左右滑动和设备卡片的下一首共用。
-  void skip(int delta) {
+  /// 以电脑最近一次回报为准，队列边界、只读和正在处理命令时不接收切歌。
+  bool canSkip(int delta) {
+    final now = connectedPlayback;
+    if (!canUseRemoteMode || now == null || busy) return false;
+    return switch (delta) {
+      1 => now.canNext,
+      -1 => now.canPrevious,
+      _ => false,
+    };
+  }
+
+  /// 电脑上换曲。只在当前会话接受了指令后才给手势反馈。
+  bool skip(int delta) {
     final session = _session;
-    if (session == null || !_reachable || busy) return;
+    if (!canSkip(delta)) return false;
     final Future<RemotePlayback> Function()? action = switch (session) {
       final CompanionSession s => delta > 0 ? s.next : s.previous,
       final PcQueueTarget s => () => s.skip(delta),
       _ => null,
     };
-    if (action != null) unawaited(_run(action, interactive: true));
+    if (action == null) return false;
+    unawaited(_run(action, interactive: true));
+    return true;
   }
 
   /// 按回报时刻推算的当前进度（0–1），用于进度环和进度线。
@@ -329,6 +389,19 @@ class RemoteController extends ChangeNotifier {
         return state;
       }, interactive: true),
     );
+  }
+
+  void selectZone(int zone) {
+    final session = companion;
+    if (session == null ||
+        busy ||
+        !canAutoReconnect ||
+        session.currentDevice?.playbackZones.contains(zone) != true) {
+      return;
+    }
+    _stopWatching();
+    _pendingShuffleRule = null;
+    unawaited(_run(() => session.selectZone(zone), interactive: true));
   }
 
   Future<void> _run(

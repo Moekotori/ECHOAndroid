@@ -102,8 +102,9 @@ final class _DeviceOrder implements PlaylistOrderSource {
 
   @override
   Future<bool> move(String itemId, String anchorId) async {
-    if (_filePlaylist)
+    if (_filePlaylist) {
       return _collections.moveFileMember(playlistId, itemId, anchorId);
+    }
     final revision = _revision;
     if (revision == null) return false;
     final saved = await _collections.moveMember(
@@ -127,8 +128,9 @@ final class _DeviceOrder implements PlaylistOrderSource {
 /// writes run one after another in the background and the list re-reads the
 /// saved order if one of them fails.
 class PlaylistOrderPage extends StatefulWidget {
-  const PlaylistOrderPage({super.key, required this.source});
+  const PlaylistOrderPage({super.key, required this.source, this.artistLabel});
   final PlaylistOrderSource source;
+  final String Function(BuildContext, String)? artistLabel;
 
   @override
   State<PlaylistOrderPage> createState() => _PlaylistOrderPageState();
@@ -238,7 +240,8 @@ class _PlaylistOrderPageState extends State<PlaylistOrderPage> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    items[i].artist,
+                    widget.artistLabel?.call(context, items[i].artist) ??
+                        items[i].artist,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),

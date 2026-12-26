@@ -39,6 +39,7 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
   Object? _error;
   bool _busy = false;
   bool _legacy = false;
+  bool _limitedPc = false;
   final _cancelDownloads = Completer<void>();
 
   LinkCollectionSync get _pc => widget.session.collectionSync;
@@ -63,7 +64,8 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
 
   Future<void> _load() => _run(() async {
     // Authenticate with the PC before reading personal phone data.
-    final remote = _index(await _pc.collections());
+    final response = await _pc.collections(isCurrent: () => _current);
+    final remote = _index(response);
     var legacy = false;
     if (widget.session.currentDevice?.capabilities['collectionSync'] != 2) {
       try {
@@ -77,10 +79,23 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
       }
     }
     if (!_current) return;
-    final local = _index(await _local.call('list'));
+    final local = <String, _Json>{};
+    var offset = 0;
+    while (_current) {
+      final page = await _local.call('list', {'offset': offset, 'limit': 200});
+      if (!_current) return;
+      local.addAll(_index(page));
+      final next = page['nextOffset'] as int?;
+      if (next == null) break;
+      if (next <= offset) {
+        throw const FormatException('Invalid collection cursor');
+      }
+      offset = next;
+    }
     if (!_current) return;
     setState(() {
       _legacy = legacy;
+      _limitedPc = response['mayBeTruncated'] == true;
       if (_collections.isEmpty) _reveal.mark(0);
       _collections = [
         for (final key in {...local.keys, ...remote.keys})
@@ -120,6 +135,10 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
         if (!_current) return;
         final plan = await _confirm(phone, pc);
         if (plan == null || !_current) return;
+        if (plan['tooLarge'] == true) {
+          throw const LinkException('Collection too large', status: 413);
+        }
+        if (!await _confirmDeletion(phone, pc, plan) || !_current) return;
         final download = plan['downloadMissing'] == true;
         String? downloadResult;
         if (download) {
@@ -141,7 +160,7 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
           );
         }
         var matched = 0, missing = 0;
-        var kept = false;
+        var kept = plan['keptExisting'] == true;
         void add(_Json report) {
           matched += report['matched'] as int;
           missing += report['missing'] as int;
@@ -149,18 +168,22 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
         }
 
         if (!_current) return;
+        _Json? pcReport, phoneReport;
         if (plan['pcChanged'] == true) {
-          add(await _pc.replace(pc['revision'] as String, plan['pc'] as _Json));
+          pcReport = await _pc.replace(
+            pc['revision'] as String,
+            plan['pc'] as _Json,
+          );
+          add(pcReport);
         }
         if (!_current) return;
         if (plan['phoneChanged'] == true || download) {
-          add(
-            await _local.call('replace', {
-              'expectedRevision': phone['revision'],
-              'desired': plan['phone'],
-              if (key != 'favorites') 'preserveOccurrences': true,
-            }),
-          );
+          phoneReport = await _local.call('replace', {
+            'expectedRevision': phone['revision'],
+            'desired': plan['phone'],
+            if (key != 'favorites') 'preserveOccurrences': true,
+          });
+          add(phoneReport);
           localCollectionChanges.value++;
         }
         if (!_current) return;
@@ -168,10 +191,28 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
         if (!_current) return;
         final savedPhone = await _phoneSnapshot(key);
         if (!_current) return;
+        if (!_confirmedState(pc, savedPc, plan['pc'] as _Json, pcReport) ||
+            !_confirmedState(
+              phone,
+              savedPhone,
+              plan['phone'] as _Json,
+              phoneReport,
+            )) {
+          throw const LinkException(
+            'Collection changed during sync',
+            status: 409,
+          );
+        }
         await _local.call('remember', {
           'peer': _peer,
           'pc': savedPc,
           'phone': savedPhone,
+          'expectedPcRevision': pcReport == null
+              ? pc['revision']
+              : pcReport['revision'] ?? savedPc['revision'],
+          'expectedPhoneRevision': phoneReport == null
+              ? phone['revision']
+              : phoneReport['revision'] ?? savedPhone['revision'],
         });
         if (mounted && _current) {
           final l10n = context.l10n;
@@ -179,12 +220,94 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
           showEchoToast(
             context,
             l10n.linkSyncResult(matched, missing),
+            icon: details.isEmpty ? null : Icons.sync,
             detail: details.isEmpty ? null : details.join('\n'),
           );
         }
       }).then((_) {
         if (_current && _error == null) return _load();
       });
+
+  // Record only states confirmed by the operation, never an unrelated edit from the last read.
+  bool _confirmedState(
+    _Json before,
+    _Json saved,
+    _Json desired,
+    _Json? report,
+  ) {
+    if (saved['key'] != before['key']) return false;
+    if (report == null) return saved['revision'] == before['revision'];
+    final written = report['revision'] as String?;
+    if (written != null && written.isNotEmpty) {
+      return written == saved['revision'];
+    }
+    // Legacy PC: accept an unchanged retained state, or verify every ordered entry.
+    if (report['keptExisting'] == true &&
+        saved['revision'] == before['revision']) {
+      return true;
+    }
+    if (saved['exists'] != desired['exists']) return false;
+    if (saved['exists'] == false) return true;
+    if (saved['name'] != desired['name']) return false;
+    final actual = (saved['tracks'] as List).cast<_Json>();
+    final planned = (desired['tracks'] as List).cast<_Json>();
+    if (actual.length != planned.length) return false;
+    for (var i = 0; i < actual.length; i++) {
+      for (final field in ['title', 'artist', 'album']) {
+        String normalized(_Json item) =>
+            (item[field] as String? ?? '').trim().toLowerCase();
+        if (normalized(actual[i]) != normalized(planned[i])) return false;
+      }
+      if (((actual[i]['durationMs'] as int) - (planned[i]['durationMs'] as int))
+              .abs() >
+          2000) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _deletes(_Json before, _Json after) =>
+      before['key'] != 'favorites' &&
+      before['exists'] == true &&
+      after['exists'] == false;
+
+  Future<bool> _confirmDeletion(_Json phone, _Json pc, _Json plan) async {
+    final l = context.l10n;
+    final names = [
+      if (_deletes(phone, plan['phone'] as _Json))
+        "${l.thisPhone} · ${phone['name']}",
+      if (_deletes(pc, plan['pc'] as _Json)) "${l.computer} · ${pc['name']}",
+    ];
+    if (names.isEmpty) return true;
+    return await showEchoDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(l.libraryDeletePlaylist),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final name in names) Text(name),
+                  Text(l.libraryDeletePlaylistDetail),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(l.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text(l.libraryDeletePlaylist),
+              ),
+            ],
+          ),
+        ) ==
+        true;
+  }
 
   Future<String?> _downloadMissing(_Json desired, _Json pc, _Json phone) async {
     final library = LocalMusicLibrary.device;
@@ -275,11 +398,11 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
     final input = {'peer': _peer, 'pc': pc, 'phone': phone};
     var plan = await _local.call('plan', input);
     if (!mounted || !_current) return null;
+    String? choice;
+    var planning = false;
     return showEchoDialog<_Json>(
       context: context,
       builder: (context) {
-        String? choice;
-        var planning = false;
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final l10n = context.l10n;
@@ -339,7 +462,11 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
                     ),
                     _previewRow(l10n.thisPhone, phone, plan['phone'] as _Json),
                     _previewRow(l10n.computer, pc, plan['pc'] as _Json),
-                    Text(l10n.linkSyncReviewHint),
+                    if (plan['keptExisting'] == true) Text(l10n.linkSyncKept),
+                    if (plan['tooLarge'] == true) Text(l10n.linkSyncTooLarge),
+                    if (!_deletes(phone, plan['phone'] as _Json) &&
+                        !_deletes(pc, plan['pc'] as _Json))
+                      Text(l10n.linkSyncReviewHint),
                   ],
                 ),
               ),
@@ -349,13 +476,10 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
                   child: Text(l10n.cancel),
                 ),
                 if (choice == 'Pc' &&
+                    plan['tooLarge'] != true &&
                     pc['exists'] == true &&
                     pc['key'] != 'favorites' &&
-                    widget
-                            .session
-                            .currentDevice
-                            ?.capabilities['songTransfers'] ==
-                        true &&
+                    widget.session.currentDevice?.canTransferSongs == true &&
                     widget.session.transfers.hasStorage &&
                     LocalMusicLibrary.device != null)
                   TextButton(
@@ -370,7 +494,9 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
                   ),
                 FilledButton(
                   onPressed:
-                      planning || (plan['conflict'] == true && choice == null)
+                      planning ||
+                          plan['tooLarge'] == true ||
+                          (plan['conflict'] == true && choice == null)
                       ? null
                       : () => Navigator.pop(context, {
                           ...plan,
@@ -388,6 +514,16 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
 
   Widget _previewRow(String device, _Json before, _Json after) {
     final l10n = context.l10n;
+    if (_deletes(before, after)) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text("$device · ${before['name']}"),
+        subtitle: Text(
+          l10n.libraryDeletePlaylist,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      );
+    }
     final title = (after['name'] as String).isEmpty
         ? device
         : '$device · ${after['name']}';
@@ -545,6 +681,8 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
                       open: _legacy,
                       child: ListTile(title: Text(l10n.linkSyncAppendOnly)),
                     ),
+                    if (_limitedPc)
+                      ListTile(title: Text(l10n.linkSyncOlderListLimit)),
                     for (final (i, (phone, pc)) in _collections.indexed)
                       _reveal.wrap(
                         i,

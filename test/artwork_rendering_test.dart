@@ -18,12 +18,13 @@ import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/player/player_page.dart';
 import 'package:echo_mobile/features/player/spinning_disc.dart';
 import 'package:echo_mobile/l10n/localization.dart';
+import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('扫描后重试缺图，保留已显示的封面', (tester) async {
+  testWidgets('无变更的自动扫描后重试缺图，保留已显示的封面', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     const channel = MethodChannel('app.echo.platform/library');
     var reads = 0;
@@ -41,10 +42,63 @@ void main() {
     expect(await CoverImage.thumbnailBytes(missing), isNull);
     expect(await CoverImage.thumbnailBytes(loaded), [2]);
     expect(await CoverImage.thumbnailBytes(missing), isNull);
-    CoverImage.retryAfterScan('rescan-cover');
+    CoverImage.retryAfterScan(
+      const LocalScanSnapshot(
+        id: 'rescan-cover',
+        phase: LocalScanPhase.completed,
+        automatic: true,
+      ),
+    );
     expect(await CoverImage.thumbnailBytes(missing), [3]);
     expect(await CoverImage.thumbnailBytes(loaded), [2]);
     expect(reads, 3);
+  });
+
+  testWidgets('手动扫描无标签变化也替换已缓存的系统专辑图，保留独立加载的封面', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('app.echo.platform/library');
+    var reads = 0, otherReads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'artwork');
+      return Uint8List.fromList([++reads]);
+    });
+    const local = CoverArt(3, localTrackId: 'mediastore:16');
+    final other = CoverArt(
+      4,
+      loadBytes: (_) async => Uint8List.fromList([++otherReads]),
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      CoverImage.invalidateLocal(local.localTrackId!);
+    });
+    expect(await CoverImage.thumbnailBytes(local), [1]);
+    expect(await CoverImage.thumbnailBytes(other), [1]);
+    CoverImage.retryAfterScan(
+      const LocalScanSnapshot(
+        id: 'folder-scan',
+        phase: LocalScanPhase.queryingMediaStore,
+      ),
+    );
+    expect(await CoverImage.thumbnailBytes(local), [1]);
+    const manual = LocalScanSnapshot(
+      id: 'folder-scan',
+      phase: LocalScanPhase.completed,
+    );
+    CoverImage.retryAfterScan(manual);
+    expect(await CoverImage.thumbnailBytes(local), [2]);
+    CoverImage.retryAfterScan(manual);
+    expect(await CoverImage.thumbnailBytes(local), [2]);
+    CoverImage.retryAfterScan(
+      const LocalScanSnapshot(
+        id: 'changed-scan',
+        phase: LocalScanPhase.completed,
+        automatic: true,
+        updatedCount: 1,
+      ),
+    );
+    expect(await CoverImage.thumbnailBytes(local), [3]);
+    expect(await CoverImage.thumbnailBytes(other), [1]);
+    expect(otherReads, 1);
   });
 
   testWidgets('换图后晚到的旧封面不会覆盖新的缓存', (tester) async {

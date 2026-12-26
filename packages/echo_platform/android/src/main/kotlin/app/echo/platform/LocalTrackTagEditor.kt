@@ -9,6 +9,7 @@ import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.data.TrackMetadataUpdateResult
 import app.echo.android.data.editableExtraTagName
 import app.echo.android.model.library.CueSheetPolicy
+import app.echo.android.model.library.CueProgram
 import app.echo.android.model.library.EchoTrackMetadataUpdate
 import app.echo.android.model.library.LibrarySource
 import java.util.Locale
@@ -58,8 +59,15 @@ internal class LocalTrackTagEditor(
             "lyrics" to tags?.lyrics,
             "artworkUri" to track.artworkUri,
             "hasEmbeddedArtwork" to (tags?.artworkBytes?.isNotEmpty() == true),
-            "canEdit" to editable,
-            "extraTags" to tags?.extraTags.orEmpty(),
+            "canEdit" to (editable || track.isMovement()),
+            "extraTags" to if (!track.isMovement()) tags?.extraTags.orEmpty() else buildMap {
+                val program = CueProgram.from(track.contentUri)
+                if (program.isrc.isNotEmpty()) put("ISRC", listOf(program.isrc))
+                if (program.catalog.isNotEmpty()) put("CATALOG", listOf(program.catalog))
+                if (program.deEmphasis) put("FLAGS", listOf("PRE"))
+                if (program.beforeFrames > 0) put("PREGAP", listOf("${program.beforeMs} ms"))
+                if (program.afterFrames > 0) put("POSTGAP", listOf("${program.afterMs} ms"))
+            },
             "extraTagOrigins" to tags?.extraTagOrigins.orEmpty().mapValues { it.value.toList() },
             "opusTags" to (tags?.opusTags == true || track.mimeType == "audio/opus" ||
                 track.fileName?.endsWith(".opus", ignoreCase = true) == true),
@@ -70,7 +78,7 @@ internal class LocalTrackTagEditor(
         require(trackId.isNotBlank() && patch.isNotEmpty() && patch.keys.all { it in EDITABLE_FIELDS })
         val track = repository.trackForLyrics(trackId)
             ?: throw LibraryFailure("trackMissing", "The song is no longer in the library")
-        if (!track.canEditTags()) throw LibraryFailure("notEditable", "Tag editing requires a whole local audio file")
+        if (!track.canEditTags() && !track.isMovement()) throw LibraryFailure("notEditable", "Tag editing requires a whole local audio file")
 
         val extraTags = readExtraTags(patch["extraTags"])
         val year = patch.number("year", track.year, max = 9999)
@@ -98,6 +106,11 @@ internal class LocalTrackTagEditor(
             require(!removeArtwork && bytes is ByteArray && bytes.size in 1..8 * 1024 * 1024)
             bytes
         }
+        if (track.isMovement()) {
+            if (update.lyrics != null || extraTags.isNotEmpty()) throw LibraryFailure("notEditable", "Use track lyrics for a CUE movement")
+            val saved = repository.updateCueMetadata(update.copy(artworkUri = artwork?.let(::storeArtwork)), track.contentUri)
+            return@withContext TrackMetadataUpdateResult(saved, if (saved) EmbeddedTagWriteResult.NotLocal else EmbeddedTagWriteResult.SourceChanged)
+        }
         val uri = Uri.parse(track.contentUri)
         if (track.source == LibrarySource.Saf.id && uri.scheme == ContentResolver.SCHEME_CONTENT &&
             !canWriteDocument(uri)
@@ -124,6 +137,9 @@ internal class LocalTrackTagEditor(
 
     private fun LibraryTrackEntity.isDeviceTrack() =
         source == LibrarySource.MediaStore.id || source == LibrarySource.Saf.id
+
+    private fun LibraryTrackEntity.isMovement() = isDeviceTrack() && CueSheetPolicy.isCueTrackId(id) &&
+        contentUri.contains("#echo-cue=")
 
     private fun LibraryTrackEntity.canEditTags() = isDeviceTrack() && !CueSheetPolicy.isCueTrackId(id) &&
         clipStartMs == 0L && clipEndMs == 0L

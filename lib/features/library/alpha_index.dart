@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../l10n/localization.dart';
 
@@ -59,7 +59,7 @@ class _AlphaIndexState extends State<AlphaIndex> {
   void _hit(double dy, {required bool animate}) {
     final l = _letterAt(dy);
     if (l == null || l == _active) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     setState(() => _active = l);
     widget.onSelect(l, animate: animate);
   }

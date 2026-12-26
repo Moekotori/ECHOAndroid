@@ -71,13 +71,15 @@ class _EpisodeDetailPageState extends State<EpisodeDetailPage> {
         player.track?.id == _episode.id &&
         !player.ended &&
         (!_played || player.playing || player.buffering)) {
-      player.toggle();
+      player.toggle(selectPhone: true);
       return;
     }
     // 先告诉播放器要播什么，原生回报前标题和节目封面就能显示。
     player.expectBroadcast(episodeTrack(_episode, widget.feed));
     try {
-      await widget.library.playEpisode(_episode.id, restart: restart);
+      await player.startLocal(
+        () => widget.library.playEpisode(_episode.id, restart: restart),
+      );
       if (restart && _played && mounted) setState(() => _played = false);
     } catch (_) {
       if (mounted) showEchoToast(context, context.l10n.episodePlaybackFailed);

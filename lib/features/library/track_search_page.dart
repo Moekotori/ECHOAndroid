@@ -184,16 +184,23 @@ class _TrackSearchState extends State<_TrackSearchPage>
                   ),
                   const SizedBox(width: 4),
                   LibraryBrowseButton(
-                    active:
-                        options.filtered ||
-                        options.sort != BrowseSort.original ||
-                        options.descending,
+                    options: options,
+                    sorted: options.sort != BrowseSort.original,
                     onTap: browse,
                   ),
                 ],
               ),
             ),
           ),
+          if (options.filtered)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: FilteredResultSummary(
+                status: l10n.trackCount(visible.length),
+                options: options,
+                clear: _clearFilters,
+              ),
+            ),
           Expanded(
             child: AnimatedSwitcher(
               duration: Motion.of(context, Motion.fast),

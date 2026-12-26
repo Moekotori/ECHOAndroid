@@ -2,6 +2,7 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/bit_perfect.dart';
 import '../../design/choice_sheet.dart';
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
@@ -174,6 +175,43 @@ class SignalTag extends StatelessWidget {
       letterSpacing: .2,
       fontFeatures: _tabular,
     );
+    if (verdict == SignalVerdict.bitPerfect) {
+      return Pressable(
+        scale: .94,
+        semanticLabel: context.l10n.openSignalPath,
+        onTap: onTap,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // 横屏分栏和超长曲目优先保证直通标识清晰可读。
+            final showFormat =
+                box.maxWidth >= MediaQuery.textScalerOf(context).scale(11) * 14;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const BitPerfectBadge(),
+                    if (format case final f? when showFormat && f.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 7),
+                        child: Text(
+                          f,
+                          style: style.copyWith(
+                            color: c.fg2,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
     return Pressable(
       scale: .92,
       semanticLabel: context.l10n.openSignalPath,
@@ -306,6 +344,7 @@ class _SignalPathViewState extends State<SignalPathView> {
           for (var i = 0; i < stages.length; i++)
             _StageRow(
               stage: stages[i],
+              verdict: path.verdict,
               above: i == 0 ? null : stages[i - 1].integrity,
               below: i == stages.length - 1 ? null : stages[i].integrity,
               open: _open == stages[i].kind,
@@ -337,10 +376,16 @@ class _Divider extends StatelessWidget {
   );
 }
 
-/// 连线、节点和箭头的颜色：保持原样用封面色，改写过用前景色，无法确认用次级色虚线。
-Color _integrityInk(BuildContext context, SignalIntegrity integrity) {
+/// 只有当前输出确认为 Bit-Perfect 时，未改写的节点才使用金色。
+Color _integrityInk(
+  BuildContext context,
+  SignalIntegrity integrity,
+  SignalVerdict verdict,
+) {
   final c = EchoColors.of(context);
   return switch (integrity) {
+    SignalIntegrity.intact when verdict == SignalVerdict.bitPerfect =>
+      BitPerfectBadge.accent(context),
     SignalIntegrity.intact => _accent(context),
     SignalIntegrity.altered => c.fg,
     SignalIntegrity.unknown => c.fg2,
@@ -355,7 +400,7 @@ class _Endpoints extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
-    final ink = _integrityInk(context, path.integrity);
+    final ink = _integrityInk(context, path.integrity, path.verdict);
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
       child: Row(
@@ -366,16 +411,19 @@ class _Endpoints extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                AnimatedDefaultTextStyle(
-                  duration: Motion.of(context, Motion.medium),
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 18 / 13,
-                    fontWeight: FontWeight.w700,
-                    color: path.verdict.pure ? ink : c.fg,
+                if (path.verdict == SignalVerdict.bitPerfect)
+                  const BitPerfectBadge(fontSize: 13)
+                else
+                  AnimatedDefaultTextStyle(
+                    duration: Motion.of(context, Motion.medium),
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 18 / 13,
+                      fontWeight: FontWeight.w700,
+                      color: path.verdict.pure ? ink : c.fg,
+                    ),
+                    child: Text(path.verdict.label(context.l10n), maxLines: 1),
                   ),
-                  child: Text(path.verdict.label(context.l10n), maxLines: 1),
-                ),
                 const SizedBox(height: 2),
                 SizedBox(
                   height: 8,
@@ -549,49 +597,69 @@ class _RailPainter extends CustomPainter {
 class _StageRow extends StatelessWidget {
   const _StageRow({
     required this.stage,
+    required this.verdict,
     required this.above,
     required this.below,
     required this.open,
     required this.onTap,
   });
   final SignalStage stage;
+  final SignalVerdict verdict;
   final SignalIntegrity? above, below;
   final bool open;
   final VoidCallback? onTap;
 
-  static const _rail = 12.0, _rowHeight = 42.0;
+  static const _rail = 12.0;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildRow);
+
+  Widget _buildRow(BuildContext context, BoxConstraints constraints) {
     final c = EchoColors.of(context);
     final dim = stage.mark == SignalMark.bypassed;
+    Color ink(SignalIntegrity integrity) =>
+        _integrityInk(context, integrity, verdict);
     final duration = Motion.of(context, Motion.medium);
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    // 平板侧栏、分屏和窄屏均按抽屉实际宽度排版。
+    final compact = constraints.maxWidth < 370 * scale.clamp(1, 2);
+    final rowHeight = compact ? 14 + 39 * scale : 42.0;
+    final title = Text(
+      stage.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: dim ? c.fg3 : c.fg,
+      ),
+    );
+    final value = Text(
+      stage.value,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: 13, color: dim ? c.fg3 : c.fg2),
+    );
     final line = SizedBox(
-      height: _rowHeight,
+      height: rowHeight,
       child: Row(
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 120),
-            child: Text(
-              stage.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: dim ? c.fg3 : c.fg,
+          if (compact)
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [title, value],
               ),
+            )
+          else ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 116),
+              child: title,
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              stage.value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, color: dim ? c.fg3 : c.fg2),
-            ),
-          ),
+            const SizedBox(width: 10),
+            Expanded(child: value),
+          ],
           const SizedBox(width: 8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 140),
@@ -638,13 +706,13 @@ class _StageRow extends StatelessWidget {
               width: _rail,
               child: CustomPaint(
                 painter: _RailPainter(
-                  above: above == null ? null : _integrityInk(context, above!),
-                  below: below == null ? null : _integrityInk(context, below!),
+                  above: above == null ? null : ink(above!),
+                  below: below == null ? null : ink(below!),
                   aboveDashed: above == SignalIntegrity.unknown,
                   belowDashed: below == SignalIntegrity.unknown,
-                  dot: dim ? c.fg3 : _integrityInk(context, stage.integrity),
+                  dot: dim ? c.fg3 : ink(stage.integrity),
                   hollow: stage.mark == SignalMark.changes,
-                  center: _rowHeight / 2,
+                  center: rowHeight / 2,
                 ),
               ),
             ),
@@ -811,6 +879,7 @@ class _OutputControls extends StatelessWidget {
             icon: Icons.verified_outlined,
             title: 'Bit-Perfect',
             value: bitPerfect,
+            activeColor: BitPerfectBadge.accent(context),
             onChanged: (v) => s.set('bitPerfect', v),
           ),
         if (exclusive && supportsPcmUpsampling)
@@ -924,6 +993,7 @@ class SignalControlRow extends StatelessWidget {
     required this.title,
     this.status,
     this.value,
+    this.activeColor,
     this.onChanged,
     this.onTap,
   });
@@ -931,6 +1001,7 @@ class SignalControlRow extends StatelessWidget {
   final String title;
   final String? status;
   final bool? value;
+  final Color? activeColor;
   final ValueChanged<bool>? onChanged;
   final VoidCallback? onTap;
 
@@ -943,7 +1014,11 @@ class SignalControlRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 24),
         child: Row(
           children: [
-            Icon(icon, size: 18, color: c.fg2),
+            Icon(
+              icon,
+              size: 18,
+              color: value == true ? activeColor ?? c.fg2 : c.fg2,
+            ),
             const SizedBox(width: 14),
             Text(
               title,
@@ -967,7 +1042,7 @@ class SignalControlRow extends StatelessWidget {
             if (value case final v?)
               EchoSwitch(
                 value: v,
-                activeColor: c.fg,
+                activeColor: activeColor ?? c.fg,
                 onChanged: onChanged,
                 compact: true,
               )

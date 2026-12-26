@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../l10n/localization.dart';
 import '../settings/equalizer_presets.dart';
 import 'eq_curve.dart';
@@ -62,8 +62,8 @@ class _EqGraphState extends State<EqGraph> {
   int _bandAt(double x) =>
       eqBandNear(((x - _padX) / (_width - _padX * 2)).clamp(0.0, 1.0));
 
-  void _haptic(void Function() f) {
-    if (widget.haptics) f();
+  void _haptic(void Function(BuildContext) f) {
+    if (widget.haptics) f(context);
   }
 
   void _down(Offset p) {
@@ -93,7 +93,7 @@ class _EqGraphState extends State<EqGraph> {
       _anchor(i, p.dy);
       widget.motion.setActive(i);
       widget.onActive(i);
-      _haptic(HapticFeedback.selectionClick);
+      _haptic(EchoHaptics.selectionClick);
       return;
     }
     // 横向起手只是扫看各段数值，不改增益。
@@ -111,12 +111,12 @@ class _EqGraphState extends State<EqGraph> {
     widget.motion.captureGhost();
     if (g == 0) {
       widget.motion.pulseZero();
-      _haptic(HapticFeedback.lightImpact);
+      _haptic(EchoHaptics.lightImpact);
     } else if (g.abs() == eqMaxGain) {
-      _haptic(HapticFeedback.mediumImpact);
+      _haptic(EchoHaptics.mediumImpact);
     } else if (g.truncate() != old.truncate() || g.sign != old.sign) {
       // 每过一个整 dB 轻轻一格，像有刻度的旋钮。
-      _haptic(HapticFeedback.selectionClick);
+      _haptic(EchoHaptics.selectionClick);
     }
     widget.onBand(i, g);
   }
@@ -146,7 +146,7 @@ class _EqGraphState extends State<EqGraph> {
     widget.motion
       ..captureGhost()
       ..pulseZero();
-    _haptic(HapticFeedback.lightImpact);
+    _haptic(EchoHaptics.lightImpact);
     widget.onBand(i, 0);
   }
 

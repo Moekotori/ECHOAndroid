@@ -25,7 +25,9 @@ internal suspend fun enqueueAlbumPages(
     while (offset < total) {
         currentCoroutineContext().ensureActive()
         val count = minOf(100, total - offset)
-        val items = load(offset, count).map { it.asQueueEntry(nextUp = insert) }
+        val items = load(offset, count).map {
+            if (!insert && it.queueContext() != null) it else it.asQueueEntry(nextUp = insert)
+        }
         if (items.size != count) throw LibraryFailure("trackMissing", "Album changed")
         check(connected())
         when {

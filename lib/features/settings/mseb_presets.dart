@@ -5,11 +5,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_dialog.dart';
+import '../../design/text_sheet.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import 'playback_dsp_settings.dart';
+import 'preset_name_sheet.dart';
 import 'settings_controller.dart';
-import '../../design/echo_dialog.dart';
 
 const builtInMsebPresets = <String, List<double>>{
   'neutral': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -108,7 +110,17 @@ Future<void> saveMsebPreset(BuildContext context) async {
   final settings = SettingsScope.read(context);
   final l10n = context.l10n;
   final values = msebValues(settings);
-  final name = await _presetName(context, l10n.msebSave);
+  final existing = _personalPresets(settings);
+  final name = await showPresetNameSheet(
+    context,
+    title: l10n.msebSave,
+    hint: l10n.msebPresetName,
+    maxLength: _maxName,
+    names: existing.map((entry) => entry.name),
+    exists: (value) => _nameIndex(_personalPresets(settings), value) >= 0,
+    normalize: _cleanName,
+    full: existing.length >= _limit,
+  );
   if (name == null || name.isEmpty || !context.mounted) return;
   final presets = _personalPresets(settings);
   final index = _nameIndex(presets, name);
@@ -117,8 +129,6 @@ Future<void> saveMsebPreset(BuildContext context) async {
     return;
   }
   if (index >= 0) {
-    final replace = await _confirm(context, l10n.msebReplace, name, l10n.save);
-    if (replace != true || !context.mounted) return;
     presets[index] = (name: name, values: values);
   } else {
     presets.add((name: name, values: values));
@@ -136,13 +146,21 @@ Future<void> renameMsebPreset(BuildContext context, String name) async {
   final presets = _personalPresets(settings);
   final index = _nameIndex(presets, name);
   if (index < 0) return;
-  final next = await _presetName(context, l10n.rename, presets[index].name);
-  if (next == null || next.isEmpty || !context.mounted) return;
-  final existing = _nameIndex(presets, next);
-  if (existing >= 0 && existing != index) {
-    showEchoToast(context, l10n.msebNameExists);
-    return;
-  }
+  final value = await showTextSheet(
+    context,
+    title: l10n.rename,
+    initial: presets[index].name,
+    maxLength: _maxName,
+    hint: l10n.msebPresetName,
+    invalidMessage: l10n.msebNameExists,
+    accepts: (value) {
+      final next = _cleanName(value);
+      final found = _nameIndex(presets, next);
+      return next.isNotEmpty && (found < 0 || found == index);
+    },
+  );
+  if (value == null || !context.mounted) return;
+  final next = _cleanName(value);
   presets[index] = (name: next, values: presets[index].values);
   _savePresets(settings, presets);
 }
@@ -158,38 +176,6 @@ Future<void> removeMsebPreset(BuildContext context, String name) async {
   _savePresets(settings, presets..removeAt(index));
 }
 
-Future<String?> _presetName(
-  BuildContext context,
-  String title, [
-  String draft = '',
-]) {
-  final l10n = context.l10n;
-  return showEchoDialog<String>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(title),
-      content: TextFormField(
-        initialValue: draft,
-        autofocus: true,
-        maxLength: _maxName,
-        decoration: InputDecoration(labelText: l10n.msebPresetName),
-        onChanged: (value) => draft = value,
-        onFieldSubmitted: (value) => Navigator.pop(dialog, _cleanName(value)),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialog),
-          child: Text(l10n.cancel),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialog, _cleanName(draft)),
-          child: Text(l10n.save),
-        ),
-      ],
-    ),
-  );
-}
-
 Future<bool?> _confirm(
   BuildContext context,
   String title,
@@ -198,6 +184,7 @@ Future<bool?> _confirm(
 ) => showEchoDialog<bool>(
   context: context,
   builder: (dialog) => AlertDialog(
+    scrollable: true,
     title: Text(title),
     content: Text(name),
     actions: [

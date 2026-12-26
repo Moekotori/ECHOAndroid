@@ -51,12 +51,31 @@ class RadioPageState extends State<RadioPage> {
   bool _editing = false;
   Timer? _delay;
   int _searchGeneration = 0;
+  int _savedGeneration = 0;
+  bool _adding = false;
+
+  bool get _isLink => isBroadcastLink(_query);
+
+  // A pasted host/path can go straight into the form. Show the proposed
+  // protocol to the user before they decide to save.
+  String get _address {
+    if (_query.startsWith('//')) return 'https:$_query';
+    if (!_query.contains('://') &&
+        !_query.toLowerCase().startsWith('feed:') &&
+        !RegExp(r'^https?:', caseSensitive: false).hasMatch(_query)) {
+      return 'https://$_query';
+    }
+    return _query;
+  }
 
   void _applySaved(List<BroadcastStation> stations) {
     if (mounted) {
-      setState(
-        () => _saved = {for (final station in stations) station.url: station},
-      );
+      _savedGeneration++;
+      setState(() {
+        _saved = {for (final station in stations) station.url: station};
+        _loadingSaved = false;
+        _savedFailed = false;
+      });
     }
   }
 
@@ -66,8 +85,12 @@ class RadioPageState extends State<RadioPage> {
     _load();
     if (_memory?.read<String>('${widget.memoryKey}/query') case final query?
         when query.isNotEmpty) {
-      _search.text = query;
-      unawaited(_searchFor(query));
+      if (isBroadcastLink(query)) {
+        _memory?.write('${widget.memoryKey}/query', null);
+      } else {
+        _search.text = query;
+        unawaited(_searchFor(query));
+      }
     }
   }
 
@@ -80,26 +103,31 @@ class RadioPageState extends State<RadioPage> {
   }
 
   Future<void> _load() async {
+    final generation = ++_savedGeneration;
     setState(() {
       _loadingSaved = true;
       _savedFailed = false;
     });
     try {
       final stations = await widget.library.stations();
-      _applySaved(stations);
+      if (generation == _savedGeneration) _applySaved(stations);
     } catch (_) {
-      if (mounted) setState(() => _savedFailed = true);
-    } finally {
-      if (mounted) setState(() => _loadingSaved = false);
+      if (mounted && generation == _savedGeneration) {
+        setState(() {
+          _savedFailed = true;
+          _loadingSaved = false;
+        });
+      }
     }
   }
 
   void _changed(String value) {
     _delay?.cancel();
     final query = value.trim();
-    _memory?.write('${widget.memoryKey}/query', query);
-    if (query.isEmpty) {
-      _searchFor('');
+    final link = isBroadcastLink(query);
+    _memory?.write('${widget.memoryKey}/query', link ? null : query);
+    if (query.isEmpty || link) {
+      _searchFor(query);
       return;
     }
     _searchGeneration++;
@@ -116,13 +144,14 @@ class RadioPageState extends State<RadioPage> {
     _delay?.cancel();
     final query = value.trim();
     final generation = ++_searchGeneration;
+    final lookup = query.isNotEmpty && !isBroadcastLink(query);
     setState(() {
       _query = query;
-      _searching = query.isNotEmpty;
+      _searching = lookup;
       _searchFailed = false;
       _results = null;
     });
-    if (query.isEmpty) return;
+    if (!lookup) return;
     try {
       final results = await widget.library.searchRadio(query);
       if (mounted && generation == _searchGeneration) {
@@ -139,24 +168,33 @@ class RadioPageState extends State<RadioPage> {
     }
   }
 
-  /// 打开添加电台对话框；读取或保存进行中时不响应。
   Future<void> add() async {
-    if (_loadingSaved || _editing) return;
-    await _add();
+    if (_adding || _editing) return;
+    _adding = true;
+    final link = _isLink && !_saved.containsKey(_address) ? _query : '';
+    try {
+      final saved = await showBroadcastInput(
+        context,
+        title: context.l10n.addStation,
+        addressLabel: context.l10n.streamAddress,
+        initialAddress: link.isEmpty ? '' : _address,
+        submitLabel: context.l10n.save,
+        errorMessage: context.l10n.stationSaveError,
+        includeName: true,
+        submit: (name, url) async {
+          final stations = await widget.library.addStation(name, url);
+          _applySaved(stations);
+        },
+      );
+      if (saved == true && mounted && link.isNotEmpty && _query == link) {
+        _search.clear();
+        _changed('');
+        FocusScope.of(context).unfocus();
+      }
+    } finally {
+      _adding = false;
+    }
   }
-
-  Future<void> _add() => showBroadcastInput(
-    context,
-    title: context.l10n.addStation,
-    addressLabel: context.l10n.streamAddress,
-    submitLabel: context.l10n.save,
-    errorMessage: context.l10n.stationSaveError,
-    includeName: true,
-    submit: (name, url) async {
-      final stations = await widget.library.addStation(name, url);
-      _applySaved(stations);
-    },
-  );
 
   Future<void> _edit(Future<List<BroadcastStation>> Function() save) async {
     if (_editing) return;
@@ -174,7 +212,7 @@ class RadioPageState extends State<RadioPage> {
   Future<void> _play(BroadcastStation station) async {
     final player = PlayerScope.read(context);
     if (player.track?.id == station.mediaId) {
-      player.toggle();
+      player.toggle(selectPhone: true);
       return;
     }
     try {
@@ -310,7 +348,11 @@ class RadioPageState extends State<RadioPage> {
     );
   }
 
-  Widget _searchResults(PlayerController player) => Swap(
+  Widget _searchResults(
+    PlayerController player,
+    List<BroadcastStation> results,
+  ) => Swap(
+    key: ValueKey(_query),
     resize: true,
     alignment: Alignment.topCenter,
     child: switch (_results) {
@@ -337,7 +379,7 @@ class RadioPageState extends State<RadioPage> {
         key: const ValueKey('empty'),
         icon: Icons.search_rounded,
       ),
-      final results? => BroadcastGroup(
+      _? => BroadcastGroup(
         inset: StationRow.textStart,
         key: ValueKey(('results', _query)),
         children: [for (final station in results) _row(station, player)],
@@ -350,9 +392,28 @@ class RadioPageState extends State<RadioPage> {
   Widget build(BuildContext context) {
     final player = PlayerScope.of(context);
     final dock = MediaQuery.paddingOf(context).bottom;
+    final term = _query.toLowerCase();
+    final link = _isLink;
+    final address = link ? _address : null;
+    final mine = [
+      for (final station in _saved.values)
+        if (link
+            ? station.url == address
+            : station.name.toLowerCase().contains(term) ||
+                  station.genre.toLowerCase().contains(term))
+          station,
+    ];
+    final urls = mine.map((station) => station.url).toSet();
+    final results = [
+      for (final station in _results ?? const <BroadcastStation>[])
+        if (urls.add(station.url)) station,
+    ];
     _position.restore(
       context,
-      '${widget.memoryKey}/${Uri.encodeComponent(_query)}',
+      link
+          ? '${widget.memoryKey}/link'
+          : '${widget.memoryKey}/${Uri.encodeComponent(_query)}',
+      persist: !link,
       ready: !_searching && !_loadingSaved && !_searchFailed && !_savedFailed,
     );
     return ListView(
@@ -364,49 +425,66 @@ class RadioPageState extends State<RadioPage> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: EchoSearchField(
             controller: _search,
-            hint: context.l10n.searchStations,
+            hint: context.l10n.radioSearchHint,
             onChanged: _changed,
             onSubmitted: (value) {
-              if (_delay?.isActive == true || _searchFailed) _searchFor(value);
+              if (_isLink && mine.isEmpty) {
+                unawaited(add());
+              } else if (_delay?.isActive == true || _searchFailed) {
+                unawaited(_searchFor(value));
+              }
             },
           ),
         ),
-        if (_query.isNotEmpty) ...[
+        if (link && mine.isEmpty)
+          BroadcastLinkAction(label: context.l10n.radioAddress, onTap: add),
+        Swap(
+          resize: true,
+          alignment: Alignment.topCenter,
+          child: _savedFailed
+              ? BroadcastFeedback(
+                  context.l10n.savedStationsError,
+                  key: const ValueKey('failed'),
+                  onRetry: _load,
+                )
+              : const SizedBox(key: ValueKey('ok'), width: double.infinity),
+        ),
+        AnimatedRows(
+          children: [
+            if (mine.isNotEmpty)
+              Column(
+                key: const ValueKey('mine'),
+                children: [
+                  _heading(
+                    link
+                        ? context.l10n.stationLibraryMatch
+                        : context.l10n.myStations,
+                    top: 24,
+                  ),
+                  BroadcastGroup(
+                    inset: StationRow.textStart,
+                    children: [
+                      for (final station in mine)
+                        KeyedSubtree(
+                          key: ValueKey(station.url),
+                          child: _row(station, player, saved: true),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+          ],
+        ),
+        if (_query.isNotEmpty &&
+            !link &&
+            (mine.isEmpty ||
+                results.isNotEmpty ||
+                _searching ||
+                _searchFailed)) ...[
           _heading(context.l10n.searchResults, top: 24),
-          _searchResults(player),
-        ] else ...[
-          Swap(
-            resize: true,
-            alignment: Alignment.topCenter,
-            child: _savedFailed
-                ? BroadcastFeedback(
-                    context.l10n.savedStationsError,
-                    key: const ValueKey('failed'),
-                    onRetry: _load,
-                  )
-                : const SizedBox(key: ValueKey('ok'), width: double.infinity),
-          ),
-          AnimatedRows(
-            children: [
-              if (_saved.isNotEmpty)
-                Column(
-                  key: const ValueKey('mine'),
-                  children: [
-                    _heading(context.l10n.myStations, top: 24),
-                    BroadcastGroup(
-                      inset: StationRow.textStart,
-                      children: [
-                        for (final station in _saved.values)
-                          KeyedSubtree(
-                            key: ValueKey(station.url),
-                            child: _row(station, player, saved: true),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-            ],
-          ),
+          _searchResults(player, results),
+        ],
+        if (_query.isEmpty) ...[
           _heading(context.l10n.radioDiscover, top: _saved.isEmpty ? 24 : 30),
           _discover(),
           _heading(context.l10n.featuredStations, top: 22),

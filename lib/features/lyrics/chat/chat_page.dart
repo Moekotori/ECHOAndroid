@@ -1,14 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/adaptive_layout.dart';
 import '../../../design/colors.dart';
 import '../../../design/cover_art.dart';
+import '../../../design/echo_haptics.dart';
 import '../../../design/motion.dart';
 import '../../../design/pressable.dart';
+import '../../../design/visual_ticks.dart';
 import '../../../l10n/localization.dart';
 import '../lyric_line.dart';
 import '../lyrics_clock.dart';
@@ -28,6 +28,7 @@ import 'chat_tone.dart';
 class ChatLyricsPage extends StatefulWidget {
   const ChatLyricsPage({
     super.key,
+    this.seekTarget,
     required this.title,
     required this.artist,
     required this.album,
@@ -64,6 +65,7 @@ class ChatLyricsPage extends StatefulWidget {
 
   /// 换行通知与歌词时间（含蓝牙延迟补偿）；进度条读 `clock.position()`。
   final LyricsClock clock;
+  final Object? seekTarget;
   final bool playing;
   final Duration duration;
   final bool translation, pronunciation, canPrevious, canNext;
@@ -80,8 +82,7 @@ class ChatLyricsPage extends StatefulWidget {
   State<ChatLyricsPage> createState() => _ChatLyricsPageState();
 }
 
-class _ChatLyricsPageState extends State<ChatLyricsPage>
-    with SingleTickerProviderStateMixin {
+class _ChatLyricsPageState extends State<ChatLyricsPage> with VisualTicks {
   final _sung = <int, ValueNotifier<double>>{};
   final _emptySung = ValueNotifier(0.0);
   final _position = ValueNotifier(Duration.zero);
@@ -94,10 +95,11 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
   final _heart = ValueNotifier<int?>(null);
   Timer? _heartTimer;
 
-  late final Ticker _ticker = createTicker((_) => _measure());
-
-  /// 首帧已有的消息直接出现，之后新来的才播放入场动画。
-  var _ready = false;
+  // 每首只过滤一次间奏。序号保持稳定，倒序列表新增一行时能复用原有气泡。
+  late List<int> _messages;
+  int _shown = 0;
+  int? _arriving;
+  VisualRate _typingRate = VisualRate.display;
 
   bool get _synced =>
       widget.lines.isNotEmpty && !widget.lines.first.at.isNegative;
@@ -110,9 +112,29 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
     _scroll.addListener(
       () => _away.value = _scroll.hasClients && _scroll.offset > 60,
     );
+    _indexMessages();
+  }
+
+  void _indexMessages() {
+    _messages = [
+      for (var k = 0; k < widget.lines.length; k++)
+        if (!isChatBreak(widget.lines[k])) k,
+    ];
     _measure();
-    _syncTicker();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ready = true);
+    if (_synced) {
+      final shape = _shape.value;
+      _shown = _countThrough(shape.pending ?? shape.last);
+    }
+    _arriving = null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _typingRate = Motion.reduced(context) || MotionPreference.calmOf(context)
+        ? VisualRate.motion
+        : VisualRate.display;
+    _measure();
   }
 
   @override
@@ -123,38 +145,75 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
       old.clock.activeRows.removeListener(_measure);
       widget.clock.addListener(_measure);
       widget.clock.activeRows.addListener(_measure);
-      // 换了曲目：新歌的消息不播入场动画，等这一帧画完再恢复。
-      _ready = false;
       _heart.value = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _ready = true);
     }
-    _measure();
-    _syncTicker();
+    if (old.clock != widget.clock || old.lines != widget.lines) {
+      _indexMessages();
+    } else {
+      _measure();
+    }
   }
 
-  /// 只在播放时逐帧走；暂停时按需测一次，整页静止。
-  void _syncTicker() {
-    if (widget.playing && !_ticker.isActive) _ticker.start();
-    if (!widget.playing && _ticker.isActive) _ticker.stop();
+  @override
+  void onVisualTick(Duration delta) => _measure();
+
+  void _syncRate(bool typing) {
+    visualRate = !widget.playing
+        ? null
+        : typing
+        ? _typingRate
+        : widget.duration <= Duration.zero
+        ? VisualRate.progress
+        : VisualRate.forTrack(widget.duration, 1);
+  }
+
+  int _countThrough(int row) {
+    var lo = 0, hi = _messages.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (_messages[mid] <= row) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
   }
 
   void _measure() {
     final clock = widget.clock;
     _position.value = clock.position();
     if (!_synced) {
+      _shown = _messages.length;
+      _syncRate(false);
       _status.value = widget.playing ? ChatStatus.listening : ChatStatus.paused;
       return;
     }
     final lines = widget.lines;
-    final now = clock.now;
+    final now = _position.value - clock.delay;
     final i = clock.startedAt(now).clamp(0, lines.length - 1);
     final sung = chatSungAt(lines[i], now, lineEnd: clock.endOf(i));
+    var typing = false;
     for (final row in clock.activeRows.value) {
       final value = _sung.putIfAbsent(row, () => ValueNotifier(0.0));
-      value.value = chatSungAt(lines[row], now, lineEnd: clock.endOf(row));
+      value.value = row == i
+          ? sung
+          : chatSungAt(lines[row], now, lineEnd: clock.endOf(row));
+      if (value.value < lines[row].text.length && !isChatBreak(lines[row])) {
+        typing = true;
+      }
     }
+    _syncRate(typing);
     final shape = chatShapeAt(lines, i, now, sung);
-    _shape.value = shape;
+    if (shape != _shape.value) {
+      final count = _countThrough(shape.pending ?? shape.last);
+      if (count == _shown + 1) {
+        _arriving = count - 1;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _arriving = null);
+      }
+      _shown = count;
+      _shape.value = shape;
+    }
     final last = shape.last;
     final singing =
         last >= 0 &&
@@ -170,7 +229,7 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
   void _like(int k) {
     final onFavorite = widget.onFavorite;
     if (onFavorite == null) return;
-    HapticFeedback.lightImpact();
+    EchoHaptics.lightImpact(context);
     if (widget.favorite != true) onFavorite(true);
     _heart.value = k;
     _heartTimer?.cancel();
@@ -183,7 +242,6 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
   void dispose() {
     widget.clock.removeListener(_measure);
     widget.clock.activeRows.removeListener(_measure);
-    _ticker.dispose();
     _heartTimer?.cancel();
     for (final value in _sung.values) {
       value.dispose();
@@ -243,16 +301,7 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
                       _heart,
                       widget.clock.activeRows,
                     ]),
-                    builder: (context, _) => SingleChildScrollView(
-                      controller: _scroll,
-                      reverse: true,
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: _items(tone, title),
-                      ),
-                    ),
+                    builder: (context, _) => _history(tone, title),
                   ),
                 ),
               ),
@@ -287,6 +336,7 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
           ),
         ),
         ChatComposer(
+          key: ValueKey((widget.clock, widget.seekTarget)),
           tone: tone,
           position: _position,
           duration: widget.duration,
@@ -324,108 +374,101 @@ class _ChatLyricsPageState extends State<ChatLyricsPage>
     );
   }
 
-  List<Widget> _items(ChatTone tone, String title) {
+  Widget _history(ChatTone tone, String title) {
     final l10n = context.l10n;
     final lines = widget.lines;
     final album = widget.album.trim();
-    final out = <Widget>[
-      ChatArrive(
-        key: const ValueKey('now-playing'),
-        animate: false,
-        child: _SystemLine(
-          tone: tone,
-          text: album.isEmpty
-              ? l10n.chatNowPlaying(title)
-              : '${l10n.chatNowPlaying(title)}  ·  $album',
-        ),
-      ),
-    ];
-    if (lines.isEmpty) {
-      out.add(
-        ChatArrive(
-          key: ValueKey(widget.lyricsLoading),
-          animate: _ready,
-          child: _SystemLine(
+    final count = lines.isEmpty ? 1 : _shown;
+    return ListView.builder(
+      controller: _scroll,
+      reverse: true,
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+      itemCount: count + 1,
+      findChildIndexCallback: (key) {
+        if (key is! ValueKey<int> || key.value >= count) return null;
+        return count - 1 - key.value;
+      },
+      itemBuilder: (context, index) {
+        final j = count - 1 - index;
+        if (j < 0) {
+          return _SystemLine(
+            key: const ValueKey(-1),
+            tone: tone,
+            text: album.isEmpty
+                ? l10n.chatNowPlaying(title)
+                : '${l10n.chatNowPlaying(title)}  ·  $album',
+          );
+        }
+        if (lines.isEmpty) {
+          return _SystemLine(
+            key: ValueKey(widget.lyricsLoading),
             tone: tone,
             text: widget.lyricsLoading
                 ? l10n.chatLyricsLoading
                 : l10n.noLyricsForTrack,
-          ),
-        ),
-      );
-      return out;
-    }
+          );
+        }
+        return _message(tone, j, count);
+      },
+    );
+  }
 
+  Widget _message(ChatTone tone, int j, int count) {
+    final lines = widget.lines;
     final synced = _synced;
     final shape = _shape.value;
-    final msgs = synced
-        ? [
-            for (var k = 0; k <= shape.last; k++)
-              if (!isChatBreak(lines[k])) k,
-            ?shape.pending,
-          ]
-        : [
-            for (var k = 0; k < lines.length; k++)
-              if (!isChatBreak(lines[k])) k,
-          ];
-    final heart = _heart.value;
-    for (var j = 0; j < msgs.length; j++) {
-      final k = msgs[j];
-      final line = lines[k];
-      // 带时间的按间隔分组；不带时间的按空行、间奏行分段，免得整首连成一长串。
-      final head =
-          j == 0 ||
-          (synced
-              ? line.at - lines[msgs[j - 1]].at >= chatGroupGap
-              : msgs[j - 1] != k - 1);
-      if (synced && head) {
-        out.add(
-          ChatArrive(
-            key: ValueKey('t$k'),
-            animate: _ready,
-            child: _SystemLine(tone: tone, text: _clock(line.at)),
+    final k = _messages[j];
+    final line = lines[k];
+    final head =
+        j == 0 ||
+        (synced
+            ? line.at - lines[_messages[j - 1]].at >= chatGroupGap
+            : _messages[j - 1] != k - 1);
+    final last =
+        j == count - 1 ||
+        (synced
+            ? lines[_messages[j + 1]].at - line.at >= chatGroupGap
+            : _messages[j + 1] != k + 1);
+    final pending = synced && k == shape.pending;
+    final current = synced && widget.clock.activeRows.value.contains(k);
+    final translation = line.translationFor('')?.trim();
+    return ChatArrive(
+      key: ValueKey(j),
+      animate: _arriving == j,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (synced && head) _SystemLine(tone: tone, text: _clock(line.at)),
+          TickerMode(
+            enabled: widget.playing || !pending,
+            child: ChatBubble(
+              tone: tone,
+              text: line.text,
+              pronunciation: widget.pronunciation ? line.pronunciation : null,
+              translation:
+                  widget.translation &&
+                      translation != null &&
+                      translation.isNotEmpty
+                  ? translation
+                  : null,
+              sung: _sung[k] ?? _emptySung,
+              live: pending || current,
+              pending: pending,
+              lit: current,
+              head: head,
+              tail: last,
+              depth: synced ? shape.last - k : 0,
+              heart: _heart.value == k,
+              onTap: synced && !pending ? () => widget.onSeek(line.at) : null,
+              onDoubleTap: !pending && widget.onFavorite != null
+                  ? () => _like(k)
+                  : null,
+            ),
           ),
-        );
-      }
-      final last =
-          j == msgs.length - 1 ||
-          (synced
-              ? lines[msgs[j + 1]].at - line.at >= chatGroupGap
-              : msgs[j + 1] != k + 1);
-      final pending = synced && k == shape.pending;
-      final current = synced && widget.clock.activeRows.value.contains(k);
-      final translation = line.translationFor('')?.trim();
-      out.add(
-        ChatArrive(
-          key: ValueKey('m$k'),
-          animate: _ready,
-          child: ChatBubble(
-            tone: tone,
-            text: line.text,
-            pronunciation: widget.pronunciation ? line.pronunciation : null,
-            translation:
-                widget.translation &&
-                    translation != null &&
-                    translation.isNotEmpty
-                ? translation
-                : null,
-            sung: _sung[k] ?? _emptySung,
-            live: pending || current,
-            pending: pending,
-            lit: current,
-            head: head,
-            tail: last,
-            depth: synced ? shape.last - k : 0,
-            heart: heart == k,
-            onTap: synced && !pending ? () => widget.onSeek(line.at) : null,
-            onDoubleTap: !pending && widget.onFavorite != null
-                ? () => _like(k)
-                : null,
-          ),
-        ),
-      );
-    }
-    return out;
+        ],
+      ),
+    );
   }
 }
 
@@ -433,7 +476,7 @@ String _clock(Duration d) =>
     '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
 class _SystemLine extends StatelessWidget {
-  const _SystemLine({required this.tone, required this.text});
+  const _SystemLine({super.key, required this.tone, required this.text});
   final ChatTone tone;
   final String text;
 

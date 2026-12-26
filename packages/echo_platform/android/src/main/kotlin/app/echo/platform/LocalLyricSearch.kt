@@ -9,6 +9,13 @@ import app.echo.android.data.EchoLibraryDatabase
 import app.echo.android.data.LibraryTrackEntity
 import app.echo.android.lyrics.EchoLyricsSearchRequest
 import app.echo.android.lyrics.ImportedLyricsStore
+import app.echo.android.lyrics.EchoLyricsJson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import app.echo.android.lyrics.OnlineLyricsCachePolicy
 import app.echo.android.model.lyrics.EchoLyrics
 import java.io.File
@@ -25,16 +32,20 @@ import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 
-/** An offline index over explicit lyric selections and downloaded lyrics. */
+/** A rebuildable offline index over local, imported and downloaded lyrics. */
 internal class LocalLyricSearch(
     context: Context,
     private val library: EchoLibraryDatabase,
+    private val lyrics: LocalTrackLyrics,
     private val describe: suspend (List<LibraryTrackEntity>) -> List<Map<String, Any?>>,
 ) {
     private val directory = File(context.filesDir, "lyrics")
     private val store = ImportedLyricsStore(context)
     private val lock = Mutex()
-    private val index = object : SQLiteOpenHelper(context, "echo-lyric-search.db", null, 1) {
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var pending: Job? = null
+    @Volatile private var started = false
+    private val index = object : SQLiteOpenHelper(context, "echo-lyric-search.db", null, 2) {
         override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
         override fun onCreate(db: SQLiteDatabase) {
@@ -42,17 +53,22 @@ internal class LocalLyricSearch(
                 modified INTEGER NOT NULL, trackId TEXT, selected INTEGER NOT NULL, fingerprint TEXT)""")
             db.execSQL("CREATE INDEX document_tracks ON documents(trackId, selected)")
             db.execSQL("""CREATE TABLE lines (id INTEGER PRIMARY KEY, path TEXT NOT NULL REFERENCES documents(path) ON DELETE CASCADE,
-                position INTEGER, text TEXT NOT NULL, normalized TEXT NOT NULL)""")
+                position INTEGER, lead INTEGER NOT NULL, text TEXT NOT NULL, normalized TEXT NOT NULL)""")
             db.execSQL("CREATE INDEX line_documents ON lines(path)")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unknown lyric index version")
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            db.execSQL("DROP TABLE lines")
+            db.execSQL("DROP TABLE documents")
+            onCreate(db)
+        }
     }
 
     private data class FileVersion(val size: Long, val modified: Long)
-    private data class Match(val id: String, val text: String, val position: Long?, val fingerprint: String?)
+    private data class Match(val path: String, val id: String, val text: String, val position: Long?, val fingerprint: String?)
 
     suspend fun search(query: String, offset: Int, limit: Int): Map<String, Any?> = withContext(Dispatchers.IO) {
+        if (!started) rebuild(force = false)
         lock.withLock {
             val term = normalized(query)
             if (term.isEmpty()) return@withLock mapOf("rows" to emptyList<Any>())
@@ -60,16 +76,19 @@ internal class LocalLyricSearch(
             refresh(db)
             val results = mutableListOf<Pair<Match, LibraryTrackEntity>>()
             var skipped = 0
-            db.rawQuery("""SELECT d.trackId, l.text, l.position, d.fingerprint FROM lines l JOIN documents d ON l.path = d.path
+            val rank = if (lyrics.sharedPriority == "online")
+                "CASE s.selected WHEN 1 THEN 4 WHEN 0 THEN 3 WHEN 2 THEN 2 ELSE 1 END"
+            else "CASE s.selected WHEN 1 THEN 4 WHEN 2 THEN 3 WHEN 0 THEN 2 ELSE 1 END"
+            db.rawQuery("""SELECT d.trackId, l.text, l.position, d.fingerprint, d.path FROM lines l JOIN documents d ON l.path = d.path
                 WHERE l.id IN (SELECT MIN(l.id) FROM lines l JOIN documents d ON l.path = d.path
-                  WHERE d.trackId IS NOT NULL AND instr(l.normalized, ?) > 0 AND (d.selected = 1 OR NOT EXISTS
-                    (SELECT 1 FROM documents s WHERE s.trackId = d.trackId AND s.selected = 1)) GROUP BY d.trackId)
+                  WHERE d.trackId IS NOT NULL AND instr(l.normalized, ?) > 0 AND d.path =
+                    (SELECT s.path FROM documents s WHERE s.trackId = d.trackId ORDER BY $rank DESC, s.modified DESC LIMIT 1) GROUP BY d.trackId)
                 ORDER BY d.trackId""", arrayOf(term)).use { cursor ->
                 while (results.size <= limit) {
                     currentCoroutineContext().ensureActive()
                     val batch = buildList {
                         while (size < 100 && cursor.moveToNext()) {
-                            add(Match(cursor.getString(0), cursor.getString(1),
+                            add(Match(cursor.getString(4), cursor.getString(0), cursor.getString(1),
                                 if (cursor.isNull(2)) null else cursor.getLong(2), cursor.getString(3)))
                         }
                     }
@@ -93,10 +112,11 @@ internal class LocalLyricSearch(
             val page = results.take(limit)
             val described = describe(page.map { it.second })
             mapOf(
+                "indexing" to (pending?.isActive == true),
                 "rows" to page.zip(described) { (match, track), wire ->
                     val position = match.position?.let { time ->
                         val upper = (track.durationMs - 1).takeIf { it >= 0 } ?: Long.MAX_VALUE
-                        (time + store.lyricsOffsetForTrack(match.id)).coerceIn(0, upper)
+                        (calibrated(db, match, time) + store.lyricsOffsetForTrack(match.id)).coerceIn(0, upper)
                     }
                     mapOf("track" to wire, "line" to match.text, "positionMs" to position)
                 },
@@ -105,8 +125,93 @@ internal class LocalLyricSearch(
         }
     }
 
+    private fun calibrated(db: SQLiteDatabase, match: Match, time: Long): Long {
+        val anchors = lyrics.timingCalibration(match.id) ?: return time
+        val start = anchors.getValue("lyricStart")
+        val end = anchors.getValue("lyricEnd")
+        val first = anchors.getValue("audioStart")
+        val last = anchors.getValue("audioEnd")
+        if (end <= start || last <= first) return time
+        for (at in listOf(start, end)) {
+            db.rawQuery("SELECT 1 FROM lines WHERE path = ? AND lead = 1 AND position BETWEEN ? AND ? LIMIT 1",
+                arrayOf(match.path, (at - 1).toString(), (at + 1).toString())).use {
+                if (!it.moveToFirst()) return time
+            }
+        }
+        return first + Math.round((time - start) * ((last - first).toDouble() / (end - start)))
+    }
+
+    /** Never hold a SQLite transaction over SAF or audio I/O. Reuse unchanged entries on startup. */
+    suspend fun awaitIndex() {
+        // New scans can replace the active job while a search is visible.
+        while (true) {
+            val current = pending ?: return
+            current.join()
+            if (pending === current) return
+        }
+    }
+
+    suspend fun folderChanged() = withContext(Dispatchers.IO) {
+        pending?.cancel()
+        lock.withLock { index.writableDatabase.delete("documents", "selected >= 2", null) }
+        rebuild(force = true)
+    }
+
+    @Synchronized fun rebuild(force: Boolean) {
+        if (!force && pending?.isActive == true) return
+        pending?.cancel()
+        started = true
+        pending = background.launch {
+            try {
+                val db = index.writableDatabase
+                var cursor = ""
+                val old = lock.withLock {
+                    db.rawQuery("SELECT path, size, modified FROM documents WHERE selected >= 2", null).use {
+                        buildMap { while (it.moveToNext()) put(it.getString(0), FileVersion(it.getLong(1), it.getLong(2))) }
+                    }.toMutableMap()
+                }
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val page = library.trackDao().queryTracks(SimpleSQLiteQuery(
+                        "SELECT * FROM visible_library_tracks WHERE source IN ('mediastore','saf') AND id > ? ORDER BY id LIMIT 48",
+                        arrayOf(cursor)))
+                    if (page.isEmpty()) break
+                    for (row in page) {
+                        currentCoroutineContext().ensureActive()
+                        val path = "local:" + row.id
+                        val version = FileVersion(row.sizeBytes, listOf(row.dateModifiedSeconds, row.contentUri, row.title,
+                            row.fingerprint, row.clipStartMs, row.clipEndMs, lyrics.sharedPriority).hashCode().toLong())
+                        val previous = old.remove(path)
+                        if (!force && previous == version) continue
+                        val local = try { lyrics.resolvedLocal(row) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { continue }
+                        val lines = local?.let { JSONObject(EchoLyricsJson.encode(it)).getJSONArray("lines") }
+                        lock.withLock {
+                            db.beginTransaction()
+                            try {
+                                db.delete("documents", "path = ?", arrayOf(path))
+                                db.insertOrThrow("documents", null, ContentValues().apply {
+                                    put("path", path); put("size", version.size); put("modified", version.modified)
+                                    put("selected", if (local?.isSynced == true) 2 else 3)
+                                    if (lines != null) put("trackId", row.id)
+                                })
+                                insertLines(db, path, lines)
+                                db.setTransactionSuccessful()
+                            } finally { db.endTransaction() }
+                        }
+                    }
+                    cursor = page.last().id
+                    yield()
+                }
+                lock.withLock { for (path in old.keys) db.delete("documents", "path = ?", arrayOf(path)) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { started = false }
+        }
+    }
+
     private suspend fun refresh(db: SQLiteDatabase) {
-        val old = db.query("documents", arrayOf("path", "size", "modified"), null, null, null, null, null).use { cursor ->
+        val old = db.query("documents", arrayOf("path", "size", "modified"), "selected IN (0, 1)", null, null, null, null).use { cursor ->
             buildMap { while (cursor.moveToNext()) put(cursor.getString(0), FileVersion(cursor.getLong(1), cursor.getLong(2))) }
         }
         val files = listOf("selected", "downloads").flatMap { folder ->
@@ -144,17 +249,23 @@ internal class LocalLyricSearch(
 
     private fun insertLines(db: SQLiteDatabase, path: String, lines: org.json.JSONArray?) {
         if (lines == null) return
-        db.compileStatement("INSERT INTO lines(path, position, text, normalized) VALUES (?, ?, ?, ?)").use { statement ->
+        db.compileStatement("INSERT INTO lines(path, position, text, normalized, lead) VALUES (?, ?, ?, ?, ?)").use { statement ->
             for (i in 0 until minOf(lines.length(), 5_000)) {
                 val line = lines.optJSONObject(i) ?: continue
                 val time = line.optLong("start", -1L).takeIf { it in 0..604_800_000 }
-                for (field in listOf("text", "translation")) {
-                    val text = line.optString(field).trim().take(1_024)
+                val fields = buildSet {
+                    for (key in listOf("text", "translation", "romanization", "kana")) (line.opt(key) as? String)?.let(::add)
+                    val alts = line.optJSONArray("alternates")
+                    if (alts != null) for (j in 0 until minOf(8, alts.length())) alts.optJSONObject(j)?.optString("text")?.let(::add)
+                }
+                for (field in fields) {
+                    val text = field.trim().take(1_024)
                     if (text.isEmpty()) continue
                     statement.bindString(1, path)
                     if (time == null) statement.bindNull(2) else statement.bindLong(2, time)
                     statement.bindString(3, text)
                     statement.bindString(4, normalized(text))
+                    statement.bindLong(5, if (line.optBoolean("background")) 0L else 1L)
                     statement.executeInsert()
                 }
             }

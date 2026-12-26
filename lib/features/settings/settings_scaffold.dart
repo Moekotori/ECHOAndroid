@@ -19,6 +19,7 @@ class LargeTitleScaffold extends StatefulWidget {
     required this.title,
     required this.slivers,
     this.onBack,
+    this.trailing,
     this.largeTitle = true,
     this.scrollMemoryKey,
     this.readableWidth = true,
@@ -27,6 +28,7 @@ class LargeTitleScaffold extends StatefulWidget {
   final String title;
   final List<Widget> slivers;
   final VoidCallback? onBack;
+  final Widget? trailing;
   final String? scrollMemoryKey;
 
   /// 页面自带头图时不画大标题，小标题等头图滚出顶栏后再淡入。
@@ -47,6 +49,8 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
   ScrollController get _scroll => _position.controller;
   final _frost = FrostController();
   final _mini = ValueNotifier<double>(0);
+  final _titleKey = GlobalKey();
+  double _titleHeight = 38;
 
   @override
   void initState() {
@@ -54,7 +58,16 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
     _scroll.addListener(() {
       final y = _scroll.offset;
       _frost.update(y - 8);
-      _mini.value = ((y - (widget.largeTitle ? 22 : 72)) / 16).clamp(0.0, 1.0);
+      // The large title may wrap with larger system fonts. Crossfade only as
+      // its last line scrolls behind the header.
+      if (widget.largeTitle && y <= _titleHeight) {
+        final title = _titleKey.currentContext?.findRenderObject();
+        if (title is RenderBox && title.hasSize) {
+          _titleHeight = title.size.height;
+        }
+      }
+      final end = widget.largeTitle ? _titleHeight : 88.0;
+      _mini.value = ((y - end + 16) / 16).clamp(0.0, 1.0);
     });
   }
 
@@ -128,7 +141,7 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
                             : _mini,
                       ),
                     ),
-                    const SizedBox(width: 64),
+                    SizedBox(width: 64, child: Center(child: widget.trailing)),
                   ],
                 ),
               ),
@@ -145,7 +158,7 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: LargeTitle(text: widget.title),
+                      child: LargeTitle(key: _titleKey, text: widget.title),
                     ),
                   ),
                 ),
@@ -177,7 +190,6 @@ class LargeTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     text,
-    maxLines: 1,
     style: largeTitleStyle.copyWith(color: EchoColors.of(context).fg),
   );
 }

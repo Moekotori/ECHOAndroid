@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 
 /// 细轨滑块：从 [origin] 往两侧填充，手柄是一根竖条，按住时变高。
@@ -57,7 +57,7 @@ class _ChannelSliderState extends State<ChannelSlider> {
   void _emit(double v) {
     final q = _quantize(v);
     if (q == widget.value) return;
-    if (widget.haptics && q == widget.origin) HapticFeedback.selectionClick();
+    if (widget.haptics && q == widget.origin) EchoHaptics.selectionClick(context);
     widget.onChanged(q);
   }
 

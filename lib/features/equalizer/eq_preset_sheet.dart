@@ -1,16 +1,18 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/echo_haptics.dart';
 import '../../design/empty_state.dart';
 import '../../design/colors.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/pressable.dart';
-import '../../design/sheet_button.dart';
+import '../../design/icon_button.dart';
+import '../../design/search_field.dart';
 import '../../design/sheet_frame.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../settings/equalizer_presets.dart';
+import '../settings/preset_name_sheet.dart';
 import '../settings/settings_controller.dart';
 import 'eq_curve.dart';
 import 'eq_motion.dart';
@@ -27,11 +29,19 @@ Future<void> showEqPresetLibrary(
 /// 给当前曲线起名并保存。
 Future<void> showEqSavePreset(BuildContext context) async {
   final s = SettingsScope.read(context);
-  final name = await showEchoSheet<String>(
+  final l = context.l10n;
+  final name = await showPresetNameSheet(
     context,
-    builder: (_) => const _SaveSheet(),
+    title: l.eqSaveAsPreset,
+    hint: l.eqPresetName,
+    maxLength: 24,
+    names: eqUserPresets(
+      s,
+    ).map((entry) => entry.id.substring(eqUserPrefix.length)),
+    exists: (value) =>
+        eqUserPresets(s).any((entry) => entry.id == '$eqUserPrefix$value'),
   );
-  if (name == null || name.trim().isEmpty) return;
+  if (name == null || !context.mounted) return;
   saveEqUserPreset(s, name);
 }
 
@@ -46,7 +56,7 @@ class _PresetLibrary extends StatefulWidget {
 class _PresetLibraryState extends State<_PresetLibrary> {
   static const _cats = <EqCategory?>[null, ...EqCategory.values];
   final _pages = PageController();
-  String _query = '';
+  final _search = TextEditingController();
   String? _editing;
   final _tabKeys = [for (final _ in _cats) GlobalKey()];
   final _tabsBox = GlobalKey();
@@ -56,14 +66,12 @@ class _PresetLibraryState extends State<_PresetLibrary> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _measure();
-      _revealSelected();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _revealSelected());
   }
 
   @override
   void dispose() {
+    _search.dispose();
     _pages.dispose();
     super.dispose();
   }
@@ -109,11 +117,12 @@ class _PresetLibraryState extends State<_PresetLibrary> {
 
   void _pick(SettingsController s, String id) {
     if (_editing != null) {
+      final wasEditing = _editing == id;
       setState(() => _editing = null);
-      return;
+      if (wasEditing) return;
     }
     if (s.text('eqPreset') == id) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     applyEqPreset(s, id);
   }
 
@@ -123,12 +132,19 @@ class _PresetLibraryState extends State<_PresetLibrary> {
     final l10n = context.l10n;
     final s = SettingsScope.of(context);
     final mq = MediaQuery.of(context);
-    final height = (mq.size.height * .62).clamp(
-      320.0,
-      mq.size.height - mq.viewInsets.bottom - mq.padding.top - 24,
-    );
+    final available =
+        (mq.size.height - mq.viewInsets.bottom - mq.padding.vertical - 24)
+            .clamp(0.0, mq.size.height);
+    final height = (mq.size.height * .62)
+        .clamp(320.0, double.infinity)
+        .clamp(0.0, available);
+    final compact = height < 300;
     final current = s.text('eqPreset');
-    final searching = _query.trim().isNotEmpty;
+    final query = _search.text.trim();
+    final searching = query.isNotEmpty;
+    if (!compact && !searching && _tabsBox.currentContext == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    }
     return Padding(
       padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
       child: Container(
@@ -149,148 +165,144 @@ class _PresetLibraryState extends State<_PresetLibrary> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 10),
-            Center(
-              child: Container(
-                width: 36,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: c.hair,
-                  borderRadius: BorderRadius.circular(3),
+            if (!compact) ...[
+              const SizedBox(height: 10),
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: c.hair,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 10, 16, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l10n.eqInUse,
-                          style: TextStyle(fontSize: 12, color: c.fg3),
-                        ),
-                        SizedBox(
-                          height: 28,
-                          child: AnimatedSwitcher(
-                            duration: Motion.of(context, Motion.medium),
-                            switchInCurve: Motion.emphasized,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, a) => FadeTransition(
-                              opacity: a,
-                              child: SlideTransition(
-                                position: Tween(
-                                  begin: const Offset(0, .35),
-                                  end: Offset.zero,
-                                ).animate(a),
-                                child: child,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(22, 10, 16, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.eqInUse,
+                            style: TextStyle(fontSize: 12, color: c.fg3),
+                          ),
+                          SizedBox(
+                            height: 28,
+                            child: AnimatedSwitcher(
+                              duration: Motion.of(context, Motion.medium),
+                              switchInCurve: Motion.emphasized,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, a) => FadeTransition(
+                                opacity: a,
+                                child: SlideTransition(
+                                  position: Tween(
+                                    begin: const Offset(0, .35),
+                                    end: Offset.zero,
+                                  ).animate(a),
+                                  child: child,
+                                ),
                               ),
-                            ),
-                            layoutBuilder: (cur, prev) => Stack(
-                              alignment: Alignment.centerLeft,
-                              children: [...prev, ?cur],
-                            ),
-                            child: Text(
-                              equalizerPresetLabel(l10n, current),
-                              key: ValueKey(current),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 20,
-                                height: 28 / 20,
-                                fontWeight: FontWeight.w600,
-                                color: c.fg,
+                              layoutBuilder: (cur, prev) => Stack(
+                                alignment: Alignment.centerLeft,
+                                children: [...prev, ?cur],
+                              ),
+                              child: Text(
+                                equalizerPresetLabel(l10n, current),
+                                key: ValueKey(current),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  height: 28 / 20,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.fg,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Pressable(
-                    scale: .92,
-                    onTap: () => Navigator.of(context).pop(),
-                    semanticLabel: l10n.done,
-                    child: Container(
-                      height: 34,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: c.fg,
-                        borderRadius: BorderRadius.circular(17),
-                      ),
-                      child: Text(
-                        l10n.done,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: c.bg,
-                        ),
+                        ],
                       ),
                     ),
+                    Pressable(
+                      scale: .92,
+                      onTap: () => Navigator.of(context).pop(),
+                      semanticLabel: l10n.done,
+                      child: Container(
+                        height: 34,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: c.fg,
+                          borderRadius: BorderRadius.circular(17),
+                        ),
+                        child: Text(
+                          l10n.done,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: c.bg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: 60,
+                child: RepaintBoundary(
+                  child: CustomPaint(painter: _WidePainter(widget.motion, c)),
+                ),
+              ),
+            ],
+            Padding(
+              key: const ValueKey('presetSearch'),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                compact ? 8 : 0,
+                compact ? 6 : 16,
+                0,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: EchoSearchField(
+                      controller: _search,
+                      hint: l10n.eqSearchPresets,
+                      onChanged: (_) => setState(() => _editing = null),
+                    ),
                   ),
+                  if (compact)
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: Text(l10n.done),
+                    ),
                 ],
               ),
             ),
-            SizedBox(
-              height: 60,
-              child: RepaintBoundary(
-                child: CustomPaint(painter: _WidePainter(widget.motion, c)),
-              ),
-            ),
-            _SearchField(
-              hint: l10n.eqSearchPresets,
-              onChanged: (v) => setState(() {
-                _query = v;
-                _editing = null;
-              }),
-            ),
-            // 搜索时收起分类，结果跨全部分类。
-            AnimatedSize(
-              duration: Motion.of(context, Motion.medium),
-              curve: Motion.emphasized,
-              child: AnimatedOpacity(
-                opacity: searching ? 0 : 1,
-                duration: Motion.of(context, Motion.fast),
-                child: searching
-                    ? const SizedBox(width: double.infinity, height: 8)
-                    : _tabs(c, l10n),
-              ),
-            ),
+            // 直接替换搜索与分类视图，避免快速清空时两个分页列表同时持有一个控制器。
+            if (!compact && !searching)
+              _tabs(c, l10n)
+            else
+              const SizedBox(height: 6),
             Expanded(
-              child: AnimatedSwitcher(
-                duration: Motion.of(context, const Duration(milliseconds: 320)),
-                switchInCurve: Motion.emphasized,
-                transitionBuilder: (child, a) => FadeTransition(
-                  opacity: a,
-                  child: SlideTransition(
-                    position: Tween(
-                      begin: const Offset(0, .03),
-                      end: Offset.zero,
-                    ).animate(a),
-                    child: child,
-                  ),
-                ),
-                child: searching
-                    ? KeyedSubtree(
-                        key: const ValueKey('search'),
-                        child: _list(s, c, l10n, current, null, _query),
-                      )
-                    : PageView(
-                        key: const PageStorageKey('eqPresetPages'),
-                        controller: _pages,
-                        onPageChanged: (_) {
-                          HapticFeedback.selectionClick();
-                          if (_editing != null) setState(() => _editing = null);
-                        },
-                        children: [
-                          for (final cat in _cats)
-                            _list(s, c, l10n, current, cat, ''),
-                        ],
-                      ),
-              ),
+              child: searching || compact
+                  ? _list(s, c, l10n, current, null, query)
+                  : PageView(
+                      key: const PageStorageKey('eqPresetPages'),
+                      controller: _pages,
+                      onPageChanged: (_) {
+                        EchoHaptics.selectionClick(context);
+                        if (_editing != null) setState(() => _editing = null);
+                      },
+                      children: [
+                        for (final cat in _cats)
+                          _list(s, c, l10n, current, cat, ''),
+                      ],
+                    ),
             ),
           ],
         ),
@@ -406,7 +418,7 @@ class _PresetLibraryState extends State<_PresetLibrary> {
       ];
       final mine = cat == EqCategory.mine && kw.isEmpty;
       if (items.isEmpty && !mine) continue;
-      if (only == null || cat == EqCategory.target || mine) {
+      if (only == null || cat == EqCategory.target) {
         rows.add(
           Padding(
             padding: const EdgeInsets.fromLTRB(22, 16, 22, 6),
@@ -423,11 +435,6 @@ class _PresetLibraryState extends State<_PresetLibrary> {
                     l10n.eqTargetApprox,
                     style: TextStyle(fontSize: 12, color: c.fg3),
                   ),
-                if (mine && items.any((p) => p.isUser))
-                  Text(
-                    l10n.eqLongPressDelete,
-                    style: TextStyle(fontSize: 12, color: c.fg3),
-                  ),
               ],
             ),
           ),
@@ -442,7 +449,7 @@ class _PresetLibraryState extends State<_PresetLibrary> {
           onTap: () => _pick(s, p.id),
           onLongPress: p.isUser
               ? () {
-                  HapticFeedback.mediumImpact();
+                  EchoHaptics.mediumImpact(context);
                   setState(() => _editing = p.id);
                 }
               : null,
@@ -491,16 +498,24 @@ class _PresetLibraryState extends State<_PresetLibrary> {
       }
     }
     if (rows.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 24),
+      return SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         child: EchoEmptyState(
           dense: true,
           title: l10n.eqNoMatch,
           detail: kw.isEmpty ? null : l10n.searchNoResultsDetail,
+          action: kw.isEmpty ? null : l10n.clearSearch,
+          onAction: kw.isEmpty
+              ? null
+              : () {
+                  _search.clear();
+                  setState(() => _editing = null);
+                },
         ),
       );
     }
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       key: PageStorageKey(
         'eqPresetList${only?.name ?? 'all'}${kw.isEmpty ? '' : '?'}',
       ),
@@ -667,6 +682,12 @@ class _PresetItem extends StatelessWidget {
                           ),
                         ),
                 ),
+                if (!editing && onLongPress != null)
+                  EchoIconButton(
+                    icon: Icons.more_horiz_rounded,
+                    label: l10n.eqManageUser(name),
+                    onTap: onLongPress!,
+                  ),
               ],
             ),
           ),
@@ -754,123 +775,4 @@ class _WidePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WidePainter old) => old.m != m || old.c != c;
-}
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({required this.hint, required this.onChanged});
-  final String hint;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = EchoColors.of(context);
-    return Container(
-      height: 38,
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: c.isDark ? c.surfaceHigh : c.surface,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.search_rounded, size: 18, color: c.fg3),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              onChanged: onChanged,
-              textInputAction: TextInputAction.search,
-              cursorColor: c.fg,
-              style: TextStyle(fontSize: 14, color: c.fg),
-              decoration: InputDecoration.collapsed(
-                hintText: hint,
-                hintStyle: TextStyle(fontSize: 14, color: c.fg3),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SaveSheet extends StatefulWidget {
-  const _SaveSheet();
-
-  @override
-  State<_SaveSheet> createState() => _SaveSheetState();
-}
-
-class _SaveSheetState extends State<_SaveSheet> {
-  late final _name = TextEditingController();
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_name.text.isEmpty) {
-      _name.text = context.l10n.eqDefaultPresetName;
-      _name.selection = TextSelection(
-        baseOffset: 0,
-        extentOffset: _name.text.length,
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = EchoColors.of(context);
-    final l10n = context.l10n;
-    void submit() => Navigator.of(context).pop(_name.text);
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SheetFrame(
-        title: l10n.eqSaveAsPreset,
-        children: [
-          Container(
-            height: 46,
-            margin: const EdgeInsets.symmetric(horizontal: 20),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            alignment: Alignment.centerLeft,
-            decoration: BoxDecoration(
-              color: c.isDark ? c.surfaceHigh : c.surface,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: TextField(
-              controller: _name,
-              autofocus: true,
-              maxLength: 24,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => submit(),
-              cursorColor: c.fg,
-              style: TextStyle(fontSize: 15, color: c.fg),
-              decoration: InputDecoration.collapsed(
-                hintText: l10n.eqPresetName,
-                hintStyle: TextStyle(color: c.fg3),
-              ).copyWith(counterText: ''),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                SheetButton(
-                  label: l10n.cancel,
-                  onTap: () => Navigator.of(context).pop(),
-                ),
-                const SizedBox(width: 8),
-                SheetButton(label: l10n.save, primary: true, onTap: submit),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

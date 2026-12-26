@@ -1,0 +1,174 @@
+--- a/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
++++ b/core/data/src/main/java/app/echo/android/data/CueScanCache.kt
+@@ -16,9 +16,10 @@
+     private var dirty = false
+ 
+-    fun reuse(source: TrackFingerprint, cue: CueSheet?, existing: Map<String, TrackFingerprint>, uncertain: Boolean = false): List<String>? {
++    fun reuse(source: TrackFingerprint, cue: CueSheet?, existing: Map<String, TrackFingerprint>,
++        uncertain: Boolean = false, folderCover: String? = null): List<String>? {
+         if (uncertain) return null
+         load()
+         val entry = entries[source.id] ?: return null
+-        if (stamp(source, cue) != entry.stamp || entry.outputs.any { (id, fingerprint) ->
++        if (stamp(source, cue, folderCover) != entry.stamp || entry.outputs.any { (id, fingerprint) ->
+                 existing[id]?.fingerprint != fingerprint || existing[id]?.embeddedRating == null || fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint
+             }) return null
+@@ -26,8 +27,8 @@
+     }
+ 
+-    fun remember(source: TrackFingerprint, cue: CueSheet?, outputs: List<LibraryTrackEntity>) {
++    fun remember(source: TrackFingerprint, cue: CueSheet?, outputs: List<LibraryTrackEntity>, folderCover: String? = null) {
+         load()
+         if (capacity <= 0 || outputs.isEmpty() || outputs.size > 4096) return
+-        val stamp = stamp(source, cue) ?: return
++        val stamp = stamp(source, cue, folderCover) ?: return
+         val fingerprints = LinkedHashMap<String, String>()
+         for (track in outputs) {
+@@ -93,5 +94,5 @@
+     }
+ 
+-    private fun stamp(source: TrackFingerprint, cue: CueSheet?): String? {
++    private fun stamp(source: TrackFingerprint, cue: CueSheet?, folderCover: String?): String? {
+         if (source.sizeBytes <= 0 || source.dateModifiedSeconds <= 0 || source.contentUri.isBlank()) return null
+         val text = listOf(source.contentUri, source.sizeBytes.toString(), source.dateModifiedSeconds.toString(),
+@@ -102,5 +103,8 @@
+             text + LibraryScanPolicy.Mp4CodecFingerprintSuffix
+         } else text
+-        val digest = MessageDigest.getInstance("SHA-256").digest(versioned.toByteArray(Charsets.UTF_8))
++        // Folder images are stored by content hash. Adding or replacing one does not
++        // change the audio file timestamp. Keep cache keys for files without images stable.
++        val key = if (folderCover == null) versioned else "$versioned|cover:$folderCover"
++        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+         val hex = "0123456789abcdef"
+         return CharArray(digest.size * 2).also { out ->
+--- a/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/DocumentTreeTrackScanner.kt
+@@ -278,4 +278,5 @@
+                 }
+                 val cueSheet = cueByAudioName[row.displayName]
++                val cover = songCovers[row.displayName] ?: directoryCover
+                 val trackId = "saf:${Uri.encode(row.documentId)}"
+                 // A missing sidecar may live in an unreadable sibling. Keep existing movements,
+@@ -302,5 +303,5 @@
+                         mediaStoreDuplicateKeys.otherCopies(duplicate.id).any { knownCue(it.id) }))
+                     val facts = cueSourceFacts(duplicate.id, duplicate.contentUri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
+-                    val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, aliasUncertain)
++                    val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, aliasUncertain, cover)
+                     if (cached != null) {
+                         LibraryScanPolicy.safDuplicateAliases(safBaseId, cached, cueChildrenByBase[safBaseId].orEmpty())
+@@ -322,5 +323,5 @@
+                         val physical = row.documentUri.toTrackEntity(row.documentId, row.displayName, row.mimeType, row.sizeBytes,
+                             row.lastModifiedMs, row.relativePath, null, readSampleRate, persistArtwork)
+-                            .let { if (it.artworkUri == null && directoryCover != null) it.copy(artworkUri = directoryCover) else it }
++                            .let { if (it.artworkUri == null && cover != null) it.copy(artworkUri = cover) else it }
+                             .copy(id = duplicate.id, source = duplicate.source)
+                         if (physical.fingerprint == LibraryScanPolicy.PendingDocumentMetadataFingerprint && knownSource) CueExpansion.ReadFailed
+@@ -340,5 +341,5 @@
+                                 else duplicate.contentUri).withFingerprint()
+                         }
+-                        cueCache?.remember(facts, cueSheet, expanded)
++                        cueCache?.remember(facts, cueSheet, expanded, cover)
+                         LibraryScanPolicy.safDuplicateAliases(safBaseId, expanded.map { it.id }, cueChildrenByBase[safBaseId].orEmpty()).forEach { (oldId, targetId) ->
+                             onDuplicate(oldId, targetId)
+@@ -373,5 +374,5 @@
+                     incomingRelativePath = row.relativePath,
+                 )
+-                val remembered = if (fileUnchanged) {
++                val remembered = if (fileUnchanged && cover == null) {
+                     LibraryScanPolicy.rememberUnchangedCueIds(
+                         trackId, existingCueIds,
+@@ -388,5 +389,5 @@
+                 }
+                 val facts = cueSourceFacts(trackId, uri, row.sizeBytes, row.lastModifiedMs.toEpochSeconds(), row.relativePath, row.displayName)
+-                val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed)
++                val cached = if (forceMetadataRead) null else cueCache?.reuse(facts, cueSheet, existingTracks, externalReadFailed, cover)
+                 if (cached != null) {
+                     unchangedIds += cached
+@@ -430,6 +431,7 @@
+                 }) { result ->
+                     result.onSuccess { original ->
+-                        val cover = songCovers[row.displayName] ?: directoryCover
+-                        val track = if (original.artworkUri == null && cover != null) original.copy(artworkUri = cover) else original
++                        val track = if (original.artworkUri == null && cover != null) {
++                            original.copy(artworkUri = cover).withFingerprint()
++                        } else original
+                         // One unreadable file stays in the library and is retried. It must not block
+                         // deletion of other songs that this listing proved are gone.
+@@ -460,5 +462,5 @@
+                             return@onSuccess
+                         }
+-                        cueCache?.remember(facts, cueSheet, (expansion as CueExpansion.Success).tracks)
++                        cueCache?.remember(facts, cueSheet, (expansion as CueExpansion.Success).tracks, cover)
+                         (expansion as CueExpansion.Success).tracks.forEach { item ->
+                             batch += item
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -167,5 +167,5 @@
+                 rememberAudio(track.relativePath, fileName)
+                 val cue = fileName?.let { cueSheets[cueFolderKey(track.relativePath.orEmpty(), it)] }
+-                cueCache?.remember(track.cueSourceFacts(), cue, expansion.tracks)
++                cueCache?.remember(track.cueSourceFacts(), cue, expansion.tracks, folderCover)
+                 fileIdentities.add(track.relativePath, track.sizeBytes, track.dateModifiedSeconds, fileName, track.id)
+                 expansion.tracks.forEach { item ->
+@@ -320,8 +320,10 @@
+                     }
+                     onFilesScanned(++scannedFiles)
+-                    val cached = if (options.explicitRejection(row.relativePath, row.fileName) == null) cueCache?.reuse(
++                    val allowed = options.explicitRejection(row.relativePath, row.fileName) == null
++                    val cover = if (allowed) folderArtwork.primaryDirectory(row.relativePath, row.fileName) else null
++                    val cached = if (allowed) cueCache?.reuse(
+                         cueSourceFacts(trackId, row.contentUri, row.sizeBytes, row.dateModifiedSeconds, row.relativePath, row.fileName),
+                         row.fileName?.let { cueSheets[cueFolderKey(row.relativePath.orEmpty(), it)] }, existingTracks,
+-                        uncertainCue(trackId, row.relativePath),
++                        uncertainCue(trackId, row.relativePath), cover,
+                     ) else null
+                     if (cached != null && cached.all { (existingTracks[it]?.durationMs ?: 0) > 0 }) {
+@@ -336,5 +338,5 @@
+                     val existingFile = existingTracks[trackId]
+                     if (
+-                        existingFile != null && existingFile.durationMs > 0 &&
++                        cover == null && existingFile != null && existingFile.durationMs > 0 &&
+                         !CueScanState.isWholeFileCue(existingFile.fingerprint) &&
+                         !uncertainCue(trackId, row.relativePath) && !hasCueSheet(row.relativePath, row.fileName, cueSheets) &&
+@@ -504,9 +506,11 @@
+                     rememberAudio(relativePath, fileName)
+                     val hasSheet = hasCueSheet(relativePath, fileName, cueSheets)
+-                    val cached = if (options.explicitRejection(relativePath, fileName) == null) cueCache?.reuse(
++                    val allowed = options.explicitRejection(relativePath, fileName) == null
++                    val cover = if (allowed && !rejectedByCache) folderArtwork.primaryDirectory(relativePath, fileName) else null
++                    val cached = if (allowed) cueCache?.reuse(
+                         cueSourceFacts(trackId, Uri.withAppendedPath(collection.uri, mediaId.toString()).toString(), sizeBytes,
+                             dateModifiedSeconds, relativePath, fileName),
+                         fileName?.let { cueSheets[cueFolderKey(relativePath.orEmpty(), it)] }, existingTracks,
+-                        uncertainCue(trackId, relativePath),
++                        uncertainCue(trackId, relativePath), cover,
+                     ) else null
+                     if (cached != null) {
+@@ -547,5 +551,5 @@
+                                 hasCueSheet = hasSheet || uncertainCue(trackId, relativePath) || CueScanState.isWholeFileCue(existingTracks[trackId]?.fingerprint) || (refreshCueMetadata),
+                             )
+-                            if (remembered == null) {
++                            if (remembered == null || cover != null) {
+                                 changedMediaIds += mediaId
+                             } else {
+--- a/core/data/src/test/java/app/echo/android/data/CueScanCacheTest.kt
++++ b/core/data/src/test/java/app/echo/android/data/CueScanCacheTest.kt
+@@ -27,4 +27,18 @@
+         assertNull(cache.reuse(source.cueSourceFacts(), sheet, existing, uncertain = true))
+         assertNull(cache.reuse(source.cueSourceFacts().copy(sizeBytes = 0), sheet, existing))
++    }
++
++    @Test fun newAndReplacedImagesInvalidateOnlyTheAssociatedSource() {
++        val song = source("mediastore:16")
++        val facts = song.cueSourceFacts()
++        val rows = listOf(song)
++        val existing = snapshot(rows)
++        val cache = CueScanCache()
++        cache.remember(facts, null, rows)
++        assertNull(cache.reuse(facts, null, existing, folderCover = "file:/one.img"))
++        cache.remember(facts, null, rows, folderCover = "file:/one.img")
++        assertEquals(listOf(song.id), cache.reuse(facts, null, existing, folderCover = "file:/one.img"))
++        assertNull(cache.reuse(facts, null, existing, folderCover = "file:/two.img"))
++        assertNull(cache.reuse(facts, null, existing))
+     }
+ 

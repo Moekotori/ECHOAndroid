@@ -4,6 +4,7 @@ import 'package:echo_mobile/app/tablet_player_bar.dart';
 import 'package:echo_mobile/app/tablet_sidebar.dart';
 import 'package:echo_mobile/features/history/history_page.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
+import 'package:echo_mobile/features/player/output_badge.dart';
 import 'package:echo_mobile/features/player/player_landscape.dart';
 import 'package:echo_mobile/preview/sample_library.dart';
 import 'package:flutter/widgets.dart';
@@ -36,6 +37,18 @@ void main() {
     expect(side.left, 0);
     expect(side.bottom, lessThanOrEqualTo(tester.getRect(bar).top));
     expect(tester.getRect(bar).width, 1280);
+    void checkOutput(Finder parent) {
+      final badge = find.descendant(
+        of: parent,
+        matching: find.byType(OutputBadge),
+      );
+      final output = tester.widget<OutputBadge>(badge);
+      expect(output.label, 'USB DAC');
+      expect(output.usb, isTrue);
+      expect(badge.hitTestable(), findsOneWidget);
+    }
+
+    checkOutput(bar);
 
     await tester.tap(find.descendant(of: sidebar, matching: find.text('曲库')));
     await step(tester);
@@ -77,6 +90,7 @@ void main() {
     await step(tester);
     expect(find.byType(TabletSidebar), findsNothing);
     expect(find.byType(TabletPlayerBar), findsNothing);
+    checkOutput(find.byType(MiniPlayer));
     expect(
       tester.getCenter(find.byType(EchoNavBar)).dy,
       closeTo(tester.getCenter(find.byType(MiniPlayer)).dy, 1),

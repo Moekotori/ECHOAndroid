@@ -12,25 +12,38 @@ import 'tuner_dial.dart';
 /// 我的电台：收藏在前，其余在后；左列是频率，网络台写 NET。点一行换台。
 Future<void> showRadioStationList(
   BuildContext context, {
-  required List<RadioChannel> channels,
-  required int current,
+  required RadioDeck deck,
   required double hue,
   required ValueChanged<int> onPick,
 }) => showPlayerSheet<void>(
   context,
   title: context.l10n.myStations,
-  subtitle: context.l10n.radioStationCount(channels.length),
-  builder: (sheet) => CoverTint(
-    hue: hue,
-    child: _StationList(
-      channels: channels,
-      current: current,
-      onPick: (i) {
-        Navigator.of(sheet).pop();
-        onPick(i);
-      },
-    ),
-  ),
+  listenable: deck,
+  subtitleBuilder: (sheet) =>
+      sheet.l10n.radioStationCount(deck.channels.length),
+  builder: (sheet) {
+    final channels = deck.channels;
+    final current = deck.current;
+    return CoverTint(
+      hue: hue,
+      child: _StationList(
+        channels: channels,
+        current: current,
+        onPick: (i) {
+          // 从按下到松手之间，电台库可能刚加载完，原来的下标已经属于另一个台。
+          if (!context.mounted ||
+              ModalRoute.isCurrentOf(sheet) == false ||
+              current != deck.current ||
+              i >= deck.channels.length ||
+              channels[i].id != deck.channels[i].id) {
+            return;
+          }
+          Navigator.of(sheet).pop();
+          onPick(i);
+        },
+      ),
+    );
+  },
 );
 
 /// 播出记录：这次收听里电台推送过的节目或歌名，按时间串成一条细线。
@@ -65,6 +78,7 @@ class _StationList extends StatelessWidget {
       final s = channels[i];
       final playing = i == current;
       return Pressable(
+        key: ValueKey(s.id),
         onTap: () => onPick(i),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 11, 24, 11),
@@ -130,6 +144,7 @@ class _StationList extends StatelessWidget {
       children: [
         if (channels.length > 1)
           TunerDial(
+            key: ObjectKey(channels),
             marks: [for (final channel in channels) channel.mark],
             index: current,
             accent: accent,

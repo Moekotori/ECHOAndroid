@@ -26,10 +26,14 @@ internal class LocalLibraryTools(
 
     private suspend fun track(id: String) = requireNotNull(database.trackDao().getTrackById(id)).toEchoTrack()
 
-    suspend fun restoreClips(incoming: List<EchoSavedTrackClip>): Int = clipWrites.withLock {
+    suspend fun restoreClips(incoming: List<Pair<EchoSavedTrackClip, app.echo.android.model.backup.EchoBackupTrackRef>>): Int = clipWrites.withLock {
         val existing = clips.observe("").first().associateBy { Triple(it.trackId, it.startMs, it.endMs) }.toMutableMap()
         var skipped = 0
-        for (clip in incoming) {
+        for ((clip, ref) in incoming) {
+            if (repository.resolveBackupTrack(ref) != clip.trackId) {
+                skipped++
+                continue
+            }
             val key = Triple(clip.trackId, clip.startMs, clip.endMs)
             val previous = existing[key]
             if (previous != null) {
@@ -73,6 +77,11 @@ internal class LocalLibraryTools(
             "restoreAllHiddenTracks" -> repository.restoreAllHiddenTracks()
             "trackRating" -> database.trackDao().getTrackById(text("id"))?.rating
             "setTrackRating" -> repository.setLocalTrackRating(text("id"), call.argument<Int>("rating"))
+            "trackBookmarks" -> moments.points(text("id"), number("offset"))
+            "editTrackBookmark" -> clipWrites.withLock {
+                moments.editPoint(text("id"), requireNotNull(call.argument<Number>("positionMs")).toLong(),
+                    call.argument("bookmarkId"), call.argument("expectedLabel"), call.argument("label"))
+            }
             "trackClips" -> {
                 repository.migrateLegacyBookmarkRanges()
                 clips.observe(text("id")).first().map {

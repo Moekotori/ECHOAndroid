@@ -15,6 +15,7 @@ import '../cloud/cloud_connection_sheet.dart';
 import '../cloud/cloud_directory_page.dart';
 import '../connect/connected_device.dart';
 import '../player/player_controller.dart';
+import '../library/playlist_name_sheet.dart';
 import 'navidrome_actions.dart';
 import 'navidrome_account.dart';
 import 'navidrome_track.dart';
@@ -380,8 +381,14 @@ class _NavidromePageState extends State<NavidromePage> {
     }
   });
 
-  Future<void> _makePlaylist({String? song}) async {
-    final name = await navidromeName(context, context.l10n.newPlaylist);
+  Future<void> _makePlaylist({String? song, String? newName}) async {
+    final name =
+        newName ??
+        await askPlaylistName(
+          context,
+          maxLength: 256,
+          sourceName: navidromePlaylistSource(widget.source),
+        );
     if (!mounted || name == null) return;
     await _change(() async {
       await widget.library.change(
@@ -403,15 +410,15 @@ class _NavidromePageState extends State<NavidromePage> {
       widget.source,
     );
     if (!mounted || choice == null) return;
-    if (choice.isEmpty) {
-      await _makePlaylist(song: row.key);
+    if (choice.newName case final name?) {
+      await _makePlaylist(song: row.key, newName: name);
       return;
     }
     await _change(() async {
       await widget.library.change(
         _source,
         NavidromeChange.addSong,
-        key: choice,
+        key: choice.id,
         song: row.key,
       );
       if (mounted) showEchoToast(context, context.l10n.navidromeSavedOnServer);

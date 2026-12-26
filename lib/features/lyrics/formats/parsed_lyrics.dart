@@ -18,6 +18,15 @@ enum LyricsFormat {
   ass('ASS'),
   sami('SAMI'),
   json('JSON'),
+  lys('LYS', wordTimed: true),
+  lyl('LYL'),
+  lqe('LQE'),
+  ksc('KSC', wordTimed: true),
+  mpl2('MPL2'),
+  bcc('BCC'),
+  json3('JSON3'),
+  srv('SRV'),
+  lyricsfile('Lyricsfile'),
   plain('TXT', synced: false);
 
   const LyricsFormat(this.label, {this.wordTimed = false, this.synced = true});

@@ -13,6 +13,8 @@ import '../../design/toast.dart';
 import '../../design/swap.dart';
 import '../../design/stagger.dart';
 import '../../l10n/localization.dart';
+import '../bands/artist_bands.dart';
+import '../bands/band_browser.dart';
 import '../library/format_badge.dart';
 import '../library/library_tabs.dart';
 import '../library/track.dart';
@@ -23,6 +25,7 @@ import '../player/player_controller.dart';
 import 'link_song_actions.dart';
 import 'pc_catalog_playback.dart';
 import 'pc_playlist_order.dart';
+import 'pc_playlist_picker.dart';
 import 'remote_controller.dart';
 
 class PcCatalogPage extends StatefulWidget {
@@ -77,6 +80,9 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   Completer<void>? _cancel;
   Completer<void>? _browseCancel;
 
+  String _entryTitle(AppLocalizations strings, LinkCatalogEntry entry) =>
+      entry.kind == 'artist' ? strings.pcArtist(entry.title) : entry.title;
+
   bool get _connected =>
       identical(widget.remote.companion, widget.session) &&
       widget.remote.connectedDevice != null;
@@ -91,7 +97,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   bool get _transfers =>
       _player &&
       widget.session.transfers.hasStorage &&
-      widget.session.currentDevice?.capabilities['songTransfers'] != false;
+      widget.session.currentDevice?.canTransferSongs == true;
 
   /// 电脑曲库首页的分类，顺序和显示与否跟本机曲库一样来自设置「曲库标签」。
   List<LinkCatalogKind> _rootKinds = LinkCatalogKind.values;
@@ -107,6 +113,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     LibraryTab.playlists => LinkCatalogKind.playlists,
     LibraryTab.albums => LinkCatalogKind.albums,
     LibraryTab.artists => LinkCatalogKind.artists,
+    LibraryTab.bands => LinkCatalogKind.bands,
     LibraryTab.genres => LinkCatalogKind.genres,
     LibraryTab.folders => LinkCatalogKind.folders,
     LibraryTab.liked => LinkCatalogKind.liked,
@@ -120,9 +127,12 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       _rootKinds = widget.pickTrack
           ? [LinkCatalogKind.songs]
           : [
-              for (final tab in LibraryTabLayout.maybeOf(
-                context,
-              ).visibleWhere((_) => true))
+              for (final tab in LibraryTabLayout.maybeOf(context).visibleWhere(
+                (tab) =>
+                    tab != LibraryTab.bands ||
+                    widget.session.currentDevice?.capabilities['bandCatalog'] ==
+                        true,
+              ))
                 _linkKind(tab),
             ];
       // 当前分类在设置里被隐藏时，落到第一个仍显示的分类。
@@ -178,6 +188,16 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   Future<void> _load([int page = 1]) async {
     _debounce?.cancel();
     _stopBrowse();
+    if (_kind == LinkCatalogKind.bands) {
+      _request++;
+      setState(() {
+        _rows.clear();
+        _pages.clear();
+        _next = null;
+        _loading = _failed = _supportsSorting = false;
+      });
+      return;
+    }
     final abort = _browseCancel = Completer<void>();
     final request = ++_request;
     setState(() {
@@ -289,21 +309,22 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     final catalog = widget.session.catalog;
     switch (action) {
       case 'add':
-        final track = await Navigator.push<String>(
+        final session = widget.session;
+        final device = session.currentDevice?.id;
+        bool currentSession() =>
+            mounted &&
+            _editablePlaylist &&
+            identical(widget.session, session) &&
+            session.currentDevice?.id == device &&
+            widget.parent?.id == playlist.id;
+        await pickPcPlaylistTracks(
           context,
-          MaterialPageRoute(
-            builder: (_) => PcCatalogPage(
-              session: widget.session,
-              remote: widget.remote,
-              pickTrack: true,
-            ),
-          ),
+          session,
+          playlist.id,
+          current,
+          currentSession,
         );
-        if (!mounted || !_editablePlaylist || track == null) return;
-        await _run((_) async {
-          await catalog.editPlaylist('add', id: playlist.id, trackIds: [track]);
-          if (mounted && _connected) await _load();
-        });
+        if (currentSession()) await _load();
       case 'rename':
         final name = await askPlaylistName(context, current: current);
         if (!mounted || !_editablePlaylist || name == null) return;
@@ -316,6 +337,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
           context,
           MaterialPageRoute(
             builder: (_) => PlaylistOrderPage(
+              artistLabel: (context, artist) => context.l10n.pcArtist(artist),
               source: PcPlaylistOrder(
                 catalog,
                 playlist.id,
@@ -440,6 +462,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       LinkCatalogKind.songs: l10n.tracks,
       LinkCatalogKind.albums: l10n.albums,
       LinkCatalogKind.artists: l10n.libraryArtists,
+      LinkCatalogKind.bands: l10n.libraryBands,
       LinkCatalogKind.folders: l10n.folders,
       LinkCatalogKind.genres: l10n.genre,
       LinkCatalogKind.playlists: l10n.playlists,
@@ -456,8 +479,9 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
           appBar: AppBar(
             title: Text(
               _playlistTitle ??
-                  widget.parent?.title ??
-                  (widget.pickTrack
+                  (widget.parent != null
+                      ? _entryTitle(l10n, widget.parent!)
+                      : widget.pickTrack
                       ? l10n.playlistAddSongs
                       : l10n.linkBrowsePc),
             ),
@@ -505,7 +529,9 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                     controller: _search,
                     maxLength: 256,
                     decoration: InputDecoration(
-                      labelText: l10n.searchLibrary,
+                      labelText: _kind == LinkCatalogKind.bands
+                          ? l10n.bandSearch
+                          : l10n.searchLibrary,
                       prefixIcon: const Icon(Icons.search),
                       counterText: '',
                       suffixIcon:
@@ -562,6 +588,14 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                           : null,
                     ),
                     onChanged: (_) {
+                      if (_kind == LinkCatalogKind.bands) {
+                        _debounce?.cancel();
+                        _debounce = Timer(
+                          const Duration(milliseconds: 180),
+                          _load,
+                        );
+                        return;
+                      }
                       _request++;
                       _stopBrowse();
                       setState(() {
@@ -636,170 +670,221 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                     ],
                   ),
                 BusyBar(busy: _busy || _loading),
-                Expanded(
-                  child: ListView.builder(
-                    controller: _scroll,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    itemCount: _rows.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == _rows.length) {
-                        final query = _search.text.trim();
-                        // 重试、空态与留白之间淡入淡出，高度一并过渡。
-                        return Swap(
-                          resize: true,
-                          alignment: Alignment.topCenter,
-                          child: _failed
-                              ? TextButton(
-                                  key: const ValueKey('retry'),
-                                  onPressed: () => _load(_next ?? 1),
-                                  child: Text(l10n.retry),
-                                )
-                              : !_loading && _rows.isEmpty
-                              ? query.isEmpty
-                                    ? EchoEmptyState(
-                                        key: const ValueKey('empty'),
-                                        icon: Icons.inbox_outlined,
-                                        title: l10n.emptyHereTitle,
-                                      )
-                                    : EchoEmptyState(
-                                        key: ValueKey(('none', query)),
-                                        icon: Icons.search_rounded,
-                                        title: l10n.searchNoResultsTitle(query),
-                                        detail: l10n.searchNoResultsDetail,
-                                      )
-                              : const SizedBox(
-                                  key: ValueKey('end'),
-                                  width: double.infinity,
-                                ),
-                        );
-                      }
-                      final row = _rows[index];
-                      final song = row.kind == 'track';
-                      final icon = switch (row.kind) {
-                        'track' => Icons.music_note_outlined,
-                        'folder' => Icons.folder_outlined,
-                        _ => Icons.library_music_outlined,
-                      };
-                      final phonePlayable = widget.phone != null && row.canPlay;
-                      return _reveal.wrap(
-                        index,
-                        ListTile(
-                          title: row.mqa
-                              ? Row(
-                                  children: [
-                                    Flexible(child: Text(row.title)),
-                                    const SizedBox(width: 8),
-                                    const FormatBadge(
-                                      AudioQuality.lossless('', mqa: true),
-                                    ),
-                                  ],
-                                )
-                              : Text(row.title),
-                          subtitle: row.subtitle.isEmpty
-                              ? null
-                              : Text(row.subtitle),
-                          leading: SizedBox.square(
-                            dimension: 44,
-                            child: row.coverId == null
-                                ? Icon(icon)
-                                : FutureBuilder<LinkThumbnail?>(
-                                    key: ValueKey(row.coverId),
-                                    future: widget.session.catalog.thumbnail(
-                                      row.coverId!,
-                                      size: 160,
-                                    ),
-                                    // 缩略图读到后从图标淡入。
-                                    builder: (context, snapshot) => Swap(
-                                      child: snapshot.data == null
-                                          ? Icon(
-                                              icon,
-                                              key: const ValueKey('icon'),
-                                            )
-                                          : ClipRRect(
-                                              key: const ValueKey('cover'),
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              child: Image.memory(
-                                                snapshot.data!.bytes,
-                                                fit: BoxFit.cover,
-                                                errorBuilder: (_, _, _) =>
-                                                    const Icon(
-                                                      Icons.music_note_outlined,
-                                                    ),
-                                              ),
-                                            ),
-                                    ),
-                                  ),
-                          ),
-                          enabled:
-                              !_busy &&
-                              (widget.pickTrack ||
-                                  !song ||
-                                  phonePlayable ||
-                                  _player),
-                          onTap:
-                              widget.pickTrack ||
-                                  !song ||
-                                  (widget.phone == null ||
-                                          widget.remote.remoteMode
-                                      ? _player
-                                      : phonePlayable)
-                              ? () => _open(row)
-                              : null,
-                          trailing: !song
-                              ? const Icon(Icons.chevron_right)
-                              : !widget.pickTrack &&
-                                    (widget.phone != null ||
-                                        (_editablePlaylist &&
-                                            row.playlistItemId != null))
-                              ? PopupMenuButton<String>(
-                                  enabled: !_busy,
-                                  onSelected: (action) {
-                                    if (action == 'remove') {
-                                      _removePlaylistItem(row);
-                                    } else if (action == 'download') {
-                                      _download(row);
-                                    } else {
-                                      _play(
-                                        row,
-                                        onPc: action == 'pc',
-                                        selectOutput: true,
-                                      );
-                                    }
-                                  },
-                                  itemBuilder: (_) => [
-                                    if (_editablePlaylist &&
-                                        row.playlistItemId != null)
-                                      PopupMenuItem(
-                                        value: 'remove',
-                                        child: Text(
-                                          l10n.libraryRemoveFromPlaylist,
-                                        ),
-                                      ),
-                                    if (phonePlayable)
-                                      PopupMenuItem(
-                                        value: 'phone',
-                                        child: Text(l10n.linkPlayHere),
-                                      ),
-                                    if (_player)
-                                      PopupMenuItem(
-                                        value: 'pc',
-                                        child: Text(l10n.linkPlayThere),
-                                      ),
-                                    if (_transfers)
-                                      PopupMenuItem(
-                                        value: 'download',
-                                        child: Text(l10n.linkDownloadTrack),
-                                      ),
-                                  ],
-                                )
-                              : null,
+                if (_kind == LinkCatalogKind.bands)
+                  Expanded(
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      slivers: [
+                        BandBrowser(
+                          key: ObjectKey(widget.session),
+                          session: widget.session,
+                          controller: _scroll,
+                          scope: l10n.computer,
+                          query: _search.text.trim(),
+                          onClear: () {
+                            _search.clear();
+                            _load();
+                          },
+                          onOpen: (row) {
+                            if (_connected && row.peer != null) {
+                              _open(row.peer!);
+                            }
+                          },
                         ),
-                      );
-                    },
+                      ],
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: ListView.builder(
+                      controller: _scroll,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      itemCount:
+                          _rows.length +
+                          1 +
+                          (widget.parentKind == LinkCatalogParent.artist
+                              ? 1
+                              : 0),
+                      itemBuilder: (context, index) {
+                        if (widget.parentKind == LinkCatalogParent.artist) {
+                          if (index == 0) {
+                            return ArtistBands(
+                              name: widget.parent!.title,
+                              count: widget.parent!.count ?? 0,
+                              includeLocal: false,
+                            );
+                          }
+                          index--;
+                        }
+                        if (index == _rows.length) {
+                          final query = _search.text.trim();
+                          // 重试、空态与留白之间淡入淡出，高度一并过渡。
+                          return Swap(
+                            resize: true,
+                            alignment: Alignment.topCenter,
+                            child: _failed
+                                ? TextButton(
+                                    key: const ValueKey('retry'),
+                                    onPressed: () => _load(_next ?? 1),
+                                    child: Text(l10n.retry),
+                                  )
+                                : !_loading && _rows.isEmpty
+                                ? query.isEmpty
+                                      ? EchoEmptyState(
+                                          key: const ValueKey('empty'),
+                                          icon: Icons.inbox_outlined,
+                                          title: l10n.emptyHereTitle,
+                                        )
+                                      : EchoEmptyState(
+                                          key: ValueKey(('none', query)),
+                                          icon: Icons.search_rounded,
+                                          title: l10n.searchNoResultsTitle(
+                                            query,
+                                          ),
+                                          detail: l10n.searchNoResultsDetail,
+                                        )
+                                : const SizedBox(
+                                    key: ValueKey('end'),
+                                    width: double.infinity,
+                                  ),
+                          );
+                        }
+                        final row = _rows[index];
+                        final song = row.kind == 'track';
+                        final title = _entryTitle(l10n, row);
+                        final icon = switch (row.kind) {
+                          'track' => Icons.music_note_outlined,
+                          'folder' => Icons.folder_outlined,
+                          _ => Icons.library_music_outlined,
+                        };
+                        final phonePlayable =
+                            widget.phone != null && row.canPlay;
+                        return _reveal.wrap(
+                          index,
+                          ListTile(
+                            title: row.mqa
+                                ? Row(
+                                    children: [
+                                      Flexible(child: Text(title)),
+                                      const SizedBox(width: 8),
+                                      const FormatBadge(
+                                        AudioQuality.lossless('', mqa: true),
+                                      ),
+                                    ],
+                                  )
+                                : Text(title),
+                            subtitle: row.subtitle.isEmpty
+                                ? null
+                                : Text(
+                                    song || row.kind == 'album'
+                                        ? l10n.pcArtist(row.subtitle)
+                                        : row.subtitle,
+                                  ),
+                            leading: SizedBox.square(
+                              dimension: 44,
+                              child: row.coverId == null
+                                  ? Icon(icon)
+                                  : FutureBuilder<LinkThumbnail?>(
+                                      key: ValueKey(row.coverId),
+                                      future: widget.session.catalog.thumbnail(
+                                        row.coverId!,
+                                        size: 160,
+                                      ),
+                                      // 缩略图读到后从图标淡入。
+                                      builder: (context, snapshot) => Swap(
+                                        child: snapshot.data == null
+                                            ? Icon(
+                                                icon,
+                                                key: const ValueKey('icon'),
+                                              )
+                                            : ClipRRect(
+                                                key: const ValueKey('cover'),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                child: Image.memory(
+                                                  snapshot.data!.bytes,
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (_, _, _) =>
+                                                      const Icon(
+                                                        Icons
+                                                            .music_note_outlined,
+                                                      ),
+                                                ),
+                                              ),
+                                      ),
+                                    ),
+                            ),
+                            enabled:
+                                !_busy &&
+                                (widget.pickTrack ||
+                                    !song ||
+                                    phonePlayable ||
+                                    _player),
+                            onTap:
+                                widget.pickTrack ||
+                                    !song ||
+                                    (widget.phone == null ||
+                                            widget.remote.remoteMode
+                                        ? _player
+                                        : phonePlayable)
+                                ? () => _open(row)
+                                : null,
+                            trailing: !song
+                                ? const Icon(Icons.chevron_right)
+                                : !widget.pickTrack &&
+                                      (widget.phone != null ||
+                                          (_editablePlaylist &&
+                                              row.playlistItemId != null))
+                                ? PopupMenuButton<String>(
+                                    enabled: !_busy,
+                                    onSelected: (action) {
+                                      if (action == 'remove') {
+                                        _removePlaylistItem(row);
+                                      } else if (action == 'download') {
+                                        _download(row);
+                                      } else {
+                                        _play(
+                                          row,
+                                          onPc: action == 'pc',
+                                          selectOutput: true,
+                                        );
+                                      }
+                                    },
+                                    itemBuilder: (_) => [
+                                      if (_editablePlaylist &&
+                                          row.playlistItemId != null)
+                                        PopupMenuItem(
+                                          value: 'remove',
+                                          child: Text(
+                                            l10n.libraryRemoveFromPlaylist,
+                                          ),
+                                        ),
+                                      if (phonePlayable)
+                                        PopupMenuItem(
+                                          value: 'phone',
+                                          child: Text(l10n.linkPlayHere),
+                                        ),
+                                      if (_player)
+                                        PopupMenuItem(
+                                          value: 'pc',
+                                          child: Text(l10n.linkPlayThere),
+                                        ),
+                                      if (_transfers && row.canDownload)
+                                        PopupMenuItem(
+                                          value: 'download',
+                                          child: Text(l10n.linkDownloadTrack),
+                                        ),
+                                    ],
+                                  )
+                                : null,
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                ),
               ],
             ),
     );

@@ -54,6 +54,22 @@ final class LocalLibraryTools {
       }) ??
       const [];
 
+  Future<List<LibraryToolRow>> bookmarks(String trackId, int offset) =>
+      _rows('trackBookmarks', {'id': trackId, 'offset': offset});
+
+  Future<void> editBookmark(
+    String trackId,
+    int positionMs, {
+    LibraryToolRow? existing,
+    String? label,
+  }) => _channel.invokeMethod<void>('editTrackBookmark', {
+    'id': trackId,
+    'positionMs': positionMs,
+    'bookmarkId': ?existing?['id'],
+    'expectedLabel': ?existing?['label'],
+    'label': ?label,
+  });
+
   Future<List<LibraryToolRow>> clips(String trackId) =>
       _rows('trackClips', {'id': trackId});
 

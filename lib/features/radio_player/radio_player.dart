@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -6,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/pressable.dart';
 import '../../design/swap.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../player/player_glyphs.dart';
 import 'radio_deck.dart';
@@ -40,7 +41,7 @@ class RadioPlayer extends StatelessWidget {
       final channel = index < 0 ? null : channels[index];
 
       void tune(int i) {
-        HapticFeedback.selectionClick();
+        EchoHaptics.selectionClick(context);
         deck.tune(i);
       }
 
@@ -62,7 +63,7 @@ class RadioPlayer extends StatelessWidget {
                         onClose: onClose,
                         onCast: onCast,
                         onFavorite: () {
-                          HapticFeedback.lightImpact();
+                          EchoHaptics.lightImpact(context);
                           deck.toggleFavorite();
                         },
                       ),
@@ -121,8 +122,7 @@ class RadioPlayer extends StatelessWidget {
                                     color: colors.ink,
                                     onTap: () => showRadioStationList(
                                       context,
-                                      channels: channels,
-                                      current: index,
+                                      deck: deck,
                                       hue:
                                           channel?.hue ?? CoverTint.of(context),
                                       onPick: tune,
@@ -562,9 +562,7 @@ class _Listened extends StatefulWidget {
   State<_Listened> createState() => _ListenedState();
 }
 
-class _ListenedState extends State<_Listened> {
-  Timer? _timer;
-
+class _ListenedState extends State<_Listened> with VisualTicks {
   @override
   void initState() {
     super.initState();
@@ -578,17 +576,11 @@ class _ListenedState extends State<_Listened> {
   }
 
   void _sync() {
-    _timer?.cancel();
-    _timer = widget.ticking
-        ? Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}))
-        : null;
+    visualRate = widget.ticking ? VisualRate.seconds : null;
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  void onVisualTick(Duration delta) => setState(() {});
 
   @override
   Widget build(BuildContext context) {

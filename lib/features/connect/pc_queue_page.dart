@@ -197,7 +197,7 @@ class _PcQueuePageState extends State<PcQueuePage> {
                       item.occurrenceId,
                   leading: Text('${item.index + 1}'),
                   title: Text(item.title),
-                  subtitle: Text(item.artist),
+                  subtitle: Text(l10n.pcArtist(item.artist)),
                   onTap:
                       disabled ||
                           !device.supportsPlaybackAction('playQueueItem')

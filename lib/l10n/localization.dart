@@ -25,6 +25,10 @@ extension EchoLocalization on BuildContext {
 }
 
 extension EchoLocalizedFormatting on AppLocalizations {
+  // ECHO PC 读取无艺人标签的音频时写入这个占位值。只在显示时替换。
+  String pcArtist(String value) =>
+      value == 'Unknown Artist' ? unknownArtist : value;
+
   // intl stores the Traditional Chinese date and number data under zh_TW.
   String get intlLocale => localeName == 'zh_Hant' ? 'zh_TW' : localeName;
 
@@ -37,6 +41,15 @@ extension EchoLocalizedFormatting on AppLocalizations {
         : durationHoursMinutes(hours, remainder);
   }
 }
+
+/// 桌面组件没有 BuildContext，语言选择与应用内的 MaterialApp 保持一致。
+AppLocalizations appStrings(String language) => lookupAppLocalizations(
+  appLocale(language) ??
+      resolveAppLocale(
+        WidgetsBinding.instance.platformDispatcher.locales,
+        AppLocalizations.supportedLocales,
+      ),
+);
 
 Locale? appLocale(String language) {
   for (final locale in AppLocalizations.supportedLocales) {

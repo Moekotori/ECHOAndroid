@@ -26,9 +26,10 @@ Stream<LinkPlaybackEvent> linkEvents(
   );
   final key = ticket['ticket'];
   final url = ticket['eventsUrl'];
+  final zone = transport.activeZone == 1 ? '' : '&zone=${transport.activeZone}';
   if (key is! String ||
       !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(key) ||
-      url != '/echo-link/v2/events?ticket=$key') {
+      url != '/echo-link/v2/events?ticket=$key$zone') {
     throw const FormatException('电脑返回了无效的事件票据');
   }
   final abort = Completer<void>();

@@ -121,7 +121,7 @@ internal class EchoCloudChannel(
                             val view = call.text("view")
                             val offset = call.argument<Int>("offset") ?: 0
                             if (view == "reports") library.reportPage(id, offset)
-                            else library.navidrome(id).account(id, view, offset)
+                            else library.readAccount(id, view, offset)
                         }
                         "navidromeResolveReport" -> library.resolveReport(call.text("id"), call.text("key"), call.argument<Boolean>("retry") == true)
                         "navidromeOffline" -> library.setOffline(call.text("id"), call.text("key"), call.argument<Boolean>("download") == true)

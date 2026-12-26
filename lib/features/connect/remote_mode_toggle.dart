@@ -1,9 +1,10 @@
 import 'package:flutter/physics.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
+import '../../design/single_pointer_guard.dart';
 import '../../design/toast.dart';
 import 'connected_device.dart';
 import 'hub/hub_widgets.dart';
@@ -21,7 +22,9 @@ class RemoteModeToggle extends StatefulWidget {
   /// 有可遥控的电脑会话时才显示。
   static bool available(BuildContext context) {
     final device = ConnectedDevice.of(context);
-    return device.name != null && (device.controller?.hasSession ?? false);
+    return device.name != null &&
+        device.controller?.canUseRemoteMode == true &&
+        device.controller?.pcOutputOnly == false;
   }
 
   @override
@@ -48,11 +51,41 @@ class _RemoteModeToggleState extends State<RemoteModeToggle>
   );
   bool _dragging = false;
   bool? _on;
+  Object? _pressed;
+
+  Object? _target(ConnectedDevice device) {
+    final remote = device.controller;
+    if (device.name == null ||
+        remote == null ||
+        remote.pcOutputOnly ||
+        !remote.canUseRemoteMode ||
+        device.remoteMode != remote.remoteMode) {
+      return null;
+    }
+    return (remote.sessionKey, remote.remoteMode);
+  }
+
+  void _abort() {
+    _pressed = null;
+    _dragging = false;
+    _press.reverse();
+    _settle(ConnectedDevice.of(context).remoteMode ? 1 : 0);
+  }
+
+  void _finish(bool value, [double velocity = 0]) {
+    if (_pressed == null || _pressed != _target(ConnectedDevice.of(context))) {
+      return _abort();
+    }
+    _pressed = null;
+    _commit(value, velocity);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final on = ConnectedDevice.of(context).remoteMode;
+    final device = ConnectedDevice.of(context);
+    final on = device.remoteMode;
+    if (_pressed != null && _pressed != _target(device)) _abort();
     if (_on == null) {
       _pos.value = on ? 1 : 0;
     } else if (on != _on && !_dragging) {
@@ -71,11 +104,12 @@ class _RemoteModeToggleState extends State<RemoteModeToggle>
   }
 
   void _commit(bool on, [double velocity = 0]) {
+    final device = ConnectedDevice.of(context);
+    if (_target(device) == null) return _abort();
     // 旋钮先动起来，再切换状态和弹提示，松手那一帧就有反馈。
     _settle(on ? 1 : 0, velocity);
-    final device = ConnectedDevice.of(context);
     if (on == device.remoteMode) return;
-    HapticFeedback.selectionClick();
+    EchoHaptics.selectionClick(context);
     _on = on;
     device.controller?.setRemoteMode(on);
     final pc = device.name ?? context.l10n.computer;
@@ -114,80 +148,115 @@ class _RemoteModeToggleState extends State<RemoteModeToggle>
     return Semantics(
       button: true,
       toggled: on,
-      label: context.l10n.remoteMode,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => _press.forward(),
-        onTapCancel: () => _press.reverse(),
-        onTapUp: (_) => _press.reverse(),
-        onTap: () => _commit(!on),
-        onHorizontalDragStart: (_) {
-          _dragging = true;
-          _press.forward();
-          _pos.stop();
-        },
-        onHorizontalDragUpdate: (d) =>
-            _pos.value = (_pos.value + d.delta.dx / _travel).clamp(-.06, 1.06),
-        onHorizontalDragEnd: (d) {
-          _dragging = false;
-          _press.reverse();
-          final v = d.velocity.pixelsPerSecond.dx / _travel;
-          _commit(v.abs() > 2 ? v > 0 : _pos.value > .5, v);
-        },
-        onHorizontalDragCancel: () {
-          _dragging = false;
-          _press.reverse();
-          _settle(on ? 1 : 0);
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: RepaintBoundary(
-            child: AnimatedBuilder(
-              animation: Listenable.merge([_pos, _press]),
-              builder: (context, _) {
-                final t = _pos.value;
-                final k = t.clamp(0.0, 1.0);
-                final stretch =
-                    _stretch * Curves.easeOut.transform(_press.value);
-                return SizedBox(
-                  width: RemoteModeToggle.width,
-                  height: RemoteModeToggle.height,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Color.lerp(off, hubOnline, k),
-                            borderRadius: BorderRadius.circular(
-                              RemoteModeToggle.height / 2,
-                            ),
-                          ),
-                        ),
+      label: context.l10n.remoteForDevice(device.name ?? context.l10n.computer),
+      value: on ? context.l10n.pcSongsOnPc : context.l10n.pcSongsOnPhone,
+      onTap: () => _commit(!on),
+      child: SinglePointerGuard(
+        onBegin: () => _pressed = _target(device),
+        onAbort: _abort,
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => _press.forward(),
+          onTapCancel: () => _press.reverse(),
+          onTapUp: (_) => _press.reverse(),
+          onTap: () => _finish(!on),
+          onHorizontalDragStart: (_) {
+            if (_pressed == null) return;
+            _dragging = true;
+            _press.forward();
+            _pos.stop();
+          },
+          onHorizontalDragUpdate: (d) {
+            if (!_dragging) return;
+            _pos.value = (_pos.value + d.delta.dx / _travel).clamp(-.06, 1.06);
+          },
+          onHorizontalDragEnd: (d) {
+            if (!_dragging) return;
+            _dragging = false;
+            _press.reverse();
+            final v = d.velocity.pixelsPerSecond.dx / _travel;
+            _finish(v.abs() > 2 ? v > 0 : _pos.value > .5, v);
+          },
+          onHorizontalDragCancel: () {
+            if (_dragging) _abort();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(width: 8),
+                ExcludeSemantics(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 76),
+                    child: Text(
+                      on
+                          ? context.l10n.pcSongsOnPc
+                          : context.l10n.pcSongsOnPhone,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                        color: on ? c.fg : c.fg2,
                       ),
-                      Positioned(
-                        left: _inset + (_travel - stretch) * t,
-                        top: _inset,
-                        width: _knob + stretch,
-                        height: _knob,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFFFFF),
-                            borderRadius: BorderRadius.circular(_knob / 2),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x40000000),
-                                blurRadius: 3,
-                                offset: Offset(0, .5),
-                              ),
-                            ],
-                          ),
-                          child: _KnobIcon(k: k),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                );
-              },
+                ),
+                const SizedBox(width: 6),
+                RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([_pos, _press]),
+                    builder: (context, _) {
+                      final t = _pos.value;
+                      final k = t.clamp(0.0, 1.0);
+                      final stretch =
+                          _stretch * Curves.easeOut.transform(_press.value);
+                      return SizedBox(
+                        width: RemoteModeToggle.width,
+                        height: RemoteModeToggle.height,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Color.lerp(off, hubOnline, k),
+                                  borderRadius: BorderRadius.circular(
+                                    RemoteModeToggle.height / 2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              left: _inset + (_travel - stretch) * t,
+                              top: _inset,
+                              width: _knob + stretch,
+                              height: _knob,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFFFFF),
+                                  borderRadius: BorderRadius.circular(
+                                    _knob / 2,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x40000000),
+                                      blurRadius: 3,
+                                      offset: Offset(0, .5),
+                                    ),
+                                  ],
+                                ),
+                                child: _KnobIcon(k: k),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
         ),

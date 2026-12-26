@@ -6,7 +6,15 @@ import 'catalog.dart';
 import 'playback.dart';
 import 'transport.dart';
 
-enum PhoneLibraryState { inactive, starting, sharing, reconnecting, failed }
+enum PhoneLibraryState {
+  inactive,
+  starting,
+  needsAddress,
+  checkingAddress,
+  sharing,
+  reconnecting,
+  failed,
+}
 
 class PhoneLibraryPublication {
   PhoneLibraryPublication(this.sessionId, this.baseUrl, this.token) {
@@ -148,15 +156,20 @@ class LinkPhoneLibrary {
         _checkGeneration(generation);
       }
       _publication = publication;
-      await _register(publication, name);
+      final state = await _register(publication, name);
       _checkGeneration(generation);
       await _host.renew(publication.sessionId);
       _checkGeneration(generation);
       _leaseAge
         ..reset()
         ..start();
-      _setState(PhoneLibraryState.sharing);
-      _schedule(publication, name, generation, 60);
+      _setState(state);
+      _schedule(
+        publication,
+        name,
+        generation,
+        state == PhoneLibraryState.sharing ? 60 : 5,
+      );
     } catch (error) {
       if (generation == _generation) {
         final publication = _publication;
@@ -173,7 +186,7 @@ class LinkPhoneLibrary {
     }
   }
 
-  Future<void> _register(
+  Future<PhoneLibraryState> _register(
     PhoneLibraryPublication publication,
     String name,
   ) async {
@@ -191,6 +204,9 @@ class LinkPhoneLibrary {
     if (json['version'] != 1 || json['registered'] != true) {
       throw const FormatException('电脑未确认手机共享注册');
     }
+    if (json['needsAddress'] == true) return PhoneLibraryState.needsAddress;
+    if (json['accessReady'] == false) return PhoneLibraryState.checkingAddress;
+    return PhoneLibraryState.sharing;
   }
 
   void _schedule(
@@ -217,13 +233,18 @@ class LinkPhoneLibrary {
     int delay,
   ) async {
     try {
-      await _register(publication, name);
+      final state = await _register(publication, name);
       if (generation != _generation) return;
       await _host.renew(publication.sessionId);
       if (generation != _generation) return;
       _leaseAge.reset();
-      _setState(PhoneLibraryState.sharing);
-      _schedule(publication, name, generation, 60);
+      _setState(state);
+      _schedule(
+        publication,
+        name,
+        generation,
+        state == PhoneLibraryState.sharing ? 60 : 5,
+      );
     } catch (error) {
       if (generation != _generation) return;
       final retryIn = delay == 60 ? 5 : min(delay * 2, 30);

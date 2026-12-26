@@ -9,6 +9,11 @@ import '../../library/track.dart';
 import '../../player/player_controller.dart';
 import '../../../design/echo_dialog.dart';
 
+extension CastSessionIdentity on LanCastSession {
+  Object get outputKey => (renderer.kind, renderer.id);
+  Object get playbackKey => (outputKey, index, trackId ?? title, durationMs);
+}
+
 /// 「播放到」里的 DLNA / Chromecast 输出，由应用装配持有。
 ///
 /// 原生层从当前曲目创建投送队列、代理音频并跟随远端切歌。回到本机时停止远端。
@@ -126,8 +131,9 @@ class CastOutputs extends ChangeNotifier {
       }
       final track = player.track;
       if (track == null) return const LanCastException('nothingToCast');
-      if (!canCastPhoneTrack)
+      if (!canCastPhoneTrack) {
         return const LanCastException('unsupportedSource');
+      }
       final state = player.nativeState;
       await _cast.cast(
         rendererId: renderer.id,

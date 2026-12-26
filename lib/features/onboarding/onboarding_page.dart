@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_reveal.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -169,7 +169,7 @@ class _OnboardingPageState extends State<OnboardingPage>
                       controller: _pages,
                       itemCount: steps.length,
                       onPageChanged: (i) {
-                        HapticFeedback.selectionClick();
+                        EchoHaptics.selectionClick(context);
                         setState(() => _settled = i);
                       },
                       itemBuilder: (context, i) =>

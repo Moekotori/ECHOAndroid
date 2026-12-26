@@ -157,7 +157,10 @@ void main() {
     await settle();
     await tester.tap(find.text('音频处理'));
     await settle();
-    await tester.tap(find.text(l10n.pcmUpsampling));
+    final upsampling = find.text(l10n.pcmUpsampling);
+    await Scrollable.ensureVisible(tester.element(upsampling), alignment: .5);
+    await settle();
+    await tester.tap(upsampling.hitTestable());
     await settle();
     // 页面标题和第一行同名，点行。
     await tester.tap(find.text(l10n.pcmUpsampling).last);

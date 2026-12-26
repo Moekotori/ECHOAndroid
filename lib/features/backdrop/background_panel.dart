@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import '../../design/page_surface.dart';
 import '../../design/pressable.dart';
@@ -64,7 +65,7 @@ class _BackgroundPanelState extends State<BackgroundPanel> {
 
   void _compare(bool on) {
     if (on == _comparing) return;
-    if (on) HapticFeedback.selectionClick();
+    if (on) EchoHaptics.selectionClick(context);
     setState(() => _comparing = on);
   }
 

@@ -10,39 +10,139 @@ import '../../design/swap.dart';
 import 'library_browse.dart';
 import '../../l10n/localization.dart';
 
+List<String> _filters(LibraryBrowse options, AppLocalizations l) => [
+  if (options.favorites) l.favoritesOnly,
+  if (options.length case final length?) length.label(l),
+  if (options.formats.isNotEmpty) options.formats.join(' / '),
+];
+
 class LibraryBrowseButton extends StatelessWidget {
   const LibraryBrowseButton({
     super.key,
-    required this.active,
+    required this.options,
+    required this.sorted,
     required this.onTap,
   });
-  final bool active;
+  final LibraryBrowse options;
+  final bool sorted;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      EchoIconButton(
-        icon: Icons.swap_vert_rounded,
-        label: context.l10n.sortAndFilter,
-        onTap: onTap,
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final order = sorted || options.descending;
+    return MergeSemantics(
+      child: Semantics(
+        value: [
+          if (order) options.sort.label(l),
+          if (order) options.descending ? l.descending : l.ascending,
+          ..._filters(options, l),
+        ].join(' · '),
+        child: EchoIconButton(
+          icon: !order
+              ? Icons.swap_vert_rounded
+              : options.descending
+              ? Icons.arrow_downward_rounded
+              : Icons.arrow_upward_rounded,
+          label: l.sortAndFilter,
+          onTap: onTap,
+        ),
       ),
-      if (active)
-        Positioned(
-          right: 6,
-          top: 6,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: EchoColors.of(context).fg,
+    );
+  }
+}
+
+/// A separate clear target keeps the applied sort, direction, and query.
+class LibraryFilterTag extends StatelessWidget {
+  const LibraryFilterTag({
+    super.key,
+    required this.options,
+    required this.clear,
+  });
+  final LibraryBrowse options;
+  final VoidCallback clear;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final l = context.l10n;
+    final filters = _filters(options, l);
+    if (filters.isEmpty) return const SizedBox.shrink();
+    final label = filters.length > 1
+        ? l.libraryFilterCount(options.activeFilters)
+        : options.formats.length > 1
+        ? '${options.formats.first} +${options.formats.length - 1}'
+        : filters.single;
+    return Pressable(
+      semanticLabel: l.itemSummary(l.clearFilters, filters.join(' · ')),
+      onTap: clear,
+      child: ExcludeSemantics(
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: c.fg.withValues(alpha: .07),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(Icons.close_rounded, size: 15, color: c.fg2),
+                ],
               ),
-              child: const SizedBox.square(dimension: 6),
             ),
           ),
         ),
-    ],
-  );
+      ),
+    );
+  }
+}
+
+class FilteredResultSummary extends StatelessWidget {
+  const FilteredResultSummary({
+    super.key,
+    required this.status,
+    required this.options,
+    required this.clear,
+  });
+  final String status;
+  final LibraryBrowse options;
+  final VoidCallback clear;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Text(
+      status,
+      style: TextStyle(fontSize: 12.5, color: EchoColors.of(context).fg3),
+    );
+    if (!options.filtered) return text;
+    return Row(
+      children: [
+        Flexible(child: text),
+        const SizedBox(width: 10),
+        Flexible(
+          flex: 2,
+          child: LibraryFilterTag(options: options, clear: clear),
+        ),
+      ],
+    );
+  }
 }
 
 Future<LibraryBrowse?> showLibraryBrowse(
@@ -128,6 +228,9 @@ class _BrowseSheetState extends State<_BrowseSheet> {
       draft.descending = !draft.descending;
     } else {
       draft.sort = sort;
+      if (!widget.showFilters && sort == BrowseSort.modified) {
+        draft.descending = true;
+      }
     }
   });
 
@@ -163,7 +266,10 @@ class _BrowseSheetState extends State<_BrowseSheet> {
                     children: [
                       for (final sort in sorts)
                         _Option(
-                          label: sort.label(l10n),
+                          label:
+                              !widget.showFilters && sort == BrowseSort.modified
+                              ? l10n.playlistRecentlyModified
+                              : sort.label(l10n),
                           selected: draft.sort == sort,
                           direction: draft.sort == sort
                               ? draft.descending

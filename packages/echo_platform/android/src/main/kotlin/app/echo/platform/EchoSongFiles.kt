@@ -15,7 +15,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.file.Files
 
-internal class EchoSongFiles(context: Context, library: LocalLibrary) {
+internal class EchoSongFiles(private val context: Context, library: LocalLibrary) {
     private val resolver = context.contentResolver
     private val owner = context.packageName
     private val tracks = library.sharedTracks()
@@ -53,6 +53,17 @@ internal class EchoSongFiles(context: Context, library: LocalLibrary) {
     suspend fun openTrack(id: String): SongSource {
         require(id.isNotBlank() && id.toByteArray().size <= 1024)
         val row = tracks.track(id) ?: throw LibraryFailure("trackMissing", "Local song was not found")
+        if (CueSheetPolicy.isCueTrackId(row.id) || row.clipStartMs > 0 || row.clipEndMs > 0) {
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val wave = try {
+                    app.echo.android.playback.EchoCueWave.render(context, row.contentUri, row.clipStartMs, row.clipEndMs)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { throw LibraryFailure("trackUnreadable", "Cannot render this CUE movement") }
+                val name = movementName(row.trackNumber, row.title)
+                validateName(name)
+                SongSource(name, wave.length(), wave.inputStream())
+            }
+        }
         val uri = CueSheetPolicy.playbackUri(row.contentUri)
         val name = row.fileName ?: displayName(Uri.parse(uri))
             ?: throw LibraryFailure("songNameUnavailable", "Local song filename is unavailable")
@@ -209,3 +220,9 @@ internal class PendingSong(
 }
 
 internal const val SONG_CHUNK_BYTES = 128 * 1024
+
+internal fun movementName(number: Int?, title: String): String {
+    val clean = title.filterNot { it.isISOControl() || it in "/\\:*?\"<>|" }.trim(' ', '.')
+        .take(120).trimEnd { it.isHighSurrogate() }.ifBlank { "Track" }
+    return (number?.toString()?.padStart(2, '0') ?: "Track") + " - " + clean + ".wav"
+}

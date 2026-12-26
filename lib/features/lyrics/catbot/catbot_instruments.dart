@@ -1,12 +1,12 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
+import '../../../design/single_pointer_guard.dart';
 import 'catbot_frame.dart';
 import 'catbot_tone.dart';
-import '../../player/seek_scrub.dart';
 
 /// 横向频谱：对数频率轴上的 LED 分段柱。底下铺一层淡色空格（过载区带一点强调色），
 /// 亮格越往上越实，过载区换强调色；峰值格停顿后加速落下。下方是频率刻度。
@@ -213,18 +213,19 @@ class CatbotWaveform extends StatelessWidget {
 
       void release() {
         if (frame.endScrub() case final to?) {
-          HapticFeedback.selectionClick();
+          EchoHaptics.selectionClick(context);
           onSeek?.call(to);
         }
       }
 
-      return SeekPointerGuard(
+      return SinglePointerGuard(
+        onBegin: frame.pressScrub,
         onAbort: frame.cancelScrub,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: onSeek == null ? null : (d) => begin(d.localPosition.dx),
           onTapUp: onSeek == null ? null : (_) => release(),
-          onTapCancel: frame.cancelScrub,
+          onTapCancel: frame.cancelPreview,
           onHorizontalDragStart: onSeek == null
               ? null
               : (d) => begin(d.localPosition.dx),
@@ -232,7 +233,7 @@ class CatbotWaveform extends StatelessWidget {
               ? null
               : (d) => drag(d.localPosition.dx),
           onHorizontalDragEnd: onSeek == null ? null : (_) => release(),
-          onHorizontalDragCancel: frame.cancelScrub,
+          onHorizontalDragCancel: frame.cancelPreview,
           child: ListenableBuilder(
             listenable: frame,
             builder: (context, _) {

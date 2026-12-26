@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/single_pointer_guard.dart';
 import 'side_menu.dart';
 import 'side_menu_route.dart';
 
@@ -39,6 +40,7 @@ class _SideMenuSwipeState extends State<SideMenuSwipe>
   }
 
   void _update(DragUpdateDetails d) {
+    if (_cancelled) return;
     final delta = d.primaryDelta! / _width;
     if (_preview == null) {
       if (delta <= 0) return;
@@ -116,9 +118,9 @@ class _SideMenuSwipeState extends State<SideMenuSwipe>
   Widget build(BuildContext context) {
     // 关掉时只撤手势、留着这一层，旋转屏幕不会重建下面的滚动列表。
     final on = widget.services != null;
-    return Listener(
-      onPointerDown: (_) => _cancelled = false,
-      onPointerCancel: (_) => _cancelled = true,
+    return SinglePointerGuard(
+      onBegin: () => _cancelled = false,
+      onAbort: () => _cancelled = true,
       child: GestureDetector(
         onHorizontalDragStart: on ? _start : null,
         onHorizontalDragUpdate: on ? _update : null,

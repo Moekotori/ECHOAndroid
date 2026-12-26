@@ -15,6 +15,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Call
 import okhttp3.EventListener
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal class MobileNavidrome(
@@ -118,18 +119,28 @@ internal class MobileNavidrome(
         val entries: List<Map<String, Any?>>
         var position = 0L
         var index = 0
+        var queueRevision: String? = null
         when (view) {
             "queue" -> {
                 val indexed = hasIndexedQueue()
                 val field = if (indexed) "playQueueByIndex" else "playQueue"
                 val action = if (indexed) "getPlayQueueByIndex" else "getPlayQueue"
-                val queue = read(action).optJSONObject(field)
+                val response = read(action)
+                val queue = response.optJSONObject(field)
+                if (!response.isNull(field) && queue == null) throw CloudFailure("navidromeBadResponse")
                 val rows = queue.rows("entry")
                 if (rows.size > maxQueue) throw CloudFailure("directoryTooLarge")
+                if (queue?.has("entry") == true && !queue.isNull("entry")) {
+                    val raw = queue.get("entry")
+                    if ((raw !is JSONArray && raw !is JSONObject) || (raw is JSONArray && raw.length() != rows.size))
+                        throw CloudFailure("navidromeBadResponse")
+                }
                 position = queue?.optLong("position")?.coerceAtLeast(0) ?: 0
                 val current = if (indexed) queue?.optInt("currentIndex", -1) ?: -1 else
                     rows.indexOfFirst { it.string("id") == queue?.string("current") }
                 if (current in rows.indices) index = current else position = 0
+                // A second client may have changed only the selected repeat or seek position.
+                queueRevision = revision(JSONObject().put("changed", "$index:$position"), rows)
                 entries = rows.mapIndexed { i, row -> song(row, source, i) ?: throw CloudFailure("navidromeBadResponse") }
             }
             "bookmarks" -> entries = read("getBookmarks").optJSONObject("bookmarks").rows("bookmark")
@@ -145,13 +156,16 @@ internal class MobileNavidrome(
             else -> throw IllegalArgumentException()
         }
         val window = if (view == "queue") entries else entries.drop(offset).take(pageSize)
-        return mapOf("entries" to window, "position" to position, "index" to index,
+        return mapOf("entries" to window, "position" to position, "index" to index, "revision" to queueRevision,
             "next" to (offset + window.size).takeIf { view != "queue" && it < entries.size })
     }
 
-    suspend fun saveQueue(ids: List<String>, index: Int, position: Long) {
+    suspend fun saveQueue(source: String, ids: List<String>, index: Int, position: Long, expected: String) {
         require(ids.size in 1..maxQueue && index in ids.indices && ids.all { it.length in 1..4096 })
         val indexed = hasIndexedQueue()
+        // Subsonic has no conditional save. Re-read immediately before writing, including every occurrence.
+        if (expected.isEmpty() || account(source, "queue", 0)["revision"] != expected)
+            throw CloudFailure("navidromeQueueChanged")
         val fields = ids.map { "id" to it } + listOf(
             "position" to position.coerceAtLeast(0).toString(),
             if (indexed) "currentIndex" to index.toString() else "current" to ids[index],

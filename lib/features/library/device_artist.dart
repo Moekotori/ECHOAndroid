@@ -11,6 +11,7 @@ import '../../design/page_activity.dart';
 import '../../design/page_surface.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
+import '../bands/band_directory.dart' show conflictsFor;
 import '../player/player_controller.dart';
 import 'artist_page.dart';
 import 'artist_wall.dart';
@@ -57,11 +58,16 @@ Future<void> openDeviceArtist(
   required LocalMusicLibrary library,
   required LocalCollectionEntry entry,
   RouteSettings? settings,
+  List<String>? bandNames,
 }) async {
   if (ModalRoute.isCurrentOf(context) == false) return;
   final route = CupertinoPageRoute<void>(
     settings: settings,
-    builder: (_) => DeviceArtistLoader(library: library, entry: entry),
+    builder: (_) => DeviceArtistLoader(
+      library: library,
+      entry: entry,
+      bandNames: bandNames,
+    ),
   );
   unawaited(Navigator.of(context).push(route));
 }
@@ -71,10 +77,12 @@ class DeviceArtistLoader extends StatefulWidget {
     super.key,
     required this.library,
     required this.entry,
+    this.bandNames,
   });
 
   final LocalMusicLibrary library;
   final LocalCollectionEntry entry;
+  final List<String>? bandNames;
 
   @override
   State<DeviceArtistLoader> createState() => _DeviceArtistLoaderState();
@@ -83,7 +91,7 @@ class DeviceArtistLoader extends StatefulWidget {
 class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
     with PageActivity {
   late var _catalog = DeviceAlbumCatalog(widget.library);
-  late var _pages = _ArtistPages(widget.entry);
+  late var _pages = _ArtistPages(widget.entry, widget.bandNames);
   ArtistSummary? _artist;
   bool _reading = false, _failed = false, _finished = false;
   bool _searchPending = false;
@@ -99,11 +107,13 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
   @override
   void didUpdateWidget(DeviceArtistLoader old) {
     super.didUpdateWidget(old);
-    if (widget.entry.id == old.entry.id && widget.library == old.library) {
+    if (widget.entry.id == old.entry.id &&
+        widget.library == old.library &&
+        widget.bandNames == old.bandNames) {
       return;
     }
     _catalog = DeviceAlbumCatalog(widget.library);
-    _pages = _ArtistPages(widget.entry);
+    _pages = _ArtistPages(widget.entry, widget.bandNames);
     _artist = null;
     _reading = _failed = _finished = _searchPending = _albumsPending = false;
     if (pageActive) unawaited(_load());
@@ -182,7 +192,9 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
   void _retry() {
     if (_reading) return;
     setState(() {
-      if (_artist == null) _pages = _ArtistPages(widget.entry);
+      if (_artist == null) {
+        _pages = _ArtistPages(widget.entry, widget.bandNames);
+      }
       _failed = _finished = false;
     });
     unawaited(_load());
@@ -212,6 +224,7 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
         catalog: _catalog,
         source: DeviceAlbumCatalog.source,
         artist: artist,
+        fromBand: widget.bandNames != null,
         totalTracks: _pages.total,
         onPlayTrack: (index) =>
             _pages.play(PlayerScope.read(context), artist.tracks, index),
@@ -254,8 +267,9 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
 
 /// 只提交连续的完整批次。失败后沿用已读页和游标，避免重复或乱序。
 class _ArtistPages {
-  _ArtistPages(this.entry);
+  _ArtistPages(this.entry, [this.bandNames]);
   final LocalCollectionEntry entry;
+  final List<String>? bandNames;
   final tracks = <Track>[];
   final _ends = <(int, int)>[];
   int total = 0;
@@ -271,6 +285,8 @@ class _ArtistPages {
           page: n,
           parent: LocalCollectionParent.artist,
           parentId: entry.id,
+          bandNames: bandNames,
+          bandConflicts: conflictsFor(bandNames),
         ),
     ]);
     for (final page in pages) {
@@ -318,6 +334,8 @@ class _ArtistPages {
               'query': '',
               'parentKind': 'artist',
               'parentId': entry.id,
+              'bandNames': ?bandNames,
+              'bandConflicts': ?conflictsFor(bandNames),
               'cursor': cursor,
             }
           : null,

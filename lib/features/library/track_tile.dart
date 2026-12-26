@@ -35,7 +35,7 @@ class TrackTile extends StatelessWidget {
 
   final Track track;
   final bool isCurrent, playing;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final Widget? subtitle, trailing;
   final VoidCallback? onMore, onLongPress;
   final double rightPadding;

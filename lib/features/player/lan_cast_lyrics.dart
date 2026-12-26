@@ -153,6 +153,7 @@ class _CastLyricsState extends State<_CastLyrics> {
         style: appearance.style,
         surface: appearance.backdrop.surface(colors, widget.track.cover.hue),
         fontSize: settings?.number('lyricsSize') ?? 24,
+        centered: settings?.flag('centerLyrics') ?? false,
         wordHighlight: settings?.flag('wordHighlight') ?? true,
         wordEffect: WordEffect.parse(settings?.text(WordEffect.key) ?? ''),
         onSeek: (position) => widget.cast.seek(position.inMilliseconds),

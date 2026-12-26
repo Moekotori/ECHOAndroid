@@ -110,6 +110,7 @@ class DuoDisplay extends StatelessWidget {
         style: style,
         surface: surface,
         fontSize: settings.number('lyricsSize'),
+        centered: settings.flag('centerLyrics'),
         showTranslation: settings.flag('translation'),
         translationLanguage: settings.text('lyricsTranslationLanguage'),
         showPronunciation: settings.flag('lyricsPronunciation'),

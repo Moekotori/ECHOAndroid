@@ -36,8 +36,11 @@ class ArtistShelf extends StatelessWidget {
 
   Widget _row(BuildContext context, double slot, double avatar, double gap) {
     final c = EchoColors.of(context);
+    final scale = MediaQuery.textScalerOf(context);
+    final name = (scale.scale(13) * 18 / 13).ceilToDouble();
+    final count = (scale.scale(11.5) * 16 / 11.5).ceilToDouble();
     return SizedBox(
-      height: avatar + 60,
+      height: avatar + 26 + name + count,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),

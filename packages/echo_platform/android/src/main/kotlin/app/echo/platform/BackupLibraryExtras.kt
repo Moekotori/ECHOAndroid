@@ -24,6 +24,7 @@ internal data class BackupExtras(val clips: List<BackupRange>, val albums: List<
             put("title", clip.track.title)
             put("artist", clip.track.artist)
             putOpt("album", clip.track.album)
+            putOpt("relativePath", clip.track.relativePath)
             put("durationMs", clip.track.durationMs)
             put("label", clip.label)
             put("startMs", clip.start)
@@ -47,6 +48,7 @@ internal data class BackupExtras(val clips: List<BackupRange>, val albums: List<
                 val end = row.getLong("endMs")
                 val label = row.getString("label").trim()
                 val track = EchoBackupTrackRef(row.getString("title"), row.getString("artist"),
+                    relativePath = row.optString("relativePath").takeIf(String::isNotBlank),
                     durationMs = row.getLong("durationMs"), album = row.optString("album").ifBlank { null })
                 require(start >= 0 && end > start && end - start >= 500 && end <= track.durationMs && label.length in 1..100)
                 BackupRange(track, label, start, end)
@@ -61,7 +63,7 @@ internal data class BackupExtras(val clips: List<BackupRange>, val albums: List<
 
 internal data class BackupSelection(val trackId: String, val lyrics: EchoBackupLyrics)
 internal data class MatchedExtras(
-    val clips: List<EchoSavedTrackClip>,
+    val clips: List<Pair<EchoSavedTrackClip, EchoBackupTrackRef>>,
     val albums: Set<String>,
     val lyrics: List<BackupSelection>,
     val skipped: Int,
@@ -79,7 +81,7 @@ internal class BackupLibraryExtras(
         val references = repository.backupTrackReferences((selections.keys + ranges.map { it.trackId }).toList())
         val rows = selections.mapNotNull { (id, value) ->
             val ref = references[id] ?: return@mapNotNull null
-            EchoBackupLyrics(ref, value.first, value.second)
+            EchoBackupLyrics(ref, value.first, value.second, lyrics.timingCalibration(id))
         }
         val clips = ranges.mapNotNull {
             val ref = references[it.trackId]?.takeIf { track -> it.isPlayable(track.durationMs) } ?: return@mapNotNull null
@@ -99,22 +101,18 @@ internal class BackupLibraryExtras(
         return BackupExtras(clips, albums) to rows
     }
 
-    suspend fun match(extras: BackupExtras, selections: List<EchoBackupLyrics>): MatchedExtras {
+    suspend fun match(extras: BackupExtras, selections: List<EchoBackupLyrics>,
+        resolved: Map<EchoBackupTrackRef, String?>): MatchedExtras {
         val existing = tools.clips.observe("").first().associateBy { Triple(it.trackId, it.startMs, it.endMs) }.toMutableMap()
-        val clips = mutableListOf<EchoSavedTrackClip>()
-        val tracks = mutableMapOf<EchoBackupTrackRef, String?>()
-        suspend fun match(ref: EchoBackupTrackRef): String? {
-            if (!tracks.containsKey(ref)) tracks[ref] = repository.resolveBackupTrack(ref)
-            return tracks[ref]
-        }
+        val clips = mutableListOf<Pair<EchoSavedTrackClip, EchoBackupTrackRef>>()
         for (entry in extras.clips) {
-            val id = match(entry.track) ?: continue
+            val id = resolved[entry.track] ?: continue
             val row = database.trackDao().getTrackById(id) ?: continue
             val key = Triple(id, entry.start, entry.end)
             if (key in existing || existing.size >= 500) continue
             val clip = EchoSavedTrackClip("", id, entry.label, entry.start, entry.end, row.title)
             if (!clip.isPlayable(row.durationMs)) continue
-            clips.add(clip)
+            clips.add(clip to entry.track)
             existing[key] = clip
         }
         val albums = mutableSetOf<String>()
@@ -131,10 +129,11 @@ internal class BackupLibraryExtras(
         }
         val seen = mutableSetOf<String>()
         val selected = selections.mapNotNull { selection ->
-            val id = match(selection.track) ?: return@mapNotNull null
+            val id = resolved[selection.track] ?: return@mapNotNull null
             if (!seen.add(id)) return@mapNotNull null
             try {
-                if (lyrics.canRestoreSelection(id, selection.documentJson, selection.userOffsetMs)) BackupSelection(id, selection)
+                val duration = database.trackDao().getTrackById(id)?.durationMs ?: return@mapNotNull null
+                if (lyrics.canRestoreSelection(id, selection.documentJson, selection.userOffsetMs, selection.calibration, duration)) BackupSelection(id, selection)
                 else null
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -151,8 +150,9 @@ internal class BackupLibraryExtras(
         for ((id, selection) in plan.lyrics) {
             currentCoroutineContext().ensureActive()
             try {
-                if (repository.resolveBackupTrack(selection.track) != id ||
-                    !lyrics.restoreSelection(id, selection.documentJson, selection.userOffsetMs)) skipped++
+                val duration = database.trackDao().getTrackById(id)?.durationMs
+                if (duration == null || repository.resolveBackupTrack(selection.track) != id ||
+                    !lyrics.restoreSelection(id, selection.documentJson, selection.userOffsetMs, selection.calibration, duration)) skipped++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

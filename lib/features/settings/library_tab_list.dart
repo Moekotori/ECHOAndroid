@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/echo_switch.dart';
 import '../../design/press_highlight.dart';
 import '../../l10n/localization.dart';
@@ -27,7 +27,7 @@ class LibraryTabList extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       buildDefaultDragHandles: false,
       itemCount: tabs.length,
-      onReorderStart: (_) => HapticFeedback.selectionClick(),
+      onReorderStart: (_) => EchoHaptics.selectionClick(context),
       onReorderItem: (from, to) => s.setAll(layout.moved(from, to)),
       proxyDecorator: (child, _, _) => Material(
         color: c.surfaceHigh,

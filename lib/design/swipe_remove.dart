@@ -1,7 +1,8 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'echo_haptics.dart';
+import 'single_pointer_guard.dart';
 
 /// 向左滑走一行来移除：滑过四成松手即触发，行停在滑出位置，由列表收起或刷新。
 ///
@@ -39,8 +40,10 @@ class _SwipeRemoveState extends State<SwipeRemove> {
     final c = EchoColors.of(context);
     final generation = _generation;
     final id = widget.id;
-    return Listener(
-      onPointerCancel: (_) => setState(() => _generation++),
+    return SinglePointerGuard(
+      onAbort: () {
+        if (widget.enabled) setState(() => _generation++);
+      },
       child: Dismissible(
         key: ValueKey((id, generation)),
         direction: widget.enabled
@@ -55,7 +58,7 @@ class _SwipeRemoveState extends State<SwipeRemove> {
               !widget.enabled) {
             return false;
           }
-          HapticFeedback.lightImpact();
+          EchoHaptics.lightImpact(context);
           return widget.onRemove();
         },
         background: const SizedBox.shrink(),

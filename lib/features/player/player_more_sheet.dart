@@ -1,5 +1,4 @@
 import 'package:echo_platform/echo_platform.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
@@ -7,6 +6,7 @@ import '../../design/press_highlight.dart';
 import '../../l10n/localization.dart';
 import '../library/device_playlist_actions.dart';
 import '../library/share_device_audio.dart';
+import 'play_mode_sheet.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'player_sheet.dart';
@@ -66,11 +66,7 @@ void showPlayerMoreSheet(
               label: l10n.playModeSemantics(
                 player.playMode.localizedLabel(l10n),
               ),
-              cycles: true,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                player.playMode = player.nextPlayMode;
-              },
+              onTap: then(sheet, () => showPlayModeSheet(page, player)),
             ),
           if (canShare)
             _MoreRow(
@@ -151,17 +147,11 @@ mixin TrackFavorite<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// 操作抽屉里的一行。[cycles] 的行点一下就地切换，不收起抽屉。
+/// 操作抽屉里的一行。
 class _MoreRow extends StatelessWidget {
-  const _MoreRow({
-    required this.label,
-    required this.onTap,
-    this.value,
-    this.cycles = false,
-  });
+  const _MoreRow({required this.label, required this.onTap, this.value});
   final String label;
   final String? value;
-  final bool cycles;
   final VoidCallback onTap;
 
   @override
@@ -191,11 +181,7 @@ class _MoreRow extends StatelessWidget {
                 Text(v, style: TextStyle(fontSize: 14, color: c.fg2)),
               ],
               const SizedBox(width: 4),
-              Icon(
-                cycles ? Icons.sync_rounded : Icons.chevron_right_rounded,
-                size: cycles ? 17 : 20,
-                color: c.fg3,
-              ),
+              Icon(Icons.chevron_right_rounded, size: 20, color: c.fg3),
             ],
           ),
         ),

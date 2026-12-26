@@ -8,6 +8,7 @@ import 'package:echo_mobile/features/radio_player/live_radio_deck.dart';
 import 'package:echo_mobile/features/radio_player/radio_deck.dart';
 import 'package:echo_mobile/features/radio_player/radio_decor.dart';
 import 'package:echo_mobile/features/radio_player/radio_player.dart';
+import 'package:echo_mobile/features/radio_player/tuner_dial.dart';
 import 'package:echo_mobile/l10n/localization.dart';
 import 'package:echo_mobile/preview/sample_radio_deck.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -178,6 +179,49 @@ void main() {
     options.sleep = 0;
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final reason in ['系统取消', '第二指', '外部换台']) {
+    testWidgets('我的电台调谐时$reason，松手不换台，下一次拖动可用', (tester) async {
+      final deck = await pumpRadio(tester);
+      await tester.tap(find.bySemanticsLabel('我的电台'));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      final dial = find.byType(TunerDial);
+      Future<TestGesture> turn() async {
+        final finger = await tester.startGesture(tester.getCenter(dial));
+        await finger.moveBy(const Offset(-28, 0));
+        await finger.moveBy(const Offset(-104, 0));
+        await tester.pump();
+        return finger;
+      }
+
+      final finger = await turn();
+      if (reason == '系统取消') {
+        await finger.cancel();
+      } else {
+        if (reason == '第二指') {
+          final other = await tester.startGesture(
+            tester.getCenter(find.text('7 个电台')),
+          );
+          await other.up();
+        } else {
+          await deck.tune(0);
+          await tester.pump();
+        }
+        await finger.up();
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      final current = reason == '外部换台' ? 0 : 2;
+      expect(deck.current, current);
+      expect(dial, findsOneWidget);
+      expect(tester.widget<TunerDial>(dial).index, current);
+      await (await turn()).up();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(deck.current, current + 1);
+    });
+  }
 
   testWidgets('favorite toggles and the station list switches stations', (
     tester,

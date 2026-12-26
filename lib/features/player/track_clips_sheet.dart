@@ -1,12 +1,15 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/empty_state.dart';
 import '../../design/toast.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
+import 'moment_name_dialog.dart';
 import 'player_controller.dart';
 import 'player_sheet.dart';
+import 'track_bookmarks.dart';
 import '../../design/echo_dialog.dart';
 
 void showTrackClips(
@@ -40,9 +43,38 @@ class _TrackClipsState extends State<_TrackClips> {
   static const _playback = LocalPlaybackQueue();
 
   late int _start = widget.player.nativeState.abLoop?.startMs ?? 0;
-  late int _end = widget.player.nativeState.abLoop?.endMs ?? 0;
+  // A missing B is distinct from dragging the right handle all the way to 0.
+  late int _end = widget.player.nativeState.abLoop?.endMs ?? -1;
+  static const _files = LocalLibraryFiles();
+  late final _assigned = _files.cueAssignment(widget.track.id);
+  late final _chapters = const LocalLibraryFiles().cueChapters(widget.track.id);
   late var _clips = _library.clips(widget.track.id);
   bool _busy = false;
+  bool _invalidPoint = false;
+  static const _minimumMs = 500;
+
+  void _reload() {
+    final clips = _library.clips(widget.track.id)..ignore();
+    setState(() {
+      _clips = clips;
+    });
+  }
+
+  void _mark({required bool start, required int duration}) {
+    final position = _position.clamp(0, duration);
+    setState(() {
+      _invalidPoint = start
+          ? position + _minimumMs > duration
+          : position - _start < _minimumMs;
+      if (_invalidPoint) return;
+      if (start) {
+        _start = position;
+        if (_end < _start + _minimumMs) _end = -1;
+      } else {
+        _end = position;
+      }
+    });
+  }
 
   int get _position => widget.player.position.inMilliseconds;
   String _stamp(int ms) =>
@@ -67,17 +99,27 @@ class _TrackClipsState extends State<_TrackClips> {
     play: play,
   );
 
-  Future<void> _save() async {
+  Future<void> _chooseCue({required bool clear}) => _run(() async {
     final l = context.l10n;
-    var name = '';
-    final label = await showEchoDialog<String>(
+    final selection = clear ? null : await _files.chooseCue(widget.track.id);
+    if (!mounted || !clear && selection == null) return;
+    final confirmed = await showEchoDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(l.clipName),
-        content: TextField(
-          autofocus: true,
-          maxLength: 100,
-          onChanged: (value) => name = value,
+        title: Text(clear ? l.cueAutomatic : l.cueAssign),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selection != null) ...[
+              Text(selection.audio),
+              const SizedBox(height: 8),
+              for (final title in selection.tracks) Text(title),
+              const SizedBox(height: 12),
+            ],
+            Text(l.cueAssignHint),
+          ],
         ),
         actions: [
           TextButton(
@@ -85,18 +127,34 @@ class _TrackClipsState extends State<_TrackClips> {
             child: Text(l.cancel),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, name.trim()),
-            child: Text(l.save),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.rescan),
           ),
         ],
       ),
     );
-    if (label == null || label.isEmpty || !mounted) return;
-    await _library.saveClip(widget.track.id, label, _start, _end);
-    if (mounted) setState(() => _clips = _library.clips(widget.track.id));
+    if (!mounted || confirmed != true) return;
+    await _files.assignCue(widget.track.id, selection?.token);
+    if (mounted) {
+      showEchoToast(context, l.scanStarted);
+      Navigator.of(context).pop();
+    }
+  });
+
+  Future<void> _save() async {
+    if (_busy || ModalRoute.isCurrentOf(context) == false) return;
+    final start = _start, end = _end;
+    final saved = await showMomentNameDialog(
+      context,
+      title: context.l10n.clipName,
+      initial: '${_stamp(start)} – ${_stamp(end)}',
+      save: (label) => _library.saveClip(widget.track.id, label, start, end),
+    );
+    if (saved && mounted) _reload();
   }
 
   Future<void> _delete(LibraryToolRow clip) async {
+    if (_busy || ModalRoute.isCurrentOf(context) == false) return;
     final l = context.l10n;
     final confirmed = await showEchoDialog<bool>(
       context: context,
@@ -116,8 +174,10 @@ class _TrackClipsState extends State<_TrackClips> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await _library.deleteClip(clip['id'] as String);
-    if (mounted) setState(() => _clips = _library.clips(widget.track.id));
+    await _run(() async {
+      await _library.deleteClip(clip['id'] as String);
+      if (mounted) _reload();
+    });
   }
 
   @override
@@ -126,39 +186,152 @@ class _TrackClipsState extends State<_TrackClips> {
     builder: (context, _) {
       final l = context.l10n;
       final state = widget.player.nativeState;
-      final current =
-          state.trackId == widget.track.id && state.duration > Duration.zero;
+      final duration = state.duration.isNegative
+          ? 0
+          : state.duration.inMilliseconds;
+      final left = _start.clamp(0, duration);
+      final right = _end < 0 ? duration : _end.clamp(left, duration);
+      final sameTrack = state.trackId == widget.track.id;
+      final current = sameTrack && duration > 0;
       final enabled = !_busy && current;
       final valid =
-          _end - _start >= 500 && _end <= state.duration.inMilliseconds;
-      final active = current && state.abLoop != null;
+          !_invalidPoint &&
+          _start >= 0 &&
+          _end - _start >= _minimumMs &&
+          _end <= duration;
+      final loop = current ? state.abLoop : null;
+      final changed =
+          loop != null &&
+          valid &&
+          (loop.startMs != _start || loop.endMs != _end);
+      final hint = !sameTrack
+          ? l.clipTrackChanged
+          : !current
+          ? l.loading
+          : duration < _minimumMs || _invalidPoint
+          ? l.clipMinLength
+          : !valid
+          ? l.clipPickRange
+          : '${l.duration}  ${_stamp(_end - _start)}';
 
       return Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           BusyBar(busy: _busy),
+          if (current && duration >= _minimumMs)
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                // Both times already follow the handles below. Floating labels
+                // would overlap for short clips and cover the sheet title.
+                showValueIndicator: ShowValueIndicator.never,
+                minThumbSeparation: 0,
+              ),
+              child: RangeSlider(
+                max: duration.toDouble(),
+                values: RangeValues(left.toDouble(), right.toDouble()),
+                semanticFormatterCallback: (value) => _stamp(value.round()),
+                onChanged: !enabled
+                    ? null
+                    : (range) {
+                        setState(() {
+                          _start = range.start.round();
+                          _end = range.end.round();
+                          _invalidPoint = _end - _start < _minimumMs;
+                        });
+                      },
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Semantics(
+              liveRegion: _invalidPoint || !current,
+              child: Text(hint, style: Theme.of(context).textTheme.bodySmall),
+            ),
+          ),
           ListTile(
             title: Text(l.clipSetStart),
             trailing: Text(_stamp(_start)),
-            onTap: enabled ? () => setState(() => _start = _position) : null,
+            enabled: enabled && duration >= _minimumMs,
+            onTap: () => _mark(start: true, duration: duration),
           ),
           ListTile(
             title: Text(l.clipSetEnd),
-            trailing: Text(_stamp(_end)),
-            onTap: enabled ? () => setState(() => _end = _position) : null,
+            trailing: Text(_end < 0 ? '—' : _stamp(_end)),
+            enabled: enabled && duration >= _minimumMs,
+            onTap: () => _mark(start: false, duration: duration),
           ),
           ListTile(
-            title: Text(active ? l.clipStopLoop : l.clipStartLoop),
-            onTap: enabled && (active || valid)
-                ? () => _run(
-                    () =>
-                        active ? _playback.setAbLoop(widget.track.id) : _loop(),
-                  )
-                : null,
+            title: Text(loop == null ? l.clipStartLoop : l.clipStopLoop),
+            trailing: !changed
+                ? null
+                : TextButton(
+                    onPressed: enabled ? () => _run(_loop) : null,
+                    child: Text(l.clipUpdateLoop),
+                  ),
+            enabled: enabled && (loop != null || valid),
+            onTap: () => _run(
+              () =>
+                  loop != null ? _playback.setAbLoop(widget.track.id) : _loop(),
+            ),
           ),
           ListTile(
             title: Text(l.clipSave),
-            onTap: enabled && valid ? () => _run(_save) : null,
+            enabled: enabled && valid,
+            onTap: _save,
+          ),
+          FutureBuilder<bool?>(
+            future: _assigned,
+            builder: (context, snapshot) {
+              final assigned = snapshot.data;
+              if (assigned == null) return const SizedBox.shrink();
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    title: Text(l.cueAssign),
+                    subtitle: Text(l.cueAssignSingle),
+                    enabled: !_busy,
+                    onTap: () => _chooseCue(clear: false),
+                  ),
+                  if (assigned)
+                    ListTile(
+                      title: Text(l.cueAutomatic),
+                      enabled: !_busy,
+                      onTap: () => _chooseCue(clear: true),
+                    ),
+                ],
+              );
+            },
+          ),
+          TrackBookmarks(
+            player: widget.player,
+            trackId: widget.track.id,
+            enabled: enabled,
+          ),
+          FutureBuilder(
+            future: _chapters,
+            builder: (context, snapshot) {
+              final chapters = snapshot.data;
+              if (chapters == null || chapters.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SheetLabel(l.cueChapters),
+                  for (final (index, ms) in chapters)
+                    ListTile(
+                      title: Text('INDEX ${index.toString().padLeft(2, '0')}'),
+                      trailing: Text(_stamp(ms)),
+                      enabled: enabled && ms >= 0 && ms < duration,
+                      onTap: () =>
+                          widget.player.seek(Duration(milliseconds: ms)),
+                    ),
+                ],
+              );
+            },
           ),
           FutureBuilder(
             future: _clips,
@@ -170,9 +343,12 @@ class _TrackClipsState extends State<_TrackClips> {
                 alignment: Alignment.topCenter,
                 child: clips == null
                     ? snapshot.hasError
-                          ? Text(
-                              l.libraryActionFailed,
+                          ? EchoEmptyState(
                               key: const ValueKey('failed'),
+                              dense: true,
+                              title: l.libraryActionFailed,
+                              action: l.retry,
+                              onAction: _reload,
                             )
                           : const LinearProgressIndicator(
                               key: ValueKey('loading'),
@@ -192,6 +368,7 @@ class _TrackClipsState extends State<_TrackClips> {
                               onTap: enabled
                                   ? () => _run(() async {
                                       setState(() {
+                                        _invalidPoint = false;
                                         _start = clip['startMs'] as int;
                                         _end = clip['endMs'] as int;
                                       });
@@ -201,9 +378,7 @@ class _TrackClipsState extends State<_TrackClips> {
                               trailing: IconButton(
                                 tooltip: l.clipDelete,
                                 icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: _busy
-                                    ? null
-                                    : () => _run(() => _delete(clip)),
+                                onPressed: _busy ? null : () => _delete(clip),
                               ),
                             ),
                         ],

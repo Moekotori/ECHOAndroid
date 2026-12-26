@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../design/echo_haptics.dart';
 import '../../../l10n/localization.dart';
 
 import '../../../design/motion.dart';
@@ -121,7 +121,7 @@ class TerminalTopBar extends StatelessWidget {
           _IconTap(
             label: context.l10n.terminalCommands,
             onTap: onMenu,
-            child: termText('⋯', em * 1.3, t.text),
+            child: Icon(Icons.more_horiz, size: 20, color: t.text),
           ),
         ],
       ),
@@ -147,7 +147,7 @@ class _IconTap extends StatelessWidget {
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
-        HapticFeedback.selectionClick();
+        EchoHaptics.selectionClick(context);
         onTap();
       },
       child: SizedBox(width: 44, height: 44, child: Center(child: child)),
@@ -188,15 +188,18 @@ class TerminalKey extends StatefulWidget {
     required this.tone,
     required this.em,
     required this.label,
+    this.icon,
     required this.onTap,
     this.accent = false,
     this.semantics,
+    this.onLongPress,
   });
 
   final TerminalTone tone;
   final double em;
   final String label;
-  final VoidCallback? onTap;
+  final IconData? icon;
+  final VoidCallback? onTap, onLongPress;
   final bool accent;
   final String? semantics;
 
@@ -224,11 +227,12 @@ class _TerminalKeyState extends State<TerminalKey> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: enabled ? (_) => _press(true) : null,
+        onLongPress: enabled ? widget.onLongPress : null,
         onTapCancel: () => _press(false),
         onTapUp: (_) => _press(false),
         onTap: enabled
             ? () {
-                HapticFeedback.selectionClick();
+                EchoHaptics.selectionClick(context);
                 widget.onTap!();
               }
             : null,
@@ -254,20 +258,23 @@ class _TerminalKeyState extends State<TerminalKey> {
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                AnimatedDefaultTextStyle(
-                  duration: duration,
-                  style: terminalText(
-                    em * .8,
-                    _down ? t.bg : ink.withValues(alpha: enabled ? 1 : .4),
-                    weight: widget.accent ? FontWeight.w600 : null,
+                if (widget.icon case final icon?)
+                  Icon(icon, size: 18, color: _down ? t.bg : ink)
+                else
+                  AnimatedDefaultTextStyle(
+                    duration: duration,
+                    style: terminalText(
+                      em * .8,
+                      _down ? t.bg : ink.withValues(alpha: enabled ? 1 : .4),
+                      weight: widget.accent ? FontWeight.w600 : null,
+                    ),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.fade,
+                    ),
                   ),
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.fade,
-                  ),
-                ),
               ],
             ),
           ),
@@ -349,32 +356,10 @@ class TerminalPlayhead extends StatefulWidget {
   State<TerminalPlayhead> createState() => _TerminalPlayheadState();
 }
 
-class _TerminalPlayheadState extends State<TerminalPlayhead> {
-  late final _drag = SeekScrub(
-    identity: () => (widget.track, widget.duration),
-    onVoid: () {
-      if (mounted) setState(() {});
-    },
-  );
-
+class _TerminalPlayheadState extends State<TerminalPlayhead>
+    with SeekBarGestures<TerminalPlayhead> {
   @override
-  void didUpdateWidget(TerminalPlayhead old) {
-    super.didUpdateWidget(old);
-    _drag.check();
-  }
-
-  @override
-  void dispose() {
-    _drag.dispose();
-    super.dispose();
-  }
-
-  void _end() {
-    final had = _drag.active;
-    final to = _drag.end();
-    if (to != null) widget.onSeek(widget.duration * to);
-    if (had) setState(() {});
-  }
+  Object get seekTarget => (widget.track, widget.duration);
 
   @override
   Widget build(BuildContext context) {
@@ -385,7 +370,7 @@ class _TerminalPlayheadState extends State<TerminalPlayhead> {
       builder: (context, _, _) {
         final pos = widget.position();
         final ms = total.inMilliseconds;
-        final scrub = _drag.fraction;
+        final scrub = seekPreview;
         final at = ms > 0
             ? (scrub ?? pos.inMilliseconds / ms).clamp(0.0, 1.0)
             : 0.0;
@@ -411,39 +396,16 @@ class _TerminalPlayheadState extends State<TerminalPlayhead> {
                   termText(ms > 0 ? stamp(total) : '--:--', em * .8, t.muted),
               ],
             ),
-            LayoutBuilder(
-              builder: (context, box) {
-                double frac(double x) => (x / box.maxWidth).clamp(0.0, 1.0);
-                return SeekPointerGuard(
-                  onAbort: () {
-                    if (_drag.cancel()) setState(() {});
-                  },
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onHorizontalDragStart: ms > 0
-                        ? (d) => setState(
-                            () => _drag.start(frac(d.localPosition.dx)),
-                          )
-                        : null,
-                    onHorizontalDragUpdate: (d) {
-                      if (_drag.move(frac(d.localPosition.dx))) setState(() {});
-                    },
-                    onHorizontalDragEnd: (_) => _end(),
-                    onHorizontalDragCancel: () {
-                      if (_drag.cancel()) setState(() {});
-                    },
-                    onTapUp: ms > 0
-                        ? (d) => widget.onSeek(total * frac(d.localPosition.dx))
-                        : null,
-                    child: SizedBox(
-                      height: 26,
-                      child: CustomPaint(
-                        painter: _PlayheadPainter(at, t, scrub != null),
-                      ),
-                    ),
-                  ),
-                );
-              },
+            seekBar(
+              enabled: ms > 0,
+              onSeek: (fraction) => widget.onSeek(total * fraction),
+              child: SizedBox(
+                width: double.infinity,
+                height: 26,
+                child: CustomPaint(
+                  painter: _PlayheadPainter(at, t, scrub != null),
+                ),
+              ),
             ),
           ],
         );

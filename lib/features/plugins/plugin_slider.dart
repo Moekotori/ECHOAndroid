@@ -1,7 +1,7 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/echo_haptics.dart';
 import '../../design/motion.dart';
 import 'plugin_widgets.dart';
 
@@ -44,7 +44,7 @@ class _PluginSliderState extends State<PluginSlider> {
     final next = _snap(v);
     if (next == widget.value) return;
     if (next == widget.min || next == widget.max) {
-      HapticFeedback.selectionClick();
+      EchoHaptics.selectionClick(context);
     }
     widget.onChanged(next);
   }

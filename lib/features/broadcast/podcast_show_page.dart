@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/action_sheet.dart';
 import '../../design/colors.dart';
+import '../../design/empty_state.dart';
 import '../../design/frosted_header.dart';
 import '../../design/icon_button.dart';
 import '../../design/motion.dart';
@@ -176,12 +177,14 @@ class _PodcastShowPageState extends State<PodcastShowPage> {
         player.track?.id == episode.id &&
         !player.ended &&
         (!episode.played || player.playing || player.buffering)) {
-      player.toggle();
+      player.toggle(selectPhone: true);
       return;
     }
     player.expectBroadcast(episodeTrack(episode, _feed));
     try {
-      await widget.library.playEpisode(episode.id, restart: restart);
+      await player.startLocal(
+        () => widget.library.playEpisode(episode.id, restart: restart),
+      );
     } catch (_) {
       if (mounted) showEchoToast(context, context.l10n.episodePlaybackFailed);
     }
@@ -268,7 +271,9 @@ class _PodcastShowPageState extends State<PodcastShowPage> {
         _delay?.isActive != true &&
         (snapshot.connectionState == ConnectionState.done || _quiet);
     final data = settled ? snapshot.data : null;
-    if (snapshot.hasError && snapshot.connectionState == ConnectionState.done) {
+    if (settled &&
+        snapshot.hasError &&
+        snapshot.connectionState == ConnectionState.done) {
       return BroadcastFeedback(
         key: const ValueKey('error'),
         context.l10n.episodesReadError,
@@ -291,12 +296,26 @@ class _PodcastShowPageState extends State<PodcastShowPage> {
       );
     }
     if (data.episodes.isEmpty) {
-      return BroadcastFeedback(
+      final l = context.l10n;
+      return EchoEmptyState(
         key: const ValueKey('empty'),
         icon: _query.isEmpty ? Icons.podcasts_rounded : Icons.search_rounded,
-        _query.isEmpty
-            ? context.l10n.noPlayableEpisodes
-            : context.l10n.noMatchingEpisodes,
+        title: _query.isEmpty ? l.noPlayableEpisodes : l.noMatchingEpisodes,
+        action: _index > 0
+            ? l.previousPage
+            : _query.isEmpty
+            ? l.refreshEpisodes
+            : l.clearSearch,
+        onAction: () {
+          if (_index > 0) {
+            _load(page: _index - 1);
+          } else if (_query.isNotEmpty) {
+            _search.clear();
+            _searchFor('');
+          } else if (!_editing) {
+            unawaited(_refresh());
+          }
+        },
       );
     }
     return Column(
@@ -406,6 +425,7 @@ class _PodcastShowPageState extends State<PodcastShowPage> {
                     child: Swap(
                       resize: true,
                       alignment: Alignment.topCenter,
+                      key: ValueKey(_query),
                       child: _episodeList(snapshot, player),
                     ),
                   ),
