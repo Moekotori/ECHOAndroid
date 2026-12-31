@@ -61,8 +61,8 @@ class DeckController extends ChangeNotifier {
   int panelRow = 0;
 
   /// The library, and where the top-bar tabs point while it is open:
-  /// 0 the queue, 1 the albums tab, 2 the songs tab. A tab index alone is
-  /// not the view; [DeckLibrary.tab] is.
+  /// 0 the queue, 1 the albums tab. A tab index alone is not the view; the
+  /// state of [library] is.
   final library = DeckLibrary();
   int _librarySession = 0;
 
@@ -367,8 +367,7 @@ class DeckController extends ChangeNotifier {
     }
   }
 
-  /// Five seconds back or forward, wherever the selection stands on rows
-  /// that are not transport: the queue, the songs tab, an album's list.
+  /// Five seconds back or forward on the queue and on an album's list.
   void _scrub(DeckKey key) {
     if (!seekable || scrub != null) return;
     final from = _seekTarget ?? anchor.value!.position;
@@ -540,6 +539,7 @@ class DeckController extends ChangeNotifier {
   /// steps out of one album's song list back to the grid. The highlight
   /// lands on the tapped tab.
   void showTab(int index) {
+    if (panelOpen) closePanel();
     if (index == 0) {
       if (_albumOpen) {
         _albumOpen = false;
@@ -613,7 +613,10 @@ class DeckController extends ChangeNotifier {
     _reanchor();
     final total = library.albumsTotal;
     if (total == null || total <= 0) {
-      // An empty grid has no rows; ↑ still reaches the albums button.
+      // A failed grid reads again on any direction key; an empty one that
+      // is already in only asks for the page after it, as opening did.
+      // ↑ still reaches the albums button.
+      _fillLibrary();
       if (key == DeckKey.up) {
         focus = DeckFocus.top;
         top = DeckTop.albums;
@@ -657,11 +660,18 @@ class DeckController extends ChangeNotifier {
       case DeckKey.down:
         _reanchor();
         final page = library.albumSongs;
-        final total =
-            page?.state == DeckLibPageState.ready ? page!.rows.length : null;
+        final total = page?.state == DeckLibPageState.ready
+            ? page!.rows.length
+            : null;
         if (total == null || total <= 0) {
-          // A failed list reads again on the next key.
+          // A failed list reads again on the next key. A ready empty list
+          // still lets ↑ reach the albums button, like the empty grid.
           _fillLibrary();
+          if (total == 0 && key == DeckKey.up) {
+            focus = DeckFocus.top;
+            top = DeckTop.albums;
+            notifyListeners();
+          }
           return;
         }
         if (key == DeckKey.up && library.albumCursor == 0) {
@@ -715,12 +725,15 @@ class DeckController extends ChangeNotifier {
     final album = library.album;
     final song = library.albumSongAt(library.albumCursor);
     if (album == null || song == null || song.id.isEmpty) return;
+    final session = _librarySession;
     unawaited(
-      _command('playLibrary', {
-        'kind': 'album',
-        'albumId': album.id,
-        'trackId': song.id,
-      }, closeLibrary),
+      _command(
+        'playLibrary',
+        {'kind': 'album', 'albumId': album.id, 'trackId': song.id},
+        () {
+          if (session == _librarySession) closeLibrary();
+        },
+      ),
     );
   }
 
@@ -754,10 +767,7 @@ class DeckController extends ChangeNotifier {
   /// is never sent again, because its page is loading. An answer that
   /// outlives its look — a closed library, a replaced engine, a drilled
   /// album already left — is dropped.
-  Future<void> _libraryRequest(
-    String what,
-    Map<String, Object?> fields,
-  ) async {
+  Future<void> _libraryRequest(String what, Map<String, Object?> fields) async {
     final engine = _engine;
     if (_disposed || engine == null) return;
     final session = _librarySession;
@@ -779,9 +789,7 @@ class DeckController extends ChangeNotifier {
     }
     if (_disposed || engine != _engine || session != _librarySession) return;
     final ok =
-        reply != null &&
-        reply['requestId'] == request &&
-        reply['ok'] == true;
+        reply != null && reply['requestId'] == request && reply['ok'] == true;
     if (ok && reply['data'] is Map) {
       final data = reply['data'] as Map;
       // An album's own list echoes the album id: only its own album's
@@ -790,7 +798,8 @@ class DeckController extends ChangeNotifier {
           data['albumId'] == library.album?.id) {
         library.accept(what, data);
       }
-    } else {
+    } else if (what != 'libraryAlbumTracks' ||
+        fields['albumId'] == library.album?.id) {
       library.fail(what, fields);
     }
     notifyListeners();

@@ -14,9 +14,11 @@ import 'package:material_ui/material_ui.dart';
 final _bridge = duoBridge;
 
 /// A one-by-one PNG, so an artwork answer decodes into a real image.
-final _png = Uint8List.fromList(base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
-));
+final _png = Uint8List.fromList(
+  base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  ),
+);
 
 /// The grid row stride (cell plus the gap), for the re-anchor arithmetic.
 const _gridStride = 200.0;
@@ -55,7 +57,7 @@ Map<String, Object?> _anchor(int? current, {int seq = 1}) => {
 
 /// The lower screen as the device runs it: the production console on its
 /// own channel, with the host replaced by a recorder that answers library
-/// reads from a catalog of [albums] and [songs].
+/// reads from a catalog of [albums].
 class _Deck {
   _Deck(this.tester);
 
@@ -67,7 +69,6 @@ class _Deck {
   /// Offsets of the pages the host answers with a failure. Cleared by the
   /// test when the moment for the retry has come.
   final failAlbumPages = <int>{};
-  final failSongPages = <int>{};
   bool failAlbumTracks = false;
 
   /// What an artwork read answers with. Null says the album has no cover.
@@ -83,11 +84,16 @@ class _Deck {
   int holdOffset = 0;
   int? heldPageRequest;
 
+  /// While set, one album's track read waits on this instead of being
+  /// answered. Only [holdAlbumId] waits, so the album left for next loads.
+  Completer<Object?>? holdAlbumTracks;
+  String? holdAlbumId;
+  int? heldAlbumTracksRequest;
+
   /// While set, a command waits on this instead of being answered.
   Completer<Object?>? holdCommand;
 
   int albums = 0;
-  int songs = 0;
   int albumTrackCount = 8;
 
   /// A prefix for the album ids, so a test can own its covers while the
@@ -118,10 +124,16 @@ class _Deck {
         final offset = message['offset'];
         if (held != null &&
             offset == holdOffset &&
-            (message['what'] == 'libraryAlbums' ||
-                message['what'] == 'libraryTracks')) {
+            message['what'] == 'libraryAlbums') {
           heldPageRequest = message['requestId'] as int;
           return held.future;
+        }
+        final heldAlbum = holdAlbumTracks;
+        if (heldAlbum != null &&
+            message['what'] == 'libraryAlbumTracks' &&
+            message['albumId'] == holdAlbumId) {
+          heldAlbumTracksRequest = message['requestId'] as int;
+          return heldAlbum.future;
         }
         return _answer(message);
       }
@@ -143,24 +155,19 @@ class _Deck {
       case 'libraryAlbums':
         final offset = query['offset'] as int;
         if (failAlbumPages.contains(offset)) return _no(query);
-        return _page(query, offset, query['limit'] as int, (i) => {
-          'id': '${idPrefix}a$i',
-          'title': 'Album $i',
-          'artist': 'Artist ${i % 3}',
-          'trackCount': albumTrackCount,
-          if (i % 4 != 3) 'coverId': '${idPrefix}t$i',
-        }, albums);
-      case 'libraryTracks':
-        final offset = query['offset'] as int;
-        if (failSongPages.contains(offset)) return _no(query);
-        return _page(query, offset, query['limit'] as int, (i) => {
-          'id': '${idPrefix}s$i',
-          'title': 'Song $i',
-          'artist': 'Artist',
-          'album': 'Album ${i ~/ 10}',
-          'durationMs': 180000,
-          'favorite': false,
-        }, songs);
+        return _page(
+          query,
+          offset,
+          query['limit'] as int,
+          (i) => {
+            'id': '${idPrefix}a$i',
+            'title': 'Album $i',
+            'artist': 'Artist ${i % 3}',
+            'trackCount': albumTrackCount,
+            if (i % 4 != 3) 'coverId': '${idPrefix}t$i',
+          },
+          albums,
+        );
       case 'libraryAlbumTracks':
         if (failAlbumTracks) return _no(query);
         final albumId = query['albumId'] as String;
@@ -260,27 +267,6 @@ class _Deck {
     await settle();
   }
 
-  /// A queue made of the songs tab's own ids, so a row can be the current
-  /// track.
-  Future<void> loadSongQueue(int current, {int count = 10}) async {
-    await send({
-      'type': 'queueSnapshot',
-      'revision': 7,
-      'currentIndex': current,
-      'items': [
-        for (var index = 0; index < count; index++)
-          {
-            'id': 's$index',
-            'title': 'Track $index',
-            'artist': 'Artist',
-            'durationMs': 180000,
-          },
-      ],
-    });
-    await send(_anchor(current));
-    await settle();
-  }
-
   Future<void> output({
     String device = 'KA17',
     String mode = '独占',
@@ -307,12 +293,10 @@ class _Deck {
   Finder get chip => find.byKey(const ValueKey('duo-output-chip'));
   Finder get grid => find.byKey(const ValueKey('duo-lib-grid'));
   Finder albumCell(int index) => find.byKey(ValueKey('duo-lib-album-$index'));
-  Finder songRow(int index) => find.byKey(ValueKey('duo-lib-song-$index'));
   Finder albumSongRow(int index) =>
       find.byKey(ValueKey('duo-lib-album-song-$index'));
-  Finder tab(int index) => find.byKey(
-    ValueKey('duo-lib-tab-${['queue', 'albums', 'songs'][index]}'),
-  );
+  Finder tab(int index) =>
+      find.byKey(ValueKey('duo-lib-tab-${['queue', 'albums'][index]}'));
   Finder row(int index) => find.byKey(ValueKey('duo-queue-row-$index'));
 
   /// A cell or row that was never built (a grid only instantiates what the
@@ -322,7 +306,6 @@ class _Deck {
       tester.widget<Semantics>(finder).properties.selected == true;
 
   bool cellSelected(int index) => _selected(albumCell(index));
-  bool songSelected(int index) => _selected(songRow(index));
   bool albumSongSelected(int index) => _selected(albumSongRow(index));
   bool tabSelected(int index) => _selected(
     find.descendant(of: tab(index), matching: find.byType(Semantics)).first,
@@ -336,12 +319,6 @@ class _Deck {
   Iterable<Map> albumQueries([int? offset]) => queries.where(
     (m) =>
         m['what'] == 'libraryAlbums' &&
-        (offset == null || m['offset'] == offset),
-  );
-
-  Iterable<Map> songQueries([int? offset]) => queries.where(
-    (m) =>
-        m['what'] == 'libraryTracks' &&
         (offset == null || m['offset'] == offset),
   );
 
@@ -378,8 +355,10 @@ class _Bare {
   /// Everything the deck sent the host, `ready` excepted.
   final sent = <Map>[];
 
-  Map<String, Object?> Function(Map message) answer =
-      (message) => {'ok': true, 'requestId': message['requestId']};
+  Map<String, Object?> Function(Map message) answer = (message) => {
+    'ok': true,
+    'requestId': message['requestId'],
+  };
 
   Future<void> open() async {
     await deck.connect();
@@ -493,7 +472,11 @@ void main() {
     // Rows 0 to 3 are the first row: ↑ from there reaches the tabs.
     await ui.press('up', repeat: 2);
     expect(ui.cellSelected(0), isFalse);
-    expect(ui.tabSelected(1), isTrue, reason: 'The first row ↑ reaches the top bar');
+    expect(
+      ui.tabSelected(1),
+      isTrue,
+      reason: 'The first row ↑ reaches the top bar',
+    );
     expect(
       find.textContaining('切换按钮'),
       findsOneWidget,
@@ -505,78 +488,96 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('the top bar is one row: buttons move, the page follows, ends stop', (
-    tester,
-  ) async {
-    final ui = await _Deck.open(tester);
-    ui.albums = 26;
-    await ui.load();
-    expect(ui.library, findsNothing);
-    await ui.press('up'); // first queue row ↑ lands on the queue button
-    expect(ui.tabSelected(0), isTrue);
-    expect(ui.chipSelected(), isFalse, reason: 'Not straight to the chip');
-    expect(find.textContaining('进入队列'), findsOneWidget);
-    await ui.press('left'); // left end: stays
-    expect(ui.tabSelected(0), isTrue);
-    await ui.press('right'); // albums button: the grid page follows
-    await ui.settle();
-    expect(ui.tabSelected(1), isTrue);
-    expect(ui.grid, findsOneWidget);
-    expect(find.textContaining('进入专辑'), findsOneWidget);
-    await ui.press('right'); // output button: the album page stays under it
-    expect(ui.chipSelected(), isTrue);
-    expect(ui.grid, findsOneWidget, reason: 'The chip does not change the page');
-    await ui.press('right'); // right end: stays
-    expect(ui.chipSelected(), isTrue);
-    expect(find.textContaining('输出信息'), findsOneWidget);
-    await ui.press('down'); // enters the page under the chip
-    expect(ui.cellSelected(0), isTrue);
-    await ui.press('up'); // back onto the albums button
-    expect(ui.tabSelected(1), isTrue);
-    await ui.press('left'); // queue page shows, the keys stay on its button
-    expect(ui.library, findsNothing);
-    expect(ui.tabSelected(0), isTrue);
-    expect(ui.rowSelected(0), isFalse, reason: 'The keys stay on the top bar');
-    await ui.press('down'); // ↓ enters the queue list
-    expect(ui.rowSelected(0), isTrue);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'the top bar is one row: buttons move, the page follows, ends stop',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 26;
+      await ui.load();
+      expect(ui.library, findsNothing);
+      await ui.press('up'); // first queue row ↑ lands on the queue button
+      expect(ui.tabSelected(0), isTrue);
+      expect(ui.chipSelected(), isFalse, reason: 'Not straight to the chip');
+      expect(find.textContaining('进入队列'), findsOneWidget);
+      await ui.press('left'); // left end: stays
+      expect(ui.tabSelected(0), isTrue);
+      await ui.press('right'); // albums button: the grid page follows
+      await ui.settle();
+      expect(ui.tabSelected(1), isTrue);
+      expect(ui.grid, findsOneWidget);
+      expect(find.textContaining('进入专辑'), findsOneWidget);
+      await ui.press('right'); // output button: the album page stays under it
+      expect(ui.chipSelected(), isTrue);
+      expect(
+        ui.grid,
+        findsOneWidget,
+        reason: 'The chip does not change the page',
+      );
+      await ui.press('right'); // right end: stays
+      expect(ui.chipSelected(), isTrue);
+      expect(find.textContaining('输出信息'), findsOneWidget);
+      await ui.press('down'); // enters the page under the chip
+      expect(ui.cellSelected(0), isTrue);
+      await ui.press('up'); // back onto the albums button
+      expect(ui.tabSelected(1), isTrue);
+      await ui.press('left'); // queue page shows, the keys stay on its button
+      expect(ui.library, findsNothing);
+      expect(ui.tabSelected(0), isTrue);
+      expect(
+        ui.rowSelected(0),
+        isFalse,
+        reason: 'The keys stay on the top bar',
+      );
+      await ui.press('down'); // ↓ enters the queue list
+      expect(ui.rowSelected(0), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
-  testWidgets('an album list ↑ returns to the albums button and the chip keeps the page', (
-    tester,
-  ) async {
-    final ui = await _Deck.open(tester);
-    ui.albums = 8;
-    await ui.openLibrary();
-    await ui.press('A'); // drill into Album 0
-    await ui.settle();
-    expect(ui.albumSongRow(0), findsOneWidget);
-    await ui.press('up'); // first row ↑ -> albums button, list stays visible
-    expect(ui.tabSelected(1), isTrue);
-    expect(ui.albumSongRow(0), findsOneWidget, reason: 'The list stays under the button');
-    await ui.press('down'); // ↓ returns into the list where it stood
-    expect(ui.albumSongSelected(0), isTrue);
-    await ui.press('up');
-    await ui.press('right'); // output button
-    expect(ui.chipSelected(), isTrue);
-    expect(ui.albumSongRow(0), findsOneWidget, reason: 'The chip keeps the page');
-    await ui.press('A'); // opens the panel over it
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
-    await ui.press('B'); // closes the panel back onto the output button
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
-    expect(ui.chipSelected(), isTrue);
-    expect(ui.albumSongRow(0), findsOneWidget);
-    await ui.press('left');
-    expect(ui.tabSelected(1), isTrue);
-    await ui.press('B'); // B on a top button returns to the queue list
-    expect(ui.library, findsNothing);
-    expect(ui.rowSelected(0), isTrue);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'an album list ↑ returns to the albums button and the chip keeps the page',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 8;
+      await ui.openLibrary();
+      await ui.press('A'); // drill into Album 0
+      await ui.settle();
+      expect(ui.albumSongRow(0), findsOneWidget);
+      await ui.press('up'); // first row ↑ -> albums button, list stays visible
+      expect(ui.tabSelected(1), isTrue);
+      expect(
+        ui.albumSongRow(0),
+        findsOneWidget,
+        reason: 'The list stays under the button',
+      );
+      await ui.press('down'); // ↓ returns into the list where it stood
+      expect(ui.albumSongSelected(0), isTrue);
+      await ui.press('up');
+      await ui.press('right'); // output button
+      expect(ui.chipSelected(), isTrue);
+      expect(
+        ui.albumSongRow(0),
+        findsOneWidget,
+        reason: 'The chip keeps the page',
+      );
+      await ui.press('A'); // opens the panel over it
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
+      await ui.press('B'); // closes the panel back onto the output button
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
+      expect(ui.chipSelected(), isTrue);
+      expect(ui.albumSongRow(0), findsOneWidget);
+      await ui.press('left');
+      expect(ui.tabSelected(1), isTrue);
+      await ui.press('B'); // B on a top button returns to the queue list
+      expect(ui.library, findsNothing);
+      expect(ui.rowSelected(0), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('pages load around the cursor and never twice', (tester) async {
     final ui = await _Deck.open(tester);
@@ -606,7 +607,11 @@ void main() {
     await ui.settle();
     expect(ui.albumQueries(120), isEmpty);
     expect(ui.albumQueries(60), hasLength(1));
-    expect(ui.cellSelected(57), isTrue, reason: 'A page in flight is not a cell to land on');
+    expect(
+      ui.cellSelected(57),
+      isTrue,
+      reason: 'A page in flight is not a cell to land on',
+    );
 
     // The hold lets go: page 1 lands, and the cell under the cursor is real.
     ui.holdPage!.complete({
@@ -635,7 +640,11 @@ void main() {
     // steps land on 121, whose page was prefetched and ready.
     await ui.press('down', repeat: 15);
     await ui.settle();
-    expect(ui.albumQueries(120), hasLength(1), reason: 'Page 2 reads as the cursor nears');
+    expect(
+      ui.albumQueries(120),
+      hasLength(1),
+      reason: 'Page 2 reads as the cursor nears',
+    );
     expect(ui.albumQueries(60), hasLength(1), reason: 'Never resent');
     expect(ui.cellSelected(121), isTrue);
     expect(find.text('Album 120'), findsOneWidget);
@@ -709,11 +718,7 @@ void main() {
     await ui.press('down');
     expect(ui.albumSongSelected(1), isTrue);
     await ui.press('B');
-    expect(
-      ui.albumCell(2),
-      findsOneWidget,
-      reason: 'B is back on the grid',
-    );
+    expect(ui.albumCell(2), findsOneWidget, reason: 'B is back on the grid');
     expect(
       ui.cellSelected(2),
       isTrue,
@@ -728,41 +733,36 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-    'the album list seeks with ←→ and plays with the album payload',
-    (tester) async {
-      final ui = await _Deck.open(tester);
-      ui.albums = 8;
-      await ui.openLibrary();
-      await ui.press('right', repeat: 1);
-      await ui.press('A');
-      await ui.settle();
-      await ui.press('down');
+  testWidgets('the album list seeks with ←→ and plays with the album payload', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    await ui.openLibrary();
+    await ui.press('right', repeat: 1);
+    await ui.press('A');
+    await ui.settle();
+    await ui.press('down');
 
-      await ui.press('left');
-      await ui.settle();
-      expect(
-        ui.commands.where((m) => m['action'] == 'seek'),
-        hasLength(1),
-        reason: '← on a song list scrubs',
-      );
+    await ui.press('left');
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'seek'),
+      hasLength(1),
+      reason: '← on a song list scrubs',
+    );
 
-      await ui.press('A');
-      await ui.settle();
-      expect(ui.lastCommand['action'], 'playLibrary');
-      expect(ui.lastCommand['kind'], 'album');
-      expect(ui.lastCommand['albumId'], 'a2');
-      expect(ui.lastCommand['trackId'], 'a2-t1');
-      expect(
-        ui.library,
-        findsNothing,
-        reason: 'A pick closes the library',
-      );
-      expect(ui.rowSelected(0), isTrue);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    await ui.press('A');
+    await ui.settle();
+    expect(ui.lastCommand['action'], 'playLibrary');
+    expect(ui.lastCommand['kind'], 'album');
+    expect(ui.lastCommand['albumId'], 'a2');
+    expect(ui.lastCommand['trackId'], 'a2-t1');
+    expect(ui.library, findsNothing, reason: 'A pick closes the library');
+    expect(ui.rowSelected(0), isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('a pick that fails with libraryChanged stays and refreshes', (
     tester,
@@ -773,12 +773,11 @@ void main() {
     await ui.press('right', repeat: 1);
     await ui.press('A');
     await ui.settle();
-    ui.commandReply =
-        (command) => {
-          'ok': false,
-          'requestId': command['requestId'],
-          'error': 'libraryChanged',
-        };
+    ui.commandReply = (command) => {
+      'ok': false,
+      'requestId': command['requestId'],
+      'error': 'libraryChanged',
+    };
     await ui.press('A');
     await ui.settle();
 
@@ -799,7 +798,6 @@ void main() {
   ) async {
     final ui = await _Deck.open(tester);
     ui.albums = 8;
-    ui.songs = 100;
     await ui.openLibrary();
 
     await tester.tap(ui.albumCell(1));
@@ -824,7 +822,11 @@ void main() {
     expect(ui.albumSongRow(0), findsOneWidget);
     await tester.tap(ui.tab(1));
     await ui.settle();
-    expect(ui.grid, findsOneWidget, reason: 'The albums tab returns to the grid');
+    expect(
+      ui.grid,
+      findsOneWidget,
+      reason: 'The albums tab returns to the grid',
+    );
     expect(ui.tabSelected(1), isTrue);
     // The queue tab closes the page and lands on its button.
     await tester.tap(ui.tab(0));
@@ -844,12 +846,17 @@ void main() {
     await ui.settle();
 
     final origin = tester.getTopLeft(ui.grid);
-    await tester.dragFrom(origin + const Offset(300, 220), const Offset(0, -500));
+    await tester.dragFrom(
+      origin + const Offset(300, 220),
+      const Offset(0, -500),
+    );
     await tester.pumpAndSettle();
 
-    final position = tester.state<ScrollableState>(
-      find.descendant(of: ui.grid, matching: find.byType(Scrollable)),
-    ).position;
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: ui.grid, matching: find.byType(Scrollable)),
+        )
+        .position;
     final firstRow = (position.pixels / _gridStride).ceil();
     expect(firstRow, greaterThan(0), reason: 'The drag moved the grid');
 
@@ -901,45 +908,50 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('the panel over the album page returns to the output button with the page intact', (
-    tester,
-  ) async {
-    final ui = await _Deck.open(tester);
-    ui.albums = 4;
-    await ui.load();
-    await ui.output();
-    await ui.openLibrary(); // album grid, keys in the grid
-    await ui.press('up'); // albums button
-    await ui.press('right'); // output button; the grid stays
-    expect(ui.chipSelected(), isTrue);
-    expect(ui.grid, findsOneWidget);
-    await ui.press('A'); // the panel opens over it
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
-    expect(ui.library, findsNothing, reason: 'The panel covers the page');
+  testWidgets(
+    'the panel over the album page returns to the output button with the page intact',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 4;
+      await ui.load();
+      await ui.output();
+      await ui.openLibrary(); // album grid, keys in the grid
+      await ui.press('up'); // albums button
+      await ui.press('right'); // output button; the grid stays
+      expect(ui.chipSelected(), isTrue);
+      expect(ui.grid, findsOneWidget);
+      await ui.press('A'); // the panel opens over it
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
+      expect(ui.library, findsNothing, reason: 'The panel covers the page');
 
-    // Y closes the panel and opens the album page fresh on the grid.
-    await ui.press('Y');
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
-    expect(ui.grid, findsOneWidget);
-    expect(ui.cellSelected(0), isTrue, reason: 'Y lands inside the grid');
+      // Y closes the panel and opens the album page fresh on the grid.
+      await ui.press('Y');
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
+      expect(ui.grid, findsOneWidget);
+      expect(ui.cellSelected(0), isTrue, reason: 'Y lands inside the grid');
 
-    // Grid -> albums button -> output button -> panel; B closes the panel
-    // onto the output button and the page underneath is still there.
-    await ui.press('up');
-    await ui.press('right');
-    await ui.press('A');
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
-    await ui.press('B');
-    await ui.settle();
-    expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
-    expect(ui.chipSelected(), isTrue, reason: 'Closing returns to the output button');
-    expect(ui.grid, findsOneWidget, reason: 'The album page was kept');
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      // Grid -> albums button -> output button -> panel; B closes the panel
+      // onto the output button and the page underneath is still there.
+      await ui.press('up');
+      await ui.press('right');
+      await ui.press('A');
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
+      await ui.press('B');
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
+      expect(
+        ui.chipSelected(),
+        isTrue,
+        reason: 'Closing returns to the output button',
+      );
+      expect(ui.grid, findsOneWidget, reason: 'The album page was kept');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('a replaced engine forgets the library and lands on the queue', (
     tester,
@@ -1001,9 +1013,7 @@ void main() {
 
     // An artwork read carries the size and stays quiet in the host log.
     await host.deck.loadArtwork('t1', 320);
-    final art = host.queries
-        .where((m) => m['what'] == 'libraryArtwork')
-        .single;
+    final art = host.queries.where((m) => m['what'] == 'libraryArtwork').single;
     expect(art['trackId'], 't1');
     expect(art['size'], 320);
     expect(art['poll'], true, reason: 'The host does not log artwork');
@@ -1025,7 +1035,10 @@ void main() {
     final asked = ui.artworkReads.map((m) => m['trackId']).toSet();
     expect(asked.contains('art-t0'), isTrue);
     expect(asked.contains('art-t3'), isFalse, reason: 'No id, no read');
-    expect(ui.artworkReads.where((m) => m['trackId'] == 'art-t0'), hasLength(1));
+    expect(
+      ui.artworkReads.where((m) => m['trackId'] == 'art-t0'),
+      hasLength(1),
+    );
     expect(ui.artworkReads.every((m) => m['size'] == 320), isTrue);
 
     // Moving the selection builds no new cells: nothing new is asked.
@@ -1108,4 +1121,232 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a timed-out grid reads again on any arrow key', (tester) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    ui.holdOffset = 0;
+    ui.holdPage = Completer<Object?>();
+    await ui.openLibrary();
+    await tester.pump(const Duration(seconds: 4));
+    await ui.settle();
+    expect(ui.albumQueries(0), hasLength(1));
+    expect(find.text('读取失败'), findsOneWidget);
+
+    await ui.press('down');
+    await ui.settle();
+    expect(
+      ui.albumQueries(0),
+      hasLength(2),
+      reason: 'A failed grid reads again on a direction key, not only ↑',
+    );
+    // Let the retry time out too, so no timer outlives the test.
+    await tester.pump(const Duration(seconds: 4));
+    await ui.settle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'the albums tab tapped from the panel closes it and stops its poll',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 4;
+      await ui.load();
+      await tester.tap(ui.chip);
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
+      final polls = ui.queries.where((m) => m['what'] == 'signalPath').length;
+
+      await tester.tap(ui.tab(1));
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsNothing);
+      expect(ui.grid, findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await ui.settle();
+      expect(
+        ui.queries.where((m) => m['what'] == 'signalPath'),
+        hasLength(polls),
+        reason: 'The panel poll stopped when the tab closed the panel',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('a late album list failure does not clobber the album now open', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    ui.holdAlbumId = 'a0';
+    ui.holdAlbumTracks = Completer<Object?>();
+    await ui.openLibrary();
+    await ui.press('A'); // into album 0, its list waits
+    await ui.settle();
+    await ui.press('B'); // back to the grid
+    await ui.press('right');
+    await ui.press('A'); // into album 1, its list answers
+    await ui.settle();
+    expect(ui.albumSongRow(0), findsOneWidget);
+    expect(
+      find.descendant(of: ui.albumSongRow(0), matching: find.text('Track 0')),
+      findsOneWidget,
+    );
+
+    // Album 0's read times out after album 1 is on screen.
+    await tester.pump(const Duration(seconds: 4));
+    await ui.settle();
+    expect(find.text('读取失败'), findsNothing);
+    expect(ui.albumSongRow(0), findsOneWidget, reason: 'Album 1 stays');
+    expect(
+      find.descendant(of: ui.albumSongRow(0), matching: find.text('Track 0')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a pick that lands after leaving the album does not close a reopened library',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 8;
+      await ui.openLibrary();
+      await ui.press('A');
+      await ui.settle();
+      expect(ui.albumSongRow(0), findsOneWidget);
+
+      final held = Completer<Object?>();
+      ui.holdCommand = held;
+      await ui.press('A'); // play, reply waits
+      await ui.settle();
+      final pick = ui.lastCommand;
+      expect(pick['action'], 'playLibrary');
+
+      await ui.press('Y'); // close
+      await ui.press('Y'); // reopen
+      await ui.settle();
+      expect(ui.library, findsOneWidget);
+      expect(ui.grid, findsOneWidget);
+
+      held.complete({'ok': true, 'requestId': pick['requestId']});
+      ui.holdCommand = null;
+      await ui.settle();
+      expect(ui.library, findsOneWidget, reason: 'The late pick stays out');
+      expect(ui.grid, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('an empty album list ↑ returns to the albums button', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    ui.albumTrackCount = 0;
+    await ui.openLibrary();
+    await ui.press('A');
+    await ui.settle();
+    expect(find.text('曲库为空'), findsOneWidget);
+
+    await ui.press('up');
+    expect(ui.tabSelected(1), isTrue, reason: '↑ reaches the albums button');
+    expect(ui.library, findsOneWidget, reason: 'The empty list stays open');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'Y on the output button opens the library and lands in the grid',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 4;
+      await ui.load();
+      // The chip opens the panel; B closes it onto the chip with no album page
+      // underneath.
+      await tester.tap(ui.chip);
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-output-panel')), findsOneWidget);
+      await ui.press('B');
+      await ui.settle();
+      expect(ui.chipSelected(), isTrue);
+      expect(ui.library, findsNothing);
+
+      await ui.press('Y');
+      await ui.settle();
+      expect(ui.library, findsOneWidget);
+      expect(ui.grid, findsOneWidget);
+      expect(ui.cellSelected(0), isTrue, reason: 'Y lands inside the grid');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'B in the cover grid closes onto the queue with the selection kept',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 8;
+      await ui.load();
+      await ui.press('down');
+      await ui.press('down');
+      expect(ui.rowSelected(2), isTrue);
+
+      await ui.press('Y');
+      await ui.settle();
+      await ui.press('right');
+      expect(ui.cellSelected(1), isTrue);
+
+      await ui.press('B');
+      await ui.settle();
+      expect(ui.library, findsNothing);
+      expect(
+        ui.rowSelected(2),
+        isTrue,
+        reason: 'The queue selection did not move',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'A on the albums button enters the grid without moving the cursor',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      ui.albums = 8;
+      await ui.openLibrary();
+      await ui.press('right', repeat: 1);
+      expect(ui.cellSelected(2), isTrue);
+      await ui.press('up');
+      expect(ui.tabSelected(1), isTrue);
+
+      await ui.press('A');
+      expect(ui.grid, findsOneWidget);
+      expect(
+        ui.cellSelected(2),
+        isTrue,
+        reason: 'A enters the grid on the same cell',
+      );
+
+      // In an album's list the same key keeps the album level and its cursor.
+      await ui.press('A');
+      await ui.settle();
+      await ui.press('down');
+      expect(ui.albumSongSelected(1), isTrue);
+      await ui.press('up');
+      await ui.press('up');
+      expect(ui.tabSelected(1), isTrue);
+      await ui.press('A');
+      expect(
+        ui.albumSongRow(0),
+        findsOneWidget,
+        reason: 'The album level is kept',
+      );
+      expect(ui.albumSongSelected(0), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
