@@ -23,6 +23,7 @@ class DuoSession extends ChangeNotifier {
     required this.outputInfo,
     required this.signalPath,
     required this.l10n,
+    this.usbDiagnostics,
   }) {
     duoBridge.setMessageHandler(_receive);
     output.addListener(_outputChanged);
@@ -43,6 +44,10 @@ class DuoSession extends ChangeNotifier {
   final OutputInfo? Function() outputInfo;
   final SignalPath? Function() signalPath;
   final AppLocalizations? Function() l10n;
+
+  /// Raw USB diagnostics for the deck's diagnostics page, straight from
+  /// native. Null once the shell is unmounted; the deck lays the map out.
+  final Future<Map<String, Object?>>? Function()? usbDiagnostics;
   static const _queue = LocalPlaybackQueue();
   bool _available = false;
   bool _disposed = false;
@@ -295,7 +300,7 @@ class DuoSession extends ChangeNotifier {
 
   /// Answers a read-only `query`. Shares the request counter with playback
   /// commands, so a replayed or out-of-order request is refused the same way.
-  Map<String, Object?> _answer(Map request) {
+  Future<Map<String, Object?>> _answer(Map request) async {
     final id = request['engineId'];
     Map<String, Object?> reply(Object? data, [String? error]) => {
       'requestId': request['requestId'],
@@ -304,15 +309,24 @@ class DuoSession extends ChangeNotifier {
       'data': data,
     };
     if (!active || id != _engine || !isLocal()) return reply(null, 'stale');
-    if (request['what'] != 'signalPath') return reply(null, 'unsupported');
     try {
-      final path = signalPath();
-      // No track loaded is a normal answer, not a failure.
-      if (path == null) return reply(null);
-      final strings = l10n();
-      return strings == null
-          ? reply(null, 'failed')
-          : reply(_pathMap(path, strings));
+      switch (request['what']) {
+        case 'signalPath':
+          final path = signalPath();
+          // No track loaded is a normal answer, not a failure.
+          if (path == null) return reply(null);
+          final strings = l10n();
+          return strings == null
+              ? reply(null, 'failed')
+              : reply(_pathMap(path, strings));
+        case 'usbDiagnostics':
+          // The raw native map goes over unchanged, empty or partial
+          // included: it is a state, not a failure.
+          final read = usbDiagnostics;
+          return read == null ? reply(null, 'failed') : reply(await read());
+        default:
+          return reply(null, 'unsupported');
+      }
     } catch (_) {
       // Diagnostics must never break the bridge; the deck retries on its own.
       return reply(null, 'failed');

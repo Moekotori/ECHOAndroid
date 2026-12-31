@@ -56,6 +56,10 @@ Map<String, Object?> _state({
   'bitDepth': bitDepth,
 };
 
+/// A reply's `data` the caller never mentioned, so an explicit null keeps
+/// its meaning of "an empty answer".
+const _unset = Object();
+
 /// 双屏输出面板：主引擎一侧推送输出摘要、应答只读 `query`（文件前半），下屏一侧
 /// 管焦点、芯片、面板与每秒轮询（后半，`_Deck`）。最后一条把两侧接到一起。
 void main() {
@@ -355,6 +359,86 @@ void main() {
   });
 
   testWidgets(
+    'usb diagnostics go over as native reported them; a failing read is said the same way',
+    (tester) async {
+      final rig = await _Rig.open(tester);
+      rig.usbAnswer = _deckUsb;
+      final reply =
+          await rig.send({
+                'type': 'query',
+                'requestId': 1,
+                'what': 'usbDiagnostics',
+              })
+              as Map;
+      expect(reply['ok'], isTrue);
+      expect(reply['error'], isNull);
+      expect(reply['data'], _deckUsb, reason: 'The raw map, nothing reshaped');
+      expect(rig.calls.map((call) => call.method), contains('usbDiagnostics'));
+
+      // Nothing connected is an empty answer, not a failure.
+      rig.usbAnswer = null;
+      final empty =
+          await rig.send({
+                'type': 'query',
+                'requestId': 2,
+                'what': 'usbDiagnostics',
+              })
+              as Map;
+      expect(empty['ok'], isTrue);
+      expect(empty['data'], <String, Object?>{});
+
+      // Native throwing is a failed read, and it uses its id up.
+      rig.failUsb = true;
+      final failed =
+          await rig.send({
+                'type': 'query',
+                'requestId': 3,
+                'what': 'usbDiagnostics',
+              })
+              as Map;
+      expect(failed, {
+        'requestId': 3,
+        'ok': false,
+        'error': 'failed',
+        'data': null,
+      });
+      rig.failUsb = false;
+      final replay =
+          await rig.send({
+                'type': 'query',
+                'requestId': 3,
+                'what': 'usbDiagnostics',
+              })
+              as Map;
+      expect(replay['error'], 'stale');
+
+      // A held command cannot delay the read either.
+      rig.usbAnswer = _deckUsb;
+      rig.holdToggle = Completer<void>();
+      Object? commandReply, readReply;
+      unawaited(
+        rig
+            .send({'type': 'command', 'requestId': 4, 'action': 'toggle'})
+            .then((value) => commandReply = value),
+      );
+      await tester.pump();
+      expect(commandReply, isNull);
+      unawaited(
+        rig
+            .send({'type': 'query', 'requestId': 5, 'what': 'usbDiagnostics'})
+            .then((value) => readReply = value),
+      );
+      await tester.pump();
+      expect((readReply as Map)['ok'], isTrue);
+      expect(((readReply as Map)['data'] as Map)['device'], 'HiBy FC4');
+      expect(commandReply, isNull, reason: 'The command is still out');
+      rig.holdToggle!.complete();
+      await tester.pump();
+      expect((commandReply as Map)['ok'], isTrue);
+    },
+  );
+
+  testWidgets(
     'setExclusive reaches the playback channel only as a fresh bool from the current deck',
     (tester) async {
       final rig = await _Rig.open(tester);
@@ -615,10 +699,23 @@ void main() {
       expect(ui.tabSelected(DeckPage.signalPath), isTrue);
 
       await ui.press('right');
+      await ui.settle();
       expect(ui.tabSelected(DeckPage.usbDiagnostics), isTrue);
-      expect(find.text('此版本暂不提供 USB 诊断'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 3));
-      expect(ui.queries, hasLength(1), reason: 'Nothing to read on this page');
+      expect(find.text('HiBy FC4'), findsOneWidget);
+      expect(
+        ui.usbSelected(0),
+        isTrue,
+        reason: 'A page opens on its first row',
+      );
+      expect(ui.queries.last['what'], 'usbDiagnostics');
+      expect(
+        ui.queries.last.containsKey('poll'),
+        isFalse,
+        reason: 'The first read answers the key',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(ui.queries.last['poll'], isTrue);
+      expect(ui.queries, hasLength(3));
       await ui.press('right');
       expect(
         ui.tabSelected(DeckPage.usbDiagnostics),
@@ -633,6 +730,16 @@ void main() {
         ui.stageSelected(0),
         isTrue,
         reason: 'A page opens on its first row',
+      );
+      final usb = ui.queries.where(
+        (query) => query['what'] == 'usbDiagnostics',
+      );
+      expect(usb, hasLength(2));
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        ui.queries.where((query) => query['what'] == 'usbDiagnostics'),
+        hasLength(2),
+        reason: 'Leaving the page stopped its poll',
       );
 
       await ui.press('down', repeat: 2);
@@ -660,15 +767,297 @@ void main() {
       // The poll is marked, and reads and commands draw from one counter.
       await tester.pump(const Duration(seconds: 1));
       expect(ui.queries.last['poll'], isTrue);
-      expect(ui.queries.last['requestId'], 3);
+      expect(ui.queries.last['requestId'], 6);
       await ui.press('X');
       expect(ui.commands.last['action'], 'toggle');
       await tester.pump(const Duration(seconds: 1));
+      expect(ui.ids, [1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'B folds a row back first, and closes the panel once nothing is folded',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      await ui.output();
+      await ui.load();
+      await tester.tap(ui.chip);
+      await ui.settle();
+
+      // The signal path folds its stage first.
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('44.1 kHz'), findsOneWidget);
+      await ui.press('B');
+      expect(ui.panel, findsOneWidget);
+      expect(find.text('44.1 kHz'), findsNothing);
+      await ui.press('B');
+      expect(ui.panel, findsNothing);
+      expect(
+        ui.rowSelected(0),
+        isTrue,
+        reason: 'Touch opened the panel from the queue',
+      );
+
+      // The diagnostics page folds its row first, too.
+      await ui.press('up');
+      await ui.press('A');
+      await ui.settle();
+      expect(ui.panel, findsOneWidget, reason: 'A on the chip opens the panel');
+      await ui.press('right');
+      await ui.settle();
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('类别／接口数／流接口数'), findsOneWidget);
+      await ui.press('B');
+      expect(ui.panel, findsOneWidget);
+      expect(find.text('类别／接口数／流接口数'), findsNothing);
+      await ui.press('B');
+      expect(ui.panel, findsNothing);
+      expect(
+        ui.chipSelected,
+        isTrue,
+        reason: 'It closes onto where it was opened',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'the diagnostics page shows its fixed rows: ↑↓ stay inside, A and a tap fold a row',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      await ui.output();
+      await ui.load();
+      await tester.tap(ui.chip);
+      await ui.settle();
+      await ui.press('right');
+      await ui.settle();
+      expect(find.text('HiBy FC4'), findsOneWidget);
+      expect(find.text('2AB6:0100'), findsOneWidget);
+
+      await ui.press('down', repeat: 8);
+      await ui.settle();
+      expect(ui.usbSelected(6), isTrue);
+      await ui.press('down');
+      expect(ui.usbSelected(6), isTrue, reason: 'Clamped at the last row');
+      ui.expectUsbVisible(6);
+      await ui.press('up', repeat: 8);
+      expect(ui.usbSelected(0), isTrue, reason: 'Clamped at the first row');
+
+      // The device row: interfaces and the descriptor's errors.
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('类别／接口数／流接口数'), findsOneWidget);
+      expect(find.text('2 / 3 / 1'), findsOneWidget);
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('类别／接口数／流接口数'), findsNothing);
+
+      // The rates native supports, and the one the deck asked for.
+      await ui.press('down', repeat: 1);
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('96 kHz'), findsOneWidget);
+      expect(find.text('44100, 48000, 96000, 192000'), findsOneWidget);
+      expect(find.text('16, 24'), findsOneWidget);
+      await ui.press('down');
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('async-feedback'), findsOneWidget);
+      expect(
+        find.text('explicit feedback endpoint / readback verified'),
+        findsOneWidget,
+      );
+      await ui.press('down', repeat: 1);
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('96 kHz / 8 B/frame'), findsOneWidget);
+      expect(find.text('3 / 1'), findsOneWidget);
+      expect(find.text('0 s'), findsOneWidget);
+      await ui.press('down');
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('0 / 0'), findsWidgets);
+      ui.expectUsbVisible(6);
+
+      // Fold back and take the selection home, so the rows are on screen.
+      await ui.press('A');
+      await ui.press('up', repeat: 6);
+      await ui.settle();
+
+      // A tap selects a row and folds it, like a stage.
+      await tester.tap(ui.usbRow(2));
+      await ui.settle();
+      expect(ui.usbSelected(2), isTrue);
+      expect(find.text('44100, 48000, 96000, 192000'), findsNothing);
+      await tester.tap(ui.usbRow(2));
+      await ui.settle();
+      expect(find.text('44100, 48000, 96000, 192000'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'the diagnostics poll moves the values in place, keeps the fold, and a failed read is said inline',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      await ui.output();
+      await ui.load();
+      await tester.tap(ui.chip);
+      await ui.settle();
+      await ui.press('right');
+      await ui.settle();
+      expect(find.text('3560 / 3400 / 3840'), findsOneWidget);
+
+      // The next poll reports a later sample of the same session.
+      var sample = 0;
+      ui.answer = (query) {
+        sample++;
+        return ui.reply(
+          query,
+          data: _deckUsbSample(
+            queued: 3560 + sample * 40,
+            minQueued: 3400 + sample * 40,
+            ageMs: sample * 1000,
+          ),
+        );
+      };
+      await tester.pump(const Duration(seconds: 1));
+      await ui.settle();
+      expect(find.text('3600 / 3440 / 3840'), findsOneWidget);
+
+      // The fold and the selection survive the refresh.
+      await ui.press('A');
+      await ui.settle();
+      expect(find.text('类别／接口数／流接口数'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      await ui.settle();
+      expect(find.text('3640 / 3480 / 3840'), findsOneWidget);
+      expect(find.text('类别／接口数／流接口数'), findsOneWidget);
+      expect(ui.usbSelected(0), isTrue);
+
+      // A failed read is said inline, and the last good answer stays.
+      ui.answer = (query) => ui.reply(query, ok: false, error: 'failed');
+      await tester.pump(const Duration(seconds: 1));
+      await ui.settle();
+      expect(find.text('读取失败，正在重试'), findsOneWidget);
+      expect(find.text('HiBy FC4'), findsOneWidget);
+      expect(find.text('3640 / 3480 / 3840'), findsOneWidget);
+
+      // It recovers by itself.
+      ui.answer = null;
+      await tester.pump(const Duration(seconds: 1));
+      await ui.settle();
+      expect(find.text('读取失败，正在重试'), findsNothing);
+      expect(find.text('3560 / 3400 / 3840'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'without a DAC the page asks for one, and a later answer fills the rows in',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      await ui.output();
+      await ui.load();
+      ui.answer = (query) => ui.reply(
+        query,
+        data: query['what'] == 'usbDiagnostics' ? <String, Object?>{} : null,
+      );
+      await tester.tap(ui.chip);
+      await ui.settle();
+      await ui.press('right');
+      await ui.settle();
+      expect(find.text('请先连接 USB DAC'), findsOneWidget);
+      expect(ui.messages.last['what'], 'usbDiagnostics');
+      await ui.press('down', repeat: 2);
+      await ui.press('up');
+      expect(
+        find.byKey(const ValueKey('duo-panel-usb-device')),
+        findsNothing,
+        reason: 'There are no rows to move in',
+      );
+
+      // Plugged in: the next poll fills the page in, on the first row.
+      ui.answer = (query) => ui.reply(query, data: _deckUsb);
+      await tester.pump(const Duration(seconds: 1));
+      await ui.settle();
+      expect(find.text('HiBy FC4'), findsOneWidget);
+      expect(ui.usbSelected(0), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'X, L1 and R1 reach the transport from the diagnostics page too',
+    (tester) async {
+      final ui = await _Deck.open(tester);
+      await ui.output();
+      await ui.load(playing: false);
+      await tester.tap(ui.chip);
+      await ui.settle();
+      await ui.press('right');
+      await ui.settle();
+      await ui.press('X');
+      await ui.press('L1');
+      await ui.press('R1');
+      expect(ui.commands.map((command) => command['action']), [
+        'toggle',
+        'previous',
+        'next',
+      ]);
+      expect(ui.panel, findsOneWidget);
+      expect(ui.usbSelected(0), isTrue);
+      // Reads and commands draw from one counter.
       expect(ui.ids, [1, 2, 3, 4, 5]);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('an answer to a page that is no longer shown is dropped', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.output();
+    await ui.load();
+    await tester.tap(ui.chip);
+    await ui.settle();
+    await ui.press('right');
+    await ui.settle();
+    expect(find.text('HiBy FC4'), findsOneWidget);
+    ui.holdUsb = Completer<Object?>();
+    await tester.pump(const Duration(seconds: 1));
+    expect(ui.queries, hasLength(3));
+    final held = ui.queries.last;
+    expect(held['what'], 'usbDiagnostics');
+
+    // The page moves on; the stuck answer belongs to it no longer. Only the
+    // diagnostics read is held, so the signal path reads as usual.
+    await ui.press('left');
+    await ui.settle();
+    expect(find.text('Bit-Perfect'), findsOneWidget);
+    ui.holdUsb!.complete(ui.reply(held));
+    await ui.settle();
+    expect(find.text('Bit-Perfect'), findsOneWidget);
+    expect(find.text('HiBy FC4'), findsNothing);
+    expect(
+      find.text('读取失败，正在重试'),
+      findsNothing,
+      reason: 'A dropped answer changes nothing, let alone fails a read',
+    );
+    expect(find.byKey(const ValueKey('duo-panel-usb-device')), findsNothing);
+    expect(ui.tabSelected(DeckPage.signalPath), isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'X, L1 and R1 work with the panel open; ←→ seek again once it is closed',
@@ -1337,6 +1726,81 @@ const _deckPath = {
   ],
 };
 
+/// One native diagnostics answer, the way `MobileAudioSettings` fills it in
+/// for a connected DAC inside an exclusive session.
+const _deckUsb = <String, Object?>{
+  'device': 'HiBy FC4',
+  'vendorId': 10934,
+  'productId': 256,
+  'transport': 'usbExclusive',
+  'audioClass': '2',
+  'interfaceCount': 3,
+  'streamingInterfaceCount': 1,
+  'isochronous': true,
+  'feedback': true,
+  'endpointSummary': 'async out, feedback in',
+  'descriptorError': null,
+  'requestError': null,
+  'supportedRates': [44100, 48000, 96000, 192000],
+  'supportedDepths': [16, 24],
+  'supportedChannels': [2],
+  'requestedRate': 96000,
+  'bitPerfect': 'active',
+  'volume': <String, Object?>{
+    'requested': 'hardware',
+    'effective': 'hardware',
+    'hardwareDb': -32.0,
+    'readbackVerified': true,
+    'checked': true,
+    'handoff': false,
+    'reason': null,
+    'closed': false,
+  },
+  'rules': [
+    {
+      'id': 'async-feedback',
+      'reason': 'explicit feedback endpoint',
+      'verification': 'readback verified',
+    },
+  ],
+  'transfer': <String, Object?>{
+    'queuedFrames': 3560,
+    'minQueuedFrames': 3400,
+    'capacityFrames': 3840,
+    'sampleRateHz': 96000,
+    'bytesPerFrame': 8,
+    'audioUrbs': 3,
+    'feedbackUrbs': 1,
+    'audioPacketErrors': 0,
+    'feedbackPacketErrors': 0,
+    'submitFailures': 0,
+    'reapFailures': 0,
+    'supplyGapCount': 0,
+    'supplyGapFrames': 0,
+    'invalidFeedbackCount': 0,
+    'lastErrorSource': null,
+    'lastErrorCode': null,
+    'fatal': false,
+    'closed': false,
+    'ageMs': 120,
+  },
+};
+
+/// A later answer: the transfer queue moved on while the page stayed open.
+Map<String, Object?> _deckUsbSample({
+  int queued = 3560,
+  int minQueued = 3400,
+  int ageMs = 120,
+}) {
+  final next = Map<String, Object?>.from(_deckUsb);
+  final transfer = Map<String, Object?>.from(_deckUsb['transfer'] as Map);
+  transfer['queuedFrames'] = queued;
+  transfer['minQueuedFrames'] = minQueued;
+  transfer['ageMs'] = ageMs;
+  next['transfer'] = transfer;
+  return next;
+}
+
 Map<String, Object?> _deckQueue(int? current, {int count = 3}) => {
   'type': 'queueSnapshot',
   'revision': 7,
@@ -1397,6 +1861,9 @@ class _Deck {
   /// While set, a read waits on this instead of being answered.
   Completer<Object?>? hold;
 
+  /// Same, for the diagnostics reads only.
+  Completer<Object?>? holdUsb;
+
   /// While set, a command waits on this instead of being answered.
   Completer<Object?>? holdCommand;
 
@@ -1420,6 +1887,10 @@ class _Deck {
         final held = hold;
         // Returned by itself: a future inside a chain of `??` is not awaited.
         if (held != null) return held.future;
+        final heldUsb = holdUsb;
+        if (heldUsb != null && message['what'] == 'usbDiagnostics') {
+          return heldUsb.future;
+        }
         return answer?.call(message) ?? reply(message);
       }
       final held = holdCommand;
@@ -1437,14 +1908,17 @@ class _Deck {
 
   Map<String, Object?> reply(
     Map query, {
-    Object? data = _deckPath,
+    Object? data = _unset,
     bool ok = true,
     String? error,
   }) => {
     'requestId': query['requestId'],
     'ok': ok,
     'error': error,
-    'data': data,
+    // Diagnostics default to their own answer; the path to its.
+    'data': identical(data, _unset)
+        ? (query['what'] == 'usbDiagnostics' ? _deckUsb : _deckPath)
+        : data,
   };
 
   /// Host → deck, then a frame.
@@ -1501,6 +1975,8 @@ class _Deck {
   Finder get switchRow => find.byKey(const ValueKey('duo-panel-exclusive'));
   Finder row(int index) => find.byKey(ValueKey('duo-queue-row-$index'));
   Finder stage(int index) => find.byKey(ValueKey('duo-panel-stage-$index'));
+  Finder usbRow(int index) =>
+      find.byKey(ValueKey('duo-panel-usb-${DeckUsbRow.values[index].name}'));
   Finder tab(DeckPage page) =>
       find.byKey(ValueKey('duo-panel-tab-${page.name}'));
 
@@ -1511,6 +1987,7 @@ class _Deck {
   bool get switchSelected => _selected(switchRow);
   bool rowSelected(int index) => _selected(row(index));
   bool stageSelected(int index) => _selected(stage(index));
+  bool usbSelected(int index) => _selected(usbRow(index));
   bool tabSelected(DeckPage page) => _selected(
     find.descendant(of: tab(page), matching: find.byType(Semantics)).first,
   );
@@ -1542,6 +2019,7 @@ class _Deck {
   }
 
   void expectStageVisible(int index) => expectVisible(stage(index));
+  void expectUsbVisible(int index) => expectVisible(usbRow(index));
 }
 
 /// A `DeckController` on its own, with a host that records what it is sent
@@ -1688,6 +2166,8 @@ class _Rig {
   Completer<void>? holdToggle;
   bool failReads = false;
   bool failExclusive = false;
+  Object? usbAnswer;
+  bool failUsb = false;
   int id = 1;
 
   static Future<_Rig> open(WidgetTester tester, {DeckController? deck}) async {
@@ -1726,6 +2206,10 @@ class _Rig {
       if (call.method == 'toggle') await rig.holdToggle?.future;
       if (call.method == 'setExclusive' && rig.failExclusive) {
         throw PlatformException(code: 'usb_busy');
+      }
+      if (call.method == 'usbDiagnostics') {
+        if (rig.failUsb) throw PlatformException(code: 'usb_read');
+        return rig.usbAnswer;
       }
       return null;
     });
@@ -1789,6 +2273,8 @@ class _Rig {
               );
       },
       l10n: () => rig.shell.l10n,
+      // The diagnostics the shell hands over: straight from native.
+      usbDiagnostics: () => const AndroidAudioSettings().usbDiagnostics(),
     );
     await tester.pump();
     expect(rig.session.available, isTrue);

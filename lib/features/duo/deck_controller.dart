@@ -13,7 +13,8 @@ enum DeckNotice { toggleTimeout, queueChanged, actionFailed, timeout }
 /// or the output panel, which covers the queue while it is open.
 enum DeckFocus { queue, chip, panel }
 
-/// The pages of the output panel. `signalPath` is the `what` of its `query`.
+/// The pages of the output panel. The name doubles as the `what` of the
+/// page's `query`.
 enum DeckPage { signalPath, usbDiagnostics }
 
 /// How the panel's last read ended.
@@ -42,12 +43,16 @@ class DeckController extends ChangeNotifier {
   DeckPage page = DeckPage.signalPath;
   int panelRow = 0;
 
-  /// Kinds of the stages whose details are showing.
+  /// Kinds of the stages, or names of the diagnostics rows, whose details
+  /// are showing.
   final expanded = <String>{};
 
   /// The signal path of the open panel. Null while the first read is out,
   /// after the player was emptied, and until a retry succeeds.
   DeckSignalPath? path;
+
+  /// The USB diagnostics of that page. Same nulls as [path].
+  DeckUsbDiagnostics? usb;
   DeckRead read = DeckRead.loading;
   DeckFocus _panelReturn = DeckFocus.queue;
   bool _reading = false;
@@ -86,12 +91,20 @@ class DeckController extends ChangeNotifier {
   /// and once the engine has reported it or the request has failed.
   bool? get exclusivePending => _exclusive?.target;
 
-  /// The rows of the signal path page: one per stage, then the USB switch.
-  /// No path means no rows at all, the switch included.
-  int get _rows => path == null ? 0 : path!.stages.length + 1;
+  /// The rows of the open page. A signal path is one row per stage plus the
+  /// USB switch; diagnostics are their fixed rows, but only once there is a
+  /// device to describe. Nothing to show means no rows at all.
+  int get _rows => switch (page) {
+    DeckPage.signalPath => path == null ? 0 : path!.stages.length + 1,
+    DeckPage.usbDiagnostics =>
+      usb?.hasDevice == true ? DeckUsbRow.values.length : 0,
+  };
 
   /// Whether the selection is on the USB exclusive switch.
-  bool get onSwitch => path != null && panelRow == path!.stages.length;
+  bool get onSwitch =>
+      page == DeckPage.signalPath &&
+      path != null &&
+      panelRow == path!.stages.length;
 
   Future<void> connect() async {
     channel.setMessageHandler(receive);
@@ -335,14 +348,27 @@ class DeckController extends ChangeNotifier {
         );
         notifyListeners();
       case DeckKey.a:
-        if (path == null) return;
-        if (onSwitch) {
-          toggleExclusive();
-        } else {
-          _toggleStage(panelRow);
+        switch (page) {
+          case DeckPage.signalPath:
+            if (path == null) return;
+            if (onSwitch) {
+              toggleExclusive();
+            } else {
+              _toggleStage(panelRow);
+            }
+          case DeckPage.usbDiagnostics:
+            if (_rows == 0) return;
+            _toggleUsbRow(panelRow);
         }
       case DeckKey.b:
-        closePanel();
+        // A folded row folds in first; the panel itself closes on the next
+        // press.
+        if (expanded.isNotEmpty) {
+          expanded.clear();
+          notifyListeners();
+        } else {
+          closePanel();
+        }
       default:
         break;
     }
@@ -376,16 +402,23 @@ class DeckController extends ChangeNotifier {
 
   /// A row tapped on the panel. On a stage the tap also toggles its details;
   /// the last row is the USB exclusive switch, which the tap flips instead.
+  /// A diagnostics row folds its details out and in.
   void selectStage(int index, {bool toggle = false}) {
-    final stages = path?.stages;
-    if (!panelOpen || stages == null || index < 0 || index > stages.length) {
-      return;
-    }
-    panelRow = index;
-    if (index == stages.length) {
-      _requestExclusive();
-    } else if (toggle) {
-      _toggleStage(index);
+    if (!panelOpen) return;
+    switch (page) {
+      case DeckPage.signalPath:
+        final stages = path?.stages;
+        if (stages == null || index < 0 || index > stages.length) return;
+        panelRow = index;
+        if (index == stages.length) {
+          _requestExclusive();
+        } else if (toggle) {
+          _toggleStage(index);
+        }
+      case DeckPage.usbDiagnostics:
+        if (index < 0 || index >= _rows) return;
+        panelRow = index;
+        if (toggle) _toggleUsbRow(index);
     }
     notifyListeners();
   }
@@ -426,13 +459,19 @@ class DeckController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Folds a diagnostics row's details out and in.
+  void _toggleUsbRow(int index) {
+    if (index < 0 || index >= DeckUsbRow.values.length) return;
+    final id = DeckUsbRow.values[index].name;
+    if (!expanded.add(id)) expanded.remove(id);
+    notifyListeners();
+  }
+
   void _showPage(DeckPage next) {
     _forgetPanel();
     page = next;
     focus = DeckFocus.panel;
     notifyListeners();
-    // USB diagnostics have nothing to read before M2.
-    if (next != DeckPage.signalPath) return;
     // The first read answers the key that opened the page. Later ones are
     // the once-a-second poll.
     _read();
@@ -447,6 +486,7 @@ class DeckController extends ChangeNotifier {
     panelRow = 0;
     expanded.clear();
     path = null;
+    usb = null;
     read = DeckRead.loading;
   }
 
@@ -474,7 +514,7 @@ class DeckController extends ChangeNotifier {
             'type': 'query',
             'engineId': engine,
             'requestId': request,
-            'what': 'signalPath',
+            'what': page.name,
             // The host logs only a read a key caused, not the periodic poll.
             if (poll) 'poll': true,
           })
@@ -489,7 +529,15 @@ class DeckController extends ChangeNotifier {
     if (reply != null && reply['requestId'] == request && reply['ok'] == true) {
       try {
         final data = reply['data'];
-        _accept(data == null ? null : DeckSignalPath.fromMap(data as Map));
+        switch (page) {
+          case DeckPage.signalPath:
+            _accept(data == null ? null : DeckSignalPath.fromMap(data as Map));
+          case DeckPage.usbDiagnostics:
+            // A missing payload means nothing to describe, like an empty one.
+            _acceptUsb(
+              data == null ? null : DeckUsbDiagnostics.fromMap(data as Map),
+            );
+        }
         read = DeckRead.ready;
       } catch (_) {
         // A reply that does not parse is as good as none.
@@ -510,6 +558,13 @@ class DeckController extends ChangeNotifier {
         ? count - 1
         : panelRow.clamp(0, math.max(count - 1, 0));
     if (next == null) expanded.clear();
+  }
+
+  /// Diagnostics are replaced every second, but their rows are fixed, so
+  /// only the selection has to stay inside them.
+  void _acceptUsb(DeckUsbDiagnostics? next) {
+    usb = next;
+    panelRow = panelRow.clamp(0, math.max(_rows - 1, 0));
   }
 
   void cancel() {

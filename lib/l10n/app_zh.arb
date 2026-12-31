@@ -2915,6 +2915,5 @@
   "duoPanelControls": "←→  切换页面     ↑↓  选择     A  展开收起     B  关闭     X  播放 / 暂停     L/R  切歌",
   "duoPanelSwitchControls": "←→  切换页面     ↑↓  选择     A  开关 USB 独占     B  关闭     X  播放 / 暂停     L/R  切歌",
   "duoPanelClose": "关闭面板",
-  "duoReadFailed": "读取失败，正在重试",
-  "duoUsbPending": "此版本暂不提供 USB 诊断"
+  "duoReadFailed": "读取失败，正在重试"
 }

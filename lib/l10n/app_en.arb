@@ -4840,6 +4840,5 @@
   "duoPanelControls": "←→ Switch page    ↑↓ Select    A Details    B Close    X Play / pause    L/R Skip",
   "duoPanelSwitchControls": "←→ Switch page    ↑↓ Select    A Toggle USB exclusive    B Close    X Play / pause    L/R Skip",
   "duoPanelClose": "Close panel",
-  "duoReadFailed": "Could not read. Retrying.",
-  "duoUsbPending": "USB diagnostics are not available in this version yet."
+  "duoReadFailed": "Could not read. Retrying."
 }

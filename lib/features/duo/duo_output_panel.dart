@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/localization.dart';
+import '../settings/output_info.dart' show formatSampleRate;
 import 'deck_controller.dart';
 import 'duo_protocol.dart';
 
@@ -69,6 +70,206 @@ Color _ink(String integrity) => switch (integrity) {
   _ => _muted,
 };
 
+/// A fact of a diagnostics row, folded out beneath it.
+typedef UsbFact = ({String label, String value});
+
+/// One fixed row of the diagnostics page: title, right-hand value, details.
+/// A missing value is shown as `—` rather than hidden, so a refresh cannot
+/// move the rows under the selection.
+typedef UsbRow = ({
+  String id,
+  String title,
+  String value,
+  List<UsbFact> facts,
+  bool warning,
+});
+
+/// The rows of the diagnostics page, laid out from the raw native map the
+/// way the single-screen sheet reads it: what native has not filled in
+/// stays a dash, values native reports as identifiers are shown as they are.
+List<UsbRow> usbRows(DeckUsbDiagnostics usb, AppLocalizations l10n) {
+  const absent = '—';
+  String or(String? value) => value == null || value.isEmpty ? absent : value;
+  String orRates(List<int>? values) =>
+      values == null || values.isEmpty ? absent : values.join(', ');
+  String? hex4(int? value) =>
+      value?.toRadixString(16).padLeft(4, '0').toUpperCase();
+  String rate(int? hz) => hz == null ? absent : formatSampleRate(hz);
+
+  final volume = usb.volume ?? const {};
+  final transfer = usb.transfer ?? const {};
+  String transferInt(String key) {
+    final value = transfer[key];
+    return value is int ? '$value' : absent;
+  }
+
+  String combine(Iterable<String?> parts) {
+    final text = parts
+        .whereType<String>()
+        .where((part) => part.isNotEmpty)
+        .join(' / ');
+    return text.isEmpty ? absent : text;
+  }
+
+  String statusText() {
+    final parts = [
+      if (volume['reason'] is String && (volume['reason'] as String).isNotEmpty)
+        volume['reason'] as String,
+      if (volume['handoff'] == true) l10n.usbVolumeHandoff,
+      if (volume['closed'] == true) l10n.usbSessionClosed,
+    ];
+    return parts.isEmpty ? absent : parts.join(' / ');
+  }
+
+  return [
+    (
+      id: DeckUsbRow.device.name,
+      title: usb.device!,
+      value: [
+        hex4(usb.vendorId) ?? absent,
+        hex4(usb.productId) ?? absent,
+      ].join(':'),
+      facts: [
+        (
+          label: l10n.usbInterfaces,
+          value: combine([
+            if (usb.audioClass != null) '${usb.audioClass}',
+            if (usb.interfaceCount != null) '${usb.interfaceCount}',
+            if (usb.streamingInterfaceCount != null)
+              '${usb.streamingInterfaceCount}',
+          ]),
+        ),
+        (
+          label: l10n.usbLastError,
+          value: combine([usb.descriptorError, usb.requestError]),
+        ),
+      ],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.transport.name,
+      title: l10n.usbTransport,
+      value: or(usb.transport),
+      facts: [(label: l10n.usbEndpoints, value: or(usb.endpointSummary))],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.format.name,
+      title: l10n.usbRequestedRate,
+      value: rate(usb.requestedRate),
+      facts: [
+        (label: l10n.usbFixedRate, value: orRates(usb.supportedRates)),
+        (label: l10n.usbFixedDepth, value: orRates(usb.supportedDepths)),
+        (label: l10n.usbFixedChannels, value: orRates(usb.supportedChannels)),
+      ],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.bitPerfect.name,
+      title: 'Bit-Perfect',
+      value: or(usb.bitPerfect),
+      facts: [
+        for (final rule in usb.rules)
+          if (rule['id'] is String && (rule['id'] as String).isNotEmpty)
+            (
+              label: rule['id'] as String,
+              value: combine([rule['reason'], rule['verification']]),
+            ),
+      ],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.volume.name,
+      title: l10n.usbVolumeMode,
+      value: combine([
+        if (volume['requested'] is String) volume['requested'] as String,
+        if (volume['effective'] is String) volume['effective'] as String,
+      ]),
+      facts: [
+        (
+          label: l10n.usbHardwareReadback,
+          value: volume['hardwareDb'] is num
+              ? '${volume['hardwareDb']} dB'
+                    '${volume['readbackVerified'] == true ? ' · ${l10n.usbVerified}' : ''}'
+              : absent,
+        ),
+        (label: l10n.usbVolumeStatus, value: statusText()),
+      ],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.transfer.name,
+      title: transfer['closed'] == true
+          ? l10n.usbSessionClosed
+          : l10n.usbTransfer,
+      value: transfer.isEmpty
+          ? absent
+          : [
+              transferInt('queuedFrames'),
+              transferInt('minQueuedFrames'),
+              transferInt('capacityFrames'),
+            ].join(' / '),
+      facts: transfer.isEmpty
+          ? [(label: l10n.usbNoTransferSample, value: absent)]
+          : [
+              (
+                label: l10n.currentFormat,
+                value: combine([
+                  if (transfer['sampleRateHz'] is int)
+                    formatSampleRate(transfer['sampleRateHz'] as int),
+                  if (transfer['bytesPerFrame'] is int)
+                    '${transfer['bytesPerFrame']} B/frame',
+                ]),
+              ),
+              (
+                label: l10n.usbTransferRequests,
+                value:
+                    '${transferInt('audioUrbs')} / ${transferInt('feedbackUrbs')}',
+              ),
+              (
+                label: l10n.usbSampleAge,
+                value: transfer['ageMs'] is int
+                    ? '${(transfer['ageMs'] as int) ~/ 1000} s'
+                    : absent,
+              ),
+            ],
+      warning: false,
+    ),
+    (
+      id: DeckUsbRow.errors.name,
+      title: l10n.usbLastError,
+      value: combine([
+        if (transfer['lastErrorSource'] is String)
+          transfer['lastErrorSource'] as String,
+        if (transfer['lastErrorCode'] is String)
+          transfer['lastErrorCode'] as String,
+      ]),
+      facts: [
+        (
+          label: l10n.usbPacketErrors,
+          value:
+              '${transferInt('audioPacketErrors')} / ${transferInt('feedbackPacketErrors')}',
+        ),
+        (
+          label: l10n.usbTransportFailures,
+          value:
+              '${transferInt('submitFailures')} / ${transferInt('reapFailures')}',
+        ),
+        (
+          label: l10n.usbSupplyGaps,
+          value:
+              '${transferInt('supplyGapCount')} / ${transferInt('supplyGapFrames')}',
+        ),
+        (
+          label: l10n.usbInvalidFeedback,
+          value: transferInt('invalidFeedbackCount'),
+        ),
+      ],
+      warning: transfer['fatal'] == true,
+    ),
+  ];
+}
+
 /// Read-only output information. It covers the queue while open; the top
 /// bar and the transport bar stay visible around it.
 class DuoOutputPanel extends StatefulWidget {
@@ -86,6 +287,8 @@ class _DuoOutputPanelState extends State<DuoOutputPanel> {
   // when the stage count changes, an index is a stage one second and the
   // switch the next, and a key must not change hands between widget types.
   final _switch = GlobalKey();
+  // The diagnostics rows are fixed, so their keys keep their places.
+  final _usbBlocks = <int, GlobalKey>{};
   final _viewport = GlobalKey();
 
   @override
@@ -201,28 +404,47 @@ class _DuoOutputPanelState extends State<DuoOutputPanel> {
     );
   }
 
-  /// USB diagnostics arrive with M2. Until then the page holds the summary.
+  /// The USB diagnostics page: the device, its volume, transfer and errors,
+  /// one fixed row each, folding open like the stages do.
   Widget _diagnostics(AppLocalizations l10n) {
-    final summary = deckOutputText(widget.deck.output, l10n);
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.usb_rounded, size: 34, color: _muted),
-          const SizedBox(height: 10),
-          if (summary.isNotEmpty) ...[
-            Text(
-              summary,
-              style: const TextStyle(fontSize: 15, color: Colors.white),
+    final deck = widget.deck;
+    final usb = deck.usb;
+    if (usb == null || !usb.hasDevice) {
+      final failed = deck.read == DeckRead.failed;
+      return _blank(l10n, switch (deck.read) {
+        DeckRead.failed => l10n.duoReadFailed,
+        DeckRead.loading => l10n.loading,
+        DeckRead.ready => l10n.usbConnectDac,
+      }, warning: failed);
+    }
+    final rows = usbRows(usb, l10n);
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            key: _viewport,
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+            child: Column(
+              children: [
+                for (var index = 0; index < rows.length; index++)
+                  _UsbBlock(
+                    key: _usbBlocks.putIfAbsent(index, GlobalKey.new),
+                    row: rows[index],
+                    selected: deck.panelRow == index,
+                    expanded: deck.expanded.contains(rows[index].id),
+                    onTap: () => deck.selectStage(index, toggle: true),
+                  ),
+              ],
             ),
-            const SizedBox(height: 6),
-          ],
-          Text(
-            l10n.duoUsbPending,
-            style: const TextStyle(fontSize: 13, color: _muted),
           ),
-        ],
-      ),
+        ),
+        // The last good answer stays on screen; only its age is announced.
+        if (deck.read == DeckRead.failed)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+            child: Text(l10n.duoReadFailed, style: _warning),
+          ),
+      ],
     );
   }
 
@@ -252,8 +474,11 @@ class _DuoOutputPanelState extends State<DuoOutputPanel> {
   /// into view.
   void _reveal() {
     final deck = widget.deck;
-    final context =
-        (deck.onSwitch ? _switch : _blocks[deck.panelRow])?.currentContext;
+    final GlobalKey? key = switch (deck.page) {
+      DeckPage.signalPath => deck.onSwitch ? _switch : _blocks[deck.panelRow],
+      DeckPage.usbDiagnostics => _usbBlocks[deck.panelRow],
+    };
+    final context = key?.currentContext;
     final scroll = context == null ? null : Scrollable.maybeOf(context);
     final block = context?.findRenderObject();
     final viewport = _viewport.currentContext?.findRenderObject();
@@ -558,6 +783,159 @@ class _StageBlock extends StatelessWidget {
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                                 color: fact.muted ? _dim : Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One row of the diagnostics page, laid out like a stage: the same tile,
+/// the title where a stage's stands, its value on the right, the details
+/// folding out beneath. A warning row is read in amber.
+class _UsbBlock extends StatelessWidget {
+  const _UsbBlock({
+    super.key,
+    required this.row,
+    required this.selected,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final UsbRow row;
+  final bool selected, expanded;
+  final VoidCallback onTap;
+
+  static const _icons = <String, IconData>{
+    'device': Icons.speaker_rounded,
+    'transport': Icons.settings_input_component_rounded,
+    'format': Icons.graphic_eq_rounded,
+    'bitPerfect': Icons.verified_rounded,
+    'volume': Icons.volume_up_rounded,
+    'transfer': Icons.data_usage_rounded,
+    'errors': Icons.error_outline_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final color = row.warning ? _amber : Colors.white;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Semantics(
+        key: ValueKey('duo-panel-usb-${row.id}'),
+        button: true,
+        selected: selected,
+        child: Material(
+          color: selected ? _tileSelected : _tile,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+              color: selected ? _mint : _line,
+              width: selected ? 2.5 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: _rowHeight,
+                  child: Row(
+                    children: [
+                      // The icon sits where the stages' dots do, so the
+                      // titles line up across the two pages.
+                      const SizedBox(width: 26),
+                      Icon(
+                        _icons[row.id] ?? Icons.usb_rounded,
+                        size: 18,
+                        color: row.warning ? _amber : _muted,
+                      ),
+                      const SizedBox(width: 8),
+                      LimitedBox(
+                        maxWidth: 118,
+                        child: Text(
+                          row.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: color,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          row.value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: _muted,
+                            fontFeatures: _tabular,
+                          ),
+                        ),
+                      ),
+                      if (row.facts.isNotEmpty) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          expanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 18,
+                          color: _muted,
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                    ],
+                  ),
+                ),
+                if (expanded)
+                  for (final fact in row.facts)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        left: 52,
+                        right: 14,
+                        bottom: 5,
+                      ),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            flex: 2,
+                            child: Text(
+                              fact.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: _muted,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            flex: 3,
+                            child: Text(
+                              fact.value,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
                               ),
                             ),
                           ),

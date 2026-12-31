@@ -171,3 +171,85 @@ class DeckSignalPath {
   /// `intact`, `altered` or `unknown`.
   final String integrity;
 }
+
+/// The rows of the USB diagnostics page, in display order. The name is the
+/// key a row's fold state lives under, like a stage's `kind` is.
+enum DeckUsbRow {
+  device,
+  transport,
+  format,
+  bitPerfect,
+  volume,
+  transfer,
+  errors,
+}
+
+/// Raw USB diagnostics, answer to a `query` for `usbDiagnostics`. Native
+/// hands the map over as it is, and it is routinely partial: fields appear
+/// once the DAC does, and most of them only inside an exclusive session.
+/// Every read is therefore defensive — a missing or mistyped field is an
+/// empty row, never a thrown answer.
+class DeckUsbDiagnostics {
+  DeckUsbDiagnostics.fromMap(this._data);
+
+  final Map _data;
+
+  String? get device => _string('device');
+  int? get vendorId => _int('vendorId');
+  int? get productId => _int('productId');
+
+  /// Where the audio comes over: e.g. `usbExclusive`.
+  String? get transport => _string('transport');
+
+  /// A name or a number depending on the device, shown as it comes.
+  Object? get audioClass => _data['audioClass'];
+  int? get interfaceCount => _int('interfaceCount');
+  int? get streamingInterfaceCount => _int('streamingInterfaceCount');
+  String? get endpointSummary => _string('endpointSummary');
+  String? get descriptorError => _string('descriptorError');
+  String? get requestError => _string('requestError');
+  int? get requestedRate => _int('requestedRate');
+
+  /// A native enum name, shown as-is, like the single screen does.
+  String? get bitPerfect => _string('bitPerfect');
+  List<int>? get supportedRates => _ints('supportedRates');
+  List<int>? get supportedDepths => _ints('supportedDepths');
+  List<int>? get supportedChannels => _ints('supportedChannels');
+
+  /// Null while no volume state is known, empty alongside the device.
+  Map? get volume => _map('volume');
+
+  /// The exclusive transfer statistics. Null with no session to sample.
+  Map? get transfer => _map('transfer');
+  List<Map> get rules => [
+    for (final rule in (_data['rules'] as List? ?? const []))
+      if (rule is Map) rule,
+  ];
+
+  bool get hasDevice => device != null;
+
+  String? _string(String key) {
+    final value = _data[key];
+    return value is String ? value : null;
+  }
+
+  int? _int(String key) {
+    final value = _data[key];
+    return value is int ? value : null;
+  }
+
+  List<int>? _ints(String key) {
+    final value = _data[key];
+    return value is List
+        ? [
+            for (final item in value)
+              if (item is int) item,
+          ]
+        : null;
+  }
+
+  Map? _map(String key) {
+    final value = _data[key];
+    return value is Map ? value : null;
+  }
+}

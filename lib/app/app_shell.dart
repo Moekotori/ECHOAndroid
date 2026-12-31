@@ -421,6 +421,9 @@ class _AppShellState extends State<AppShell> {
                   );
           },
           l10n: () => mounted ? context.l10n : null,
+          // Diagnostics come straight from native; the deck lays the map out.
+          usbDiagnostics: () =>
+              mounted ? const AndroidAudioSettings().usbDiagnostics() : null,
         );
       }
     }
