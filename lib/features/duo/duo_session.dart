@@ -58,13 +58,6 @@ class DuoSession extends ChangeNotifier {
   final LocalMusicLibrary? library;
   static const _queue = LocalPlaybackQueue();
 
-  /// The songs tab and the album queue both come from one sorted catalog, so
-  /// a play replaces the queue with a window of it. The window starts a bit
-  /// before the pick and is capped like the native queue itself.
-  static const _libraryLead = 100;
-  static const _libraryWindow = 1000;
-  static const _titleSort = {'sort': 'Title'};
-
   /// Recently answered covers, keyed by track and size. Artwork extraction is
   /// the expensive part of a scroll; the deck asks per cell and revisits.
   static const _artworkLimit = 128;
@@ -297,10 +290,10 @@ class DuoSession extends ChangeNotifier {
     }
   }
 
-  /// Playing from the deck's library, like the single screen: the pick
-  /// replaces the queue. A song pick names a row of the sorted catalog, so
-  /// the window is re-read and the row must still be that track — a rescanned
-  /// library answers `libraryChanged` instead of playing a different song.
+  /// Playing an album from the deck's library, like the single screen: the
+  /// pick replaces the queue with that album's tracks. A pick the album no
+  /// longer contains answers `libraryChanged` instead of playing a different
+  /// song.
   Future<String?> _playLibrary(Map data, LocalMusicLibrary library) async {
     final trackId = data['trackId'];
     if (trackId is! String || trackId.isEmpty) return 'failed';
@@ -316,22 +309,6 @@ class DuoSession extends ChangeNotifier {
         if (index < 0) return 'libraryChanged';
         queue = [for (final row in rows) displayDeviceTrack(row)];
         start = index;
-      case 'tracks':
-        final index = data['index'];
-        if (index is! int || index < 0) return 'failed';
-        final begin = math.max(0, index - _libraryLead);
-        final page = await library.tracks(
-          query: '',
-          browse: _titleSort,
-          offset: begin,
-          limit: _libraryWindow,
-        );
-        final at = index - begin;
-        if (at >= page.tracks.length || page.tracks[at].id != trackId) {
-          return 'libraryChanged';
-        }
-        queue = [for (final row in page.tracks) displayDeviceTrack(row)];
-        start = at;
       default:
         return 'unsupported';
     }
@@ -405,21 +382,6 @@ class DuoSession extends ChangeNotifier {
             'offset': offset,
             'items': [for (final album in page.albums) _albumMap(album)],
           });
-        case 'libraryTracks':
-          final library = this.library;
-          if (library == null) return reply(null, 'unsupported');
-          final offset = _pageOffset(request['offset']);
-          final page = await library.tracks(
-            query: '',
-            browse: _titleSort,
-            offset: offset,
-            limit: _pageLimit(request['limit'], 100, 200),
-          );
-          return reply({
-            'total': page.totalCount,
-            'offset': offset,
-            'items': [for (final track in page.tracks) _songMap(track)],
-          });
         case 'libraryAlbumTracks':
           final library = this.library;
           if (library == null) return reply(null, 'unsupported');
@@ -431,9 +393,7 @@ class DuoSession extends ChangeNotifier {
           return reply({
             'albumId': albumId,
             'total': rows.length,
-            'items': [
-              for (final track in rows) _songMap(track, positions: true),
-            ],
+            'items': [for (final track in rows) _songMap(track)],
           });
         case 'libraryArtwork':
           final library = this.library;
@@ -467,19 +427,15 @@ class DuoSession extends ChangeNotifier {
     if (album.lead?.hasArtwork == true) 'coverId': album.lead!.id,
   };
 
-  Map<String, Object?> _songMap(
-    LocalMusicTrack track, {
-    bool positions = false,
-  }) => {
+  Map<String, Object?> _songMap(LocalMusicTrack track) => {
     'id': track.id,
     'title': track.title,
     'artist': track.artist,
     if (track.album != null) 'album': track.album,
     'durationMs': track.duration.inMilliseconds,
     'favorite': track.favorite,
-    if (positions && track.trackNumber != null)
-      'trackNumber': track.trackNumber,
-    if (positions && track.discNumber != null) 'discNumber': track.discNumber,
+    if (track.trackNumber != null) 'trackNumber': track.trackNumber,
+    if (track.discNumber != null) 'discNumber': track.discNumber,
   };
 
   Future<Map<String, Object?>> _artworkBytes(String trackId, int size) async {

@@ -665,8 +665,6 @@ void main() {
       switch (call.method) {
         case 'albums':
           return {'albums': _libAlbums, 'totalCount': 5, 'nextOffset': 2};
-        case 'tracks':
-          return {'tracks': _albumRows, 'totalCount': 3};
         case 'albumTracks':
           return _albumRows;
         case 'artwork':
@@ -708,32 +706,6 @@ void main() {
       'title': 'Beta',
       'artist': 'Two',
       'trackCount': 1,
-    });
-
-    final songs =
-        await _incoming(tester, {
-              'type': 'query',
-              'what': 'libraryTracks',
-              'engineId': 1,
-              'requestId': 11,
-              'offset': 0,
-              'limit': 100,
-            })
-            as Map;
-    expect(songs, containsPair('ok', true));
-    expect(calls.where((c) => c.method == 'tracks').single.arguments, {
-      'query': '',
-      'browse': {'sort': 'Title'},
-      'offset': 0,
-      'limit': 100,
-    });
-    expect(((songs['data'] as Map)['items'] as List)[0], {
-      'id': 't1',
-      'title': 'One',
-      'artist': 'One',
-      'album': 'Alpha',
-      'durationMs': 120000,
-      'favorite': false,
     });
 
     final albumSongs =
@@ -864,59 +836,6 @@ void main() {
       containsPair('error', 'unsupported'),
     );
     expect(host.actions, hasLength(1));
-    host.close();
-  });
-
-  testWidgets('playLibrary songs re-reads the sorted window', (tester) async {
-    final host = await _Host.open(tester);
-    const begin = 2950;
-    final page = [
-      for (var i = 0; i < 1000; i++)
-        {
-          'id': 's${begin + i}',
-          'title': 'Song $i',
-          'artist': 'A',
-          'durationMs': 60000,
-          'clipStartMs': 0,
-          'clipEndMs': 60000,
-          'fileName': 'song.mp3',
-        },
-    ];
-    var offset = -1;
-    host.library = (call) async {
-      if (call.method != 'tracks') throw MissingPluginException();
-      offset = call.arguments['offset'] as int;
-      return {'tracks': page, 'totalCount': 4000};
-    };
-    final reply = await _incoming(tester, {
-      'type': 'command',
-      'action': 'playLibrary',
-      'kind': 'tracks',
-      'index': 3050,
-      'trackId': 's3050',
-      'engineId': 1,
-      'requestId': 30,
-    });
-    await tester.pump();
-    expect(reply, containsPair('ok', true));
-    expect(offset, begin);
-    expect(host.actions.single.method, 'play');
-    expect(host.actions.single.arguments['startIndex'], 100);
-    final ids = host.actions.single.arguments['trackIds'] as List;
-    expect(ids.first, 's2950');
-    expect(ids.last, 's3949');
-
-    // A row that no longer names the requested track refuses.
-    final changed = await _incoming(tester, {
-      'type': 'command',
-      'action': 'playLibrary',
-      'kind': 'tracks',
-      'index': 3050,
-      'trackId': 's9999',
-      'engineId': 1,
-      'requestId': 31,
-    });
-    expect(changed, containsPair('error', 'libraryChanged'));
     host.close();
   });
 

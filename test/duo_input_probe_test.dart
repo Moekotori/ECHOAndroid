@@ -35,25 +35,22 @@ void main() {
     },
   );
 
-  test(
-    'only directions repeat; every key acts once per press',
-    () {
-      for (final key in DeckKey.values) {
-        final tally = InputTally();
-        expect(tally.accept(key, 'repeat'), 'orphan');
-        expect(tally.accept(key, 'up'), 'orphan');
-        expect(tally.accept(key, 'down'), key.code);
-        expect(tally.accept(key, 'down'), 'duplicate');
-        final direction = ['up', 'down', 'left', 'right'].contains(key.code);
-        expect(tally.accept(key, 'repeat'), direction ? key.code : 'ignored');
-        expect(tally.accept(key, 'up'), 'up');
-        expect(tally.held, isEmpty);
-        expect(tally.presses[key], 1);
-        expect(tally.repeats, direction ? 1 : 0);
-        expect(tally.actions, direction ? 2 : 1);
-      }
-    },
-  );
+  test('only directions repeat; every key acts once per press', () {
+    for (final key in DeckKey.values) {
+      final tally = InputTally();
+      expect(tally.accept(key, 'repeat'), 'orphan');
+      expect(tally.accept(key, 'up'), 'orphan');
+      expect(tally.accept(key, 'down'), key.code);
+      expect(tally.accept(key, 'down'), 'duplicate');
+      final direction = ['up', 'down', 'left', 'right'].contains(key.code);
+      expect(tally.accept(key, 'repeat'), direction ? key.code : 'ignored');
+      expect(tally.accept(key, 'up'), 'up');
+      expect(tally.held, isEmpty);
+      expect(tally.presses[key], 1);
+      expect(tally.repeats, direction ? 1 : 0);
+      expect(tally.actions, direction ? 2 : 1);
+    }
+  });
 
   test('overlapping keys and fast complete presses remain distinct', () {
     final tally = InputTally();

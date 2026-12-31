@@ -195,8 +195,8 @@ class _DuoConsoleState extends State<DuoConsole> {
                       },
                       DeckFocus.library =>
                         _deck.library.level == DeckLibraryLevel.album
-                        ? l10n.duoLibraryControls
-                        : l10n.duoLibraryAlbumControls,
+                            ? l10n.duoLibraryControls
+                            : l10n.duoLibraryAlbumControls,
                       DeckFocus.queue => l10n.duoControls,
                     },
                   },
@@ -224,9 +224,7 @@ class _DuoConsoleState extends State<DuoConsole> {
     Widget tab(int index, String label, String name) {
       final focused =
           deck.focus == DeckFocus.top &&
-          (index == 0
-              ? deck.top == DeckTop.queue
-              : deck.top == DeckTop.albums);
+          (index == 0 ? deck.top == DeckTop.queue : deck.top == DeckTop.albums);
       final active = open ? index == 1 : index == 0;
       return _HeaderTab(
         key: ValueKey('duo-lib-tab-$name'),
@@ -456,8 +454,8 @@ const _chipFormat = TextStyle(
   color: Colors.white,
 );
 
-/// A top bar tab: the albums and songs entry points, and the way back to
-/// the queue. Filled while it is the view, framed while it has the keys.
+/// A top bar tab: the albums entry point and the way back to the queue.
+/// Filled while it is the view, framed while it has the keys.
 class _HeaderTab extends StatelessWidget {
   const _HeaderTab({
     super.key,
@@ -499,7 +497,11 @@ class _HeaderTab extends StatelessWidget {
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
-                color: active ? _dark : focused ? _mint : _muted,
+                color: active
+                    ? _dark
+                    : focused
+                    ? _mint
+                    : _muted,
               ),
             ),
           ),
@@ -522,8 +524,7 @@ class _OutputChip extends StatelessWidget {
     final l10n = context.l10n;
     final output = deck.output;
     final usb = output != null && output.usb;
-    final focused =
-        deck.focus == DeckFocus.top && deck.top == DeckTop.output;
+    final focused = deck.focus == DeckFocus.top && deck.top == DeckTop.output;
     final summary = deckOutputText(output, l10n);
     final device = output == null
         ? l10n.outputDevice

@@ -148,7 +148,8 @@ class _DuoLibraryState extends State<DuoLibrary> {
   Future<Uint8List?> Function(int) _loader(String coverId) =>
       _loaders.putIfAbsent(
         coverId,
-        () => (size) => deck.loadArtwork(coverId, size),
+        () =>
+            (size) => deck.loadArtwork(coverId, size),
       );
 
   @override
@@ -173,10 +174,7 @@ class _DuoLibraryState extends State<DuoLibrary> {
     final library = deck.library;
     final first = library.albumPage(0);
     if (first == null || first.state != DeckLibPageState.ready) {
-      return _center(
-        l10n,
-        failed: first?.state == DeckLibPageState.failed,
-      );
+      return _center(l10n, failed: first?.state == DeckLibPageState.failed);
     }
     if (first.total == 0) return _empty(l10n);
     return GridView.builder(
@@ -241,7 +239,6 @@ class _DuoLibraryState extends State<DuoLibrary> {
                     selected:
                         library.albumCursor == index &&
                         deck.focus == DeckFocus.library,
-                    failed: false,
                     onTap: () => deck.playAlbumSongAt(index),
                   ),
                 ),
@@ -257,11 +254,14 @@ class _DuoLibraryState extends State<DuoLibrary> {
     final selected =
         library.gridCursor == index && deck.focus == DeckFocus.library;
     if (row == null) {
-      final failed = library
-          .albumPage((index ~/ DeckLibrary.albumPageSize) *
-              DeckLibrary.albumPageSize)
-          ?.state ==
-      DeckLibPageState.failed;
+      final failed =
+          library
+              .albumPage(
+                (index ~/ DeckLibrary.albumPageSize) *
+                    DeckLibrary.albumPageSize,
+              )
+              ?.state ==
+          DeckLibPageState.failed;
       return SizedBox(
         key: ValueKey('duo-lib-album-$index'),
         child: DecoratedBox(
@@ -334,35 +334,17 @@ class _DuoLibraryState extends State<DuoLibrary> {
     );
   }
 
-  /// One row of a song list, laid out like a queue row. While its page is
-  /// out it is a quiet block; where the page failed, a word.
+  /// One row of an album's song list, laid out like a queue row.
   Widget _songRow(
     AppLocalizations l10n, {
     required int index,
     required String keyPrefix,
-    required DeckSongRow? row,
+    required DeckSongRow row,
     required bool selected,
     required int number,
     String? subtitle,
-    required bool failed,
     VoidCallback? onTap,
   }) {
-    if (row == null) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        child: SizedBox(
-          key: ValueKey('$keyPrefix-$index'),
-          height: _rowHeight - 4,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: failed ? Colors.transparent : _tile,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: failed ? Center(child: _failedWord(l10n)) : null,
-          ),
-        ),
-      );
-    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: Semantics(
