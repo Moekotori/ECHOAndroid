@@ -548,7 +548,7 @@ void main() {
   });
 
   testWidgets(
-    '↑ from the first row, or from an empty queue, reaches the chip. A opens the panel; B or ↓ goes back',
+    'the top bar ends at the chip: A opens the panel, B closes it onto the chip, ↓ enters the page',
     (tester) async {
       final ui = await _Deck.open(tester);
       await ui.output();
@@ -556,81 +556,62 @@ void main() {
       expect(ui.rowSelected(1), isTrue);
       expect(ui.chipSelected, isFalse);
 
-      await ui.press('up');
+      await ui.press('up'); // row 0
       expect(ui.rowSelected(0), isTrue);
-      expect(ui.chipSelected, isFalse, reason: 'The first ↑ only moves');
-      await ui.press('up');
+      await ui.press('up'); // the play-queue button
+      expect(ui.topTabSelected(0), isTrue, reason: '↑ lands on the queue button');
+      expect(find.textContaining('进入队列'), findsOneWidget);
+      // → opens the album page under the albums button; → moves onto the
+      // chip with that page still beneath; → at the right end stays put.
+      await ui.press('right');
+      await ui.settle();
+      expect(ui.topTabSelected(1), isTrue);
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
+      await ui.press('right');
       expect(ui.chipSelected, isTrue);
-      expect(
-        ui.rowSelected(0),
-        isFalse,
-        reason: 'One selection at a time: the chip has it now',
-      );
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
       expect(find.textContaining('输出信息'), findsOneWidget);
-      // Nothing else moves on the chip, and Y never does.
-      for (final key in ['up', 'left', 'right', 'Y']) {
-        await ui.press(key);
-      }
-      expect(ui.chipSelected, isTrue);
-      expect(ui.rowSelected(0), isFalse);
-      expect(ui.messages, isEmpty);
+      await ui.press('right');
+      expect(ui.chipSelected, isTrue, reason: 'Right end stops at the chip');
+      await ui.settle();
+      ui.messages.clear();
 
-      await ui.press('down');
-      expect(ui.chipSelected, isFalse);
-      expect(ui.rowSelected(0), isTrue, reason: 'Back on the row it left');
-      expect(find.textContaining('快进退'), findsOneWidget);
-      await ui.press('up');
-      await ui.press('B');
-      expect(ui.chipSelected, isFalse);
-      expect(
-        ui.rowSelected(0),
-        isTrue,
-        reason: 'Here B is not "back to the current track"',
-      );
-      expect(ui.rowSelected(1), isFalse);
-      expect(ui.messages, isEmpty);
-
-      await ui.press('up');
+      // A opens the panel over the page; B closes it back onto the chip.
       await ui.press('A');
       await ui.settle();
       expect(ui.panel, findsOneWidget);
-      expect(ui.chipSelected, isFalse);
-      expect(ui.queries.single['requestId'], 1);
-      expect(ui.queries.single.containsKey('poll'), isFalse);
       expect(find.textContaining('展开收起'), findsOneWidget);
-
-      // B closes the panel onto the chip, and once more onto the queue.
       await ui.press('B');
       expect(ui.panel, findsNothing);
-      expect(ui.chipSelected, isTrue);
-      await tester.pump(const Duration(seconds: 3));
-      expect(ui.queries, hasLength(1), reason: 'Closed means no polling');
-      await ui.press('B');
-      expect(ui.chipSelected, isFalse);
-      expect(ui.rowSelected(0), isTrue);
+      expect(ui.chipSelected, isTrue, reason: 'Closing returns to the chip');
+      expect(find.textContaining('输出信息'), findsOneWidget);
 
-      // A track that changes on its own leaves the focus where it is: the
-      // chip keeps the only frame, and the list has none.
-      await ui.press('up');
-      await ui.send({'type': 'queueIndex', 'revision': 7, 'currentIndex': 2});
-      await ui.send(_deckAnchor(2, seq: 2));
-      expect(ui.chipSelected, isTrue);
-      expect(ui.rowSelected(2), isFalse);
-      expect(ui.messages, hasLength(1), reason: 'The panel read, nothing else');
+      // ← back over the albums button, ← again shows the queue page while
+      // the keys stay on its button; ↓ enters the queue list.
+      await ui.press('left');
+      expect(ui.topTabSelected(1), isTrue);
+      await ui.press('left');
+      expect(find.byKey(const ValueKey('duo-library')), findsNothing);
+      expect(ui.topTabSelected(0), isTrue);
+      expect(ui.rowSelected(0), isFalse, reason: 'The keys stay on the bar');
       await ui.press('down');
-      expect(ui.chipSelected, isFalse);
-      expect(
-        ui.rowSelected(2),
-        isTrue,
-        reason: 'Down lands on the track that plays now',
-      );
+      expect(ui.rowSelected(0), isTrue);
+      expect(find.textContaining('快进退'), findsOneWidget);
+
+      // Y still toggles the album page: open on the grid, close to the queue.
+      await ui.press('Y');
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
+      await ui.press('Y');
+      expect(find.byKey(const ValueKey('duo-library')), findsNothing);
+      expect(ui.rowSelected(0), isTrue, reason: 'Y closing lands on the queue');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'from the chip, R1 and L1 take the cursor back to the queue, onto the new track',
+    'from the chip, R1, L1 and X skip and toggle without moving the top bar',
     (tester) async {
       final bare = _Bare(tester, 'test/duo_output_skip');
       await bare.open();
@@ -639,28 +620,28 @@ void main() {
       final reveal = bare.deck.reveal;
 
       await bare.key('R1');
-      expect(bare.sent.single['action'], 'next');
-      expect(bare.deck.focus, DeckFocus.queue);
+      expect(bare.commands.single['action'], 'next');
+      expect(bare.deck.focus, DeckFocus.top);
+      expect(bare.deck.top, DeckTop.output);
       expect(bare.deck.selected, 0, reason: 'Until the engine says more');
       expect(bare.deck.reveal, reveal, reason: 'Nothing new to scroll to');
       await bare.index(1);
-      expect(bare.deck.focus, DeckFocus.queue);
+      expect(bare.deck.focus, DeckFocus.top);
+      expect(bare.deck.top, DeckTop.output);
       expect(bare.deck.selected, 1);
       expect(bare.deck.reveal, reveal + 1);
 
-      await bare.toChip();
       await bare.key('L1');
-      expect(bare.sent.last['action'], 'previous');
-      expect(bare.deck.focus, DeckFocus.queue);
+      expect(bare.commands.last['action'], 'previous');
+      expect(bare.deck.top, DeckTop.output);
       await bare.index(0);
       expect(bare.deck.selected, 0);
-      expect(bare.deck.focus, DeckFocus.queue);
+      expect(bare.deck.focus, DeckFocus.top);
 
-      // Play and pause does not move the focus.
-      await bare.toChip();
       await bare.key('X');
-      expect(bare.sent.last['action'], 'toggle');
-      expect(bare.deck.focus, DeckFocus.chip);
+      expect(bare.commands.last['action'], 'toggle');
+      expect(bare.deck.focus, DeckFocus.top);
+      expect(bare.deck.top, DeckTop.output);
     },
   );
 
@@ -672,8 +653,9 @@ void main() {
     await bare.toChip();
     expect(bare.deck.selected, 0);
     await bare.key('R1');
-    expect(bare.sent, isEmpty, reason: 'There is no next track to ask for');
-    expect(bare.deck.focus, DeckFocus.chip);
+    expect(bare.commands, isEmpty, reason: 'There is no next track to ask for');
+    expect(bare.deck.focus, DeckFocus.top);
+    expect(bare.deck.top, DeckTop.output);
     expect(bare.deck.selected, 0);
   });
 
@@ -796,13 +778,12 @@ void main() {
       await ui.press('B');
       expect(ui.panel, findsNothing);
       expect(
-        ui.rowSelected(0),
+        ui.chipSelected,
         isTrue,
-        reason: 'Touch opened the panel from the queue',
+        reason: 'Closing lands on the output button',
       );
 
       // The diagnostics page folds its row first, too.
-      await ui.press('up');
       await ui.press('A');
       await ui.settle();
       expect(ui.panel, findsOneWidget, reason: 'A on the chip opens the panel');
@@ -1101,12 +1082,13 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('duo-panel-close')));
       await tester.pump();
       expect(ui.panel, findsNothing);
-      expect(find.textContaining('快进退'), findsOneWidget);
       expect(
         ui.chipSelected,
-        isFalse,
-        reason: 'Opened by touch from the queue, closed back onto it',
+        isTrue,
+        reason: 'Closing lands on the output button',
       );
+      await ui.press('down'); // into the queue list, where ←→ seek
+      expect(find.textContaining('快进退'), findsOneWidget);
 
       await ui.press('right');
       expect(ui.commands.last['action'], 'seek');
@@ -1134,7 +1116,7 @@ void main() {
       expect(ui.stageSelected(4), isFalse);
       expect(ui.switchSelected, isTrue);
       ui.expectVisible(ui.switchRow);
-      expect(find.textContaining('A  开关 USB 独占'), findsOneWidget);
+      expect(find.textContaining('A 开关 USB 独占'), findsOneWidget);
       expect(find.textContaining('展开收起'), findsNothing);
       await ui.press('down');
       expect(ui.switchSelected, isTrue, reason: 'There is no row below');
@@ -1187,9 +1169,11 @@ void main() {
       await ui.output(exclusive: false);
       expect(ui.switchValue, isFalse);
 
-      // B still closes, onto where the panel was opened from.
+      // B still closes, onto the output button; ↓ then enters the queue.
       await ui.press('B');
       expect(ui.panel, findsNothing);
+      expect(ui.chipSelected, isTrue);
+      await ui.press('down');
       expect(ui.chipSelected, isFalse);
       expect(find.textContaining('快进退'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1274,7 +1258,7 @@ void main() {
       expect(find.text('升频'), findsOneWidget);
       expect(ui.switchSelected, isTrue);
       expect(ui.stageSelected(4), isFalse);
-      expect(find.textContaining('A  开关 USB 独占'), findsOneWidget);
+      expect(find.textContaining('A 开关 USB 独占'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -1340,19 +1324,47 @@ void main() {
   );
 
   testWidgets(
-    'an empty queue can still open the panel, which says so; Y never acts',
+    'an empty queue opens the library on A and on Y; the panel still says so',
     (tester) async {
       final ui = await _Deck.open(tester);
       await ui.output(device: 'KA17', mode: '独占就绪', format: null);
-      ui.answer = (query) => ui.reply(query, data: null);
+      // An empty catalog on both library tabs; everything else answers as
+      // usual.
+      ui.answer = (query) => ui.reply(
+        query,
+        data: (query['what'] as String).startsWith('library')
+            ? const {'total': 0, 'offset': 0, 'items': []}
+            : null,
+      );
       await ui.load(current: null, count: 0);
       expect(find.text('队列为空'), findsOneWidget);
 
+      // A on an empty queue is the way into the library, like the empty
+      // state's button; an empty catalog is said, and Y closes again.
+      await ui.press('A');
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
+      expect(find.text('曲库为空'), findsOneWidget);
       await ui.press('Y');
+      expect(find.byKey(const ValueKey('duo-library')), findsNothing);
+
       await ui.press('up');
-      expect(ui.chipSelected, isTrue, reason: 'An empty queue is settled too');
+      expect(ui.topTabSelected(0), isTrue, reason: 'An empty queue reaches its button');
       await ui.press('Y');
-      expect(ui.messages, isEmpty);
+      await ui.settle();
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
+      await ui.press('Y');
+      expect(find.byKey(const ValueKey('duo-library')), findsNothing);
+      expect(ui.chipSelected, isFalse, reason: 'Closing lands on the queue');
+
+      // Across the top bar to the chip: A still opens the panel, which says
+      // not playing.
+      await ui.press('up');
+      expect(ui.topTabSelected(0), isTrue);
+      await ui.press('right'); // albums page opens
+      await ui.settle();
+      await ui.press('right'); // chip
+      expect(ui.chipSelected, isTrue);
       await ui.press('A');
       await ui.settle();
       expect(ui.panel, findsOneWidget);
@@ -1362,10 +1374,18 @@ void main() {
         findsOneWidget,
         reason: 'The output is still worth reading',
       );
+
+      // Y over the open panel: the panel makes way, the library opens.
       await ui.press('Y');
-      await ui.press('down');
-      expect(ui.panel, findsOneWidget);
-      expect(ui.commands, isEmpty, reason: 'Y stays unbound everywhere');
+      await ui.settle();
+      expect(ui.panel, findsNothing);
+      expect(find.byKey(const ValueKey('duo-library')), findsOneWidget);
+      expect(
+        ui.commands,
+        isEmpty,
+        reason: 'Opening the library reads, it never commands',
+      );
+      await ui.press('Y');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -1481,9 +1501,10 @@ void main() {
       });
       await deck.receive({'engineId': 1, ..._deckQueue(0)});
       await deck.receive({'engineId': 1, ..._deckAnchor(0)});
-      await key('up');
-      await key('up');
-      await key('A');
+      await key('up'); // the play-queue button
+      await key('right'); // albums page opens under the albums button
+      await key('right'); // onto the chip
+      await key('A'); // the panel opens over it
       await tester.pump();
       expect(deck.focus, DeckFocus.panel);
       expect(deck.output?.device, 'KA17');
@@ -1507,7 +1528,13 @@ void main() {
       expect(deck.exclusivePending, isNull);
       expect(sent.where((m) => m['action'] == 'setExclusive'), hasLength(1));
       await tester.pump(const Duration(seconds: 3));
-      expect(sent.where((m) => m['type'] == 'query'), hasLength(1));
+      expect(
+        sent.where(
+          (m) => m['type'] == 'query' && m['what'] == 'signalPath',
+        ),
+        hasLength(1),
+        reason: 'Only the new engine is asked for its path, once',
+      );
 
       deck.openPanel();
       await tester.pump();
@@ -1971,6 +1998,9 @@ class _Deck {
   });
 
   Finder get chip => find.byKey(const ValueKey('duo-output-chip'));
+  Finder topTab(int index) => find.byKey(
+    ValueKey('duo-lib-tab-${['queue', 'albums'][index]}'),
+  );
   Finder get panel => find.byKey(const ValueKey('duo-output-panel'));
   Finder get switchRow => find.byKey(const ValueKey('duo-panel-exclusive'));
   Finder row(int index) => find.byKey(ValueKey('duo-queue-row-$index'));
@@ -1984,6 +2014,8 @@ class _Deck {
       tester.widget<Semantics>(finder).properties.selected == true;
 
   bool get chipSelected => _selected(chip);
+  bool topTabSelected(int index) =>
+      _selected(find.descendant(of: topTab(index), matching: find.byType(Semantics)).first);
   bool get switchSelected => _selected(switchRow);
   bool rowSelected(int index) => _selected(row(index));
   bool stageSelected(int index) => _selected(stage(index));
@@ -2049,6 +2081,10 @@ class _Bare {
   /// Everything the deck sent the host, `ready` excepted.
   final sent = <Map>[];
 
+  /// The commands only: the library reads that crossing the albums button
+  /// brings along are not commands.
+  Iterable<Map> get commands => sent.where((m) => m['type'] != 'query');
+
   int _seq = 1;
 
   /// Connected, with a queue of three and a matching anchor.
@@ -2089,10 +2125,14 @@ class _Bare {
   /// Onto the chip: up from the first row. Bounded, so a queue that is not
   /// settled fails here instead of looping.
   Future<void> toChip() async {
-    for (var i = 0; deck.focus != DeckFocus.chip && i < 8; i++) {
+    for (var i = 0; i < 8 && deck.focus != DeckFocus.top; i++) {
       await key('up');
     }
-    expect(deck.focus, DeckFocus.chip, reason: '↑ reaches the chip');
+    expect(deck.focus, DeckFocus.top, reason: '↑ reaches the top bar');
+    while (!(deck.top == DeckTop.output)) {
+      await key('right');
+    }
+    expect(deck.top, DeckTop.output, reason: '→ reaches the chip');
   }
 }
 

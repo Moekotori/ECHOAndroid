@@ -5,13 +5,27 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_key.dart';
+import 'deck_library.dart';
 import 'duo_protocol.dart';
 
-enum DeckNotice { toggleTimeout, queueChanged, actionFailed, timeout }
+enum DeckNotice {
+  toggleTimeout,
+  queueChanged,
+  actionFailed,
+  timeout,
+  libraryChanged,
+}
 
-/// Where the gamepad selection is: the queue, the output chip in the top bar,
-/// or the output panel, which covers the queue while it is open.
-enum DeckFocus { queue, chip, panel }
+/// Where the gamepad selection is: the queue, the output chip or the
+/// library tabs in the top bar, the output panel which covers the queue
+/// while it is open, or the library which covers it likewise.
+/// The top bar's buttons, left to right. The chip is not a page: selecting
+/// it leaves the page under it alone.
+enum DeckTop { queue, albums, output }
+
+/// Where the keys are: a top bar button, the queue list, the album page
+/// (cover grid or one album's songs), or the output panel.
+enum DeckFocus { top, queue, library, panel }
 
 /// The pages of the output panel. The name doubles as the `what` of the
 /// page's `query`.
@@ -40,8 +54,20 @@ class DeckController extends ChangeNotifier {
   /// The output summary. Null until the main engine sends the first one.
   DeckOutput? output;
   DeckFocus focus = DeckFocus.queue;
+
+  /// The top bar button that holds the keys while [focus] is [DeckFocus.top].
+  DeckTop top = DeckTop.queue;
   DeckPage page = DeckPage.signalPath;
   int panelRow = 0;
+
+  /// The library, and where the top-bar tabs point while it is open:
+  /// 0 the queue, 1 the albums tab, 2 the songs tab. A tab index alone is
+  /// not the view; [DeckLibrary.tab] is.
+  final library = DeckLibrary();
+  int _librarySession = 0;
+
+  /// Whether the album page is the page under the top bar.
+  bool _albumOpen = false;
 
   /// Kinds of the stages, or names of the diagnostics rows, whose details
   /// are showing.
@@ -54,7 +80,6 @@ class DeckController extends ChangeNotifier {
   /// The USB diagnostics of that page. Same nulls as [path].
   DeckUsbDiagnostics? usb;
   DeckRead read = DeckRead.loading;
-  DeckFocus _panelReturn = DeckFocus.queue;
   bool _reading = false;
   int _readSession = 0;
   Timer? _poll;
@@ -80,6 +105,9 @@ class DeckController extends ChangeNotifier {
   bool get hasTrack => synced && anchor.value!.hasTrack;
   bool get connected => _engine != null;
   bool get panelOpen => focus == DeckFocus.panel;
+
+  /// The album page covers the queue while it is open, by key or touch.
+  bool get libraryOpen => _albumOpen;
   bool get seekable =>
       hasTrack && anchor.value!.canSeek && anchor.value!.duration > 0;
   bool? get togglePending =>
@@ -129,7 +157,10 @@ class DeckController extends ChangeNotifier {
         _request = 0;
         // The next engine knows nothing about the last one's output.
         _forgetPanel();
+        _forgetLibrary();
+        _albumOpen = false;
         focus = DeckFocus.queue;
+        top = DeckTop.queue;
         output = null;
         notifyListeners();
       }
@@ -270,27 +301,44 @@ class DeckController extends ChangeNotifier {
         transport('next');
         return;
       case DeckKey.y:
+        // Y is the album page switch wherever the keys are. Closed, it
+        // opens on the cover grid; open, it closes back onto the queue.
+        // From the panel it closes the panel and opens the grid.
+        if (panelOpen) {
+          closePanel();
+          _albumOpen = false;
+          _forgetLibrary();
+          openLibrary();
+        } else if (_albumOpen) {
+          closeLibrary();
+        } else {
+          openLibrary();
+        }
         return;
       default:
         break;
     }
     switch (focus) {
+      case DeckFocus.top:
+        _handleTop(key);
       case DeckFocus.queue:
         _handleQueue(key);
-      case DeckFocus.chip:
-        _handleChip(key);
       case DeckFocus.panel:
         _handlePanel(key);
+      case DeckFocus.library:
+        _handleLibrary(key);
     }
   }
 
   void _handleQueue(DeckKey key) {
     switch (key) {
       case DeckKey.up:
-        // Up from the first row, or from an empty queue, reaches the chip.
+        // Up from the first row, or from an empty queue, reaches the top
+        // bar's queue button; ←→ goes on to albums and the output chip.
         if (!settled) return;
         if (selected <= 0) {
-          focus = DeckFocus.chip;
+          focus = DeckFocus.top;
+          top = DeckTop.queue;
         } else {
           selected--;
         }
@@ -303,11 +351,15 @@ class DeckController extends ChangeNotifier {
         notifyListeners();
       case DeckKey.left:
       case DeckKey.right:
-        if (!seekable || scrub != null) return;
-        final from = _seekTarget ?? anchor.value!.position;
-        seek(from + (key == DeckKey.left ? -5000 : 5000));
+        _scrub(key);
       case DeckKey.a:
-        play(selected);
+        // Nothing to play yet: A is the way into the library, like the
+        // empty queue's button is.
+        if (queue != null && queue!.tracks.isEmpty) {
+          openLibrary();
+        } else {
+          play(selected);
+        }
       case DeckKey.b:
         cancel();
       default:
@@ -315,18 +367,87 @@ class DeckController extends ChangeNotifier {
     }
   }
 
-  void _handleChip(DeckKey key) {
+  /// Five seconds back or forward, wherever the selection stands on rows
+  /// that are not transport: the queue, the songs tab, an album's list.
+  void _scrub(DeckKey key) {
+    if (!seekable || scrub != null) return;
+    final from = _seekTarget ?? anchor.value!.position;
+    seek(from + (key == DeckKey.left ? -5000 : 5000));
+  }
+
+  /// The top bar is one row: ←→ moves between its buttons and the page
+  /// follows the highlight. The output button leaves the page under it
+  /// alone; ↓ enters that page and A opens the panel. Ends do not wrap.
+  void _handleTop(DeckKey key) {
     switch (key) {
-      case DeckKey.a:
-        openPanel();
-      case DeckKey.b:
+      case DeckKey.left:
+        switch (top) {
+          case DeckTop.queue:
+            return;
+          case DeckTop.albums:
+            _selectTop(DeckTop.queue);
+          case DeckTop.output:
+            _selectTop(DeckTop.albums);
+        }
+      case DeckKey.right:
+        switch (top) {
+          case DeckTop.queue:
+            _selectTop(DeckTop.albums);
+          case DeckTop.albums:
+            _selectTop(DeckTop.output);
+          case DeckTop.output:
+            return;
+        }
       case DeckKey.down:
-        // The queue selection never moved, so it is back where it was.
-        focus = DeckFocus.queue;
+      case DeckKey.a:
+        switch (top) {
+          case DeckTop.queue:
+            focus = DeckFocus.queue;
+          case DeckTop.albums:
+            focus = DeckFocus.library;
+          case DeckTop.output:
+            if (key == DeckKey.a) {
+              openPanel();
+              return;
+            }
+            focus = _albumOpen ? DeckFocus.library : DeckFocus.queue;
+        }
         notifyListeners();
+      case DeckKey.b:
+        // Back to the queue list, closing the album page if it is open.
+        if (_albumOpen) {
+          closeLibrary();
+        } else {
+          top = DeckTop.queue;
+          focus = DeckFocus.queue;
+          notifyListeners();
+        }
       default:
         break;
     }
+  }
+
+  /// Moves the top bar highlight and the page follows it: the queue button
+  /// shows the queue (closing the album page), the albums button shows the
+  /// cover grid, and the output button keeps whatever page is under it.
+  void _selectTop(DeckTop next) {
+    if (next == top) return;
+    top = next;
+    switch (next) {
+      case DeckTop.queue:
+        if (_albumOpen) {
+          _albumOpen = false;
+          _forgetLibrary();
+        }
+      case DeckTop.albums:
+        if (!_albumOpen) {
+          _openAlbumPage();
+          library.gridCursor = 0;
+        }
+      case DeckTop.output:
+        break;
+    }
+    notifyListeners();
   }
 
   void _handlePanel(DeckKey key) {
@@ -374,10 +495,341 @@ class DeckController extends ChangeNotifier {
     }
   }
 
-  /// Opens the panel over the queue. Closing it lands where it was opened.
+  // ─── The album page ────────────────────────────────────────────────
+
+  /// Y, or the empty queue's button: the album page covers the queue. A
+  /// panel standing closes first. Reopening starts on the cover grid with
+  /// its first cell — [closeLibrary] has already forgotten the last look.
+  void openLibrary() {
+    if (!connected || _albumOpen) return;
+    if (panelOpen) closePanel();
+    _openAlbumPage();
+    focus = DeckFocus.library;
+    top = DeckTop.albums;
+    notifyListeners();
+  }
+
+  /// Puts the album page on the cover grid without touching the keys.
+  void _openAlbumPage() {
+    _librarySession++;
+    library.reset();
+    _albumOpen = true;
+    _fillLibrary();
+  }
+
+  /// Y again, or B anywhere in the album page: back to the queue list,
+  /// cursors and pages all forgotten.
+  void closeLibrary() {
+    if (!_albumOpen) return;
+    _albumOpen = false;
+    _forgetLibrary();
+    focus = DeckFocus.queue;
+    top = DeckTop.queue;
+    notifyListeners();
+  }
+
+  /// Forgetting the library for a look that ends and for a replaced engine
+  /// alike. The same discipline as [_forgetPanel].
+  void _forgetLibrary() {
+    _librarySession++;
+    library.reset();
+  }
+
+  /// A top-bar tab, by touch. The queue tab shows the queue page and closes
+  /// the album page; the albums tab shows the album page on the grid, or
+  /// steps out of one album's song list back to the grid. The highlight
+  /// lands on the tapped tab.
+  void showTab(int index) {
+    if (index == 0) {
+      if (_albumOpen) {
+        _albumOpen = false;
+        _forgetLibrary();
+      }
+      focus = DeckFocus.top;
+      top = DeckTop.queue;
+      notifyListeners();
+      return;
+    }
+    if (index != 1 || !connected) return;
+    if (!_albumOpen) {
+      _openAlbumPage();
+    } else if (library.level == DeckLibraryLevel.album) {
+      library.level = DeckLibraryLevel.grid;
+      library.albumSongs = null;
+      _fillLibrary();
+    }
+    focus = DeckFocus.top;
+    top = DeckTop.albums;
+    notifyListeners();
+  }
+
+  void _handleLibrary(DeckKey key) {
+    switch (key) {
+      case DeckKey.up:
+      case DeckKey.down:
+      case DeckKey.left:
+      case DeckKey.right:
+        _moveLibrary(key);
+      case DeckKey.a:
+        _activateLibrary();
+      case DeckKey.b:
+        // In an album's own list B goes back to the grid, where the
+        // selection still stands on that album. Everywhere else it closes.
+        if (library.level == DeckLibraryLevel.album) {
+          library.level = DeckLibraryLevel.grid;
+          notifyListeners();
+        } else {
+          closeLibrary();
+        }
+      default:
+        break;
+    }
+  }
+
+  void _moveLibrary(DeckKey key) {
+    if (library.level == DeckLibraryLevel.album) {
+      _moveAlbumSongs(key);
+    } else {
+      _moveGrid(key);
+    }
+  }
+
+  /// After a touch drag moved the rows out from under the selection, the
+  /// first arrow key re-anchors it to the first whole row in view before it
+  /// moves, so the frame is never left outside the viewport.
+  void _reanchor() {
+    if (!library.scrolled) return;
+    library.scrolled = false;
+    final index = library.reanchor?.call();
+    if (index == null) return;
+    if (library.level == DeckLibraryLevel.grid) {
+      library.gridCursor = index;
+    } else {
+      library.albumCursor = index;
+    }
+  }
+
+  void _moveGrid(DeckKey key) {
+    _reanchor();
+    final total = library.albumsTotal;
+    if (total == null || total <= 0) {
+      // An empty grid has no rows; ↑ still reaches the albums button.
+      if (key == DeckKey.up) {
+        focus = DeckFocus.top;
+        top = DeckTop.albums;
+        notifyListeners();
+      }
+      return;
+    }
+    if (key == DeckKey.up && library.gridCursor < deckGridColumns) {
+      focus = DeckFocus.top;
+      top = DeckTop.albums;
+      notifyListeners();
+      return;
+    }
+    final delta = switch (key) {
+      DeckKey.left => -1,
+      DeckKey.right => 1,
+      DeckKey.up => -deckGridColumns,
+      _ => deckGridColumns,
+    };
+    // Rows run on, so the step lands inside the last row rather than off
+    // the end; a step that lands where it started is a boundary.
+    final next = (library.gridCursor + delta).clamp(0, total - 1);
+    if (next == library.gridCursor) return;
+    // A page still on its way is not a cell to land on — and a failed one
+    // reads again now that the cursor has come near it.
+    if (library.albumAt(next) == null) {
+      _fillLibrary();
+      return;
+    }
+    library.gridCursor = next;
+    notifyListeners();
+    _fillLibrary();
+  }
+
+  void _moveAlbumSongs(DeckKey key) {
+    switch (key) {
+      case DeckKey.left:
+      case DeckKey.right:
+        _scrub(key);
+      case DeckKey.up:
+      case DeckKey.down:
+        _reanchor();
+        final page = library.albumSongs;
+        final total =
+            page?.state == DeckLibPageState.ready ? page!.rows.length : null;
+        if (total == null || total <= 0) {
+          // A failed list reads again on the next key.
+          _fillLibrary();
+          return;
+        }
+        if (key == DeckKey.up && library.albumCursor == 0) {
+          focus = DeckFocus.top;
+          top = DeckTop.albums;
+          notifyListeners();
+          return;
+        }
+        library.albumCursor =
+            (library.albumCursor + (key == DeckKey.up ? -1 : 1)).clamp(
+              0,
+              total - 1,
+            );
+        notifyListeners();
+        // A failed list reads again on the next key, like a page does.
+        _fillLibrary();
+      default:
+        break;
+    }
+  }
+
+  void _activateLibrary() {
+    if (library.level == DeckLibraryLevel.album) {
+      playAlbumSong();
+    } else {
+      openAlbumAt(library.gridCursor);
+    }
+  }
+
+  /// Drills into an album, by A on the grid or by touch on its cover. The
+  /// grid keeps the selection on the album, so B comes back to it; the keys
+  /// land on the list either way.
+  void openAlbumAt(int index) {
+    final album = library.albumAt(index);
+    if (album == null || album.id.isEmpty) return;
+    library.gridCursor = index;
+    library.album = album;
+    library.level = DeckLibraryLevel.album;
+    library.albumCursor = 0;
+    library.albumSongs = null;
+    focus = DeckFocus.library;
+    notifyListeners();
+    _fillLibrary();
+  }
+
+  /// A pick replaces the queue, like the single screen. Success closes the
+  /// album page: the snapshot that follows lands the queue's selection on
+  /// the new track. `libraryChanged` leaves everything where it is and
+  /// refreshes the pages on show.
+  void playAlbumSong() {
+    final album = library.album;
+    final song = library.albumSongAt(library.albumCursor);
+    if (album == null || song == null || song.id.isEmpty) return;
+    unawaited(
+      _command('playLibrary', {
+        'kind': 'album',
+        'albumId': album.id,
+        'trackId': song.id,
+      }, closeLibrary),
+    );
+  }
+
+  /// A row of the album's own list, by A or by touch.
+  void playAlbumSongAt(int index) {
+    if (library.albumSongAt(index) == null) return;
+    library.albumCursor = index;
+    notifyListeners();
+    playAlbumSong();
+  }
+
+  /// A touch scroll stopped: pages near the viewport load even though the
+  /// cursor never moved.
+  void fillAround(int index) {
+    if (!libraryOpen) return;
+    library.touchIndex = index;
+    _fillLibrary();
+  }
+
+  void _fillLibrary() {
+    if (!libraryOpen) return;
+    for (final (what, fields) in library.pending()) {
+      // In flight is a state the page holds, so nothing asks for it again
+      // while the read is out.
+      library.markLoading(what, fields);
+      unawaited(_libraryRequest(what, fields));
+    }
+  }
+
+  /// One library read. Pages carry their absolute offset; a read still out
+  /// is never sent again, because its page is loading. An answer that
+  /// outlives its look — a closed library, a replaced engine, a drilled
+  /// album already left — is dropped.
+  Future<void> _libraryRequest(
+    String what,
+    Map<String, Object?> fields,
+  ) async {
+    final engine = _engine;
+    if (_disposed || engine == null) return;
+    final session = _librarySession;
+    final request = ++_request;
+    Map? reply;
+    try {
+      final raw = await channel
+          .send({
+            'type': 'query',
+            'engineId': engine,
+            'requestId': request,
+            'what': what,
+            ...fields,
+          })
+          .timeout(_readTimeout);
+      if (raw is Map) reply = raw;
+    } on Exception {
+      // No answer is a failed page; coming near again reads it again.
+    }
+    if (_disposed || engine != _engine || session != _librarySession) return;
+    final ok =
+        reply != null &&
+        reply['requestId'] == request &&
+        reply['ok'] == true;
+    if (ok && reply['data'] is Map) {
+      final data = reply['data'] as Map;
+      // An album's own list echoes the album id: only its own album's
+      // answer lands.
+      if (what != 'libraryAlbumTracks' ||
+          data['albumId'] == library.album?.id) {
+        library.accept(what, data);
+      }
+    } else {
+      library.fail(what, fields);
+    }
+    notifyListeners();
+  }
+
+  /// One artwork read. A failure — no answer, a replaced engine — is no
+  /// picture, and [CoverArt] draws its own.
+  Future<Uint8List?> loadArtwork(String trackId, int size) async {
+    final engine = _engine;
+    if (_disposed || engine == null) return null;
+    final request = ++_request;
+    try {
+      final raw = await channel
+          .send({
+            'type': 'query',
+            'engineId': engine,
+            'requestId': request,
+            'what': 'libraryArtwork',
+            'trackId': trackId,
+            'size': size,
+            // Artwork reads are bulk; the host does not log them.
+            'poll': true,
+          })
+          .timeout(_readTimeout);
+      if (_disposed || engine != _engine) return null;
+      if (raw is Map && raw['requestId'] == request && raw['ok'] == true) {
+        final bytes = (raw['data'] as Map?)?['bytes'];
+        return bytes is Uint8List ? bytes : null;
+      }
+    } on Exception {
+      // No answer is no picture.
+    }
+    return null;
+  }
+
+  /// Opens the panel over whatever page is showing. Closing it returns the
+  /// keys to the top bar's output button; the page underneath is untouched.
   void openPanel() {
     if (!connected || panelOpen) return;
-    _panelReturn = focus;
     _showPage(DeckPage.signalPath);
   }
 
@@ -392,7 +844,8 @@ class DeckController extends ChangeNotifier {
   void closePanel() {
     if (!panelOpen) return;
     _stopReading();
-    focus = _panelReturn;
+    focus = DeckFocus.top;
+    top = DeckTop.output;
     notifyListeners();
   }
 
@@ -613,12 +1066,6 @@ class DeckController extends ChangeNotifier {
       });
       notifyListeners();
     }
-    // A skip from the chip takes the cursor back to the queue, so it lands
-    // on the new track instead of staying on the chip.
-    if (focus == DeckFocus.chip && (action == 'next' || action == 'previous')) {
-      focus = DeckFocus.queue;
-      notifyListeners();
-    }
     unawaited(_command(action));
   }
 
@@ -719,6 +1166,7 @@ class DeckController extends ChangeNotifier {
   Future<void> _command(
     String action, [
     Map<String, Object?> fields = const {},
+    void Function()? onOk,
   ]) async {
     final engine = _engine;
     if (engine == null || _disposed) return;
@@ -740,6 +1188,8 @@ class DeckController extends ChangeNotifier {
           response['ok'] != true) {
         error = response is Map && response['error'] == 'queueChanged'
             ? DeckNotice.queueChanged
+            : response is Map && response['error'] == 'libraryChanged'
+            ? DeckNotice.libraryChanged
             : DeckNotice.actionFailed;
       }
     } on Exception {
@@ -755,10 +1205,19 @@ class DeckController extends ChangeNotifier {
         _clearToggle();
       }
     }
-    if (error == null) return;
+    if (error == null) {
+      onOk?.call();
+      return;
+    }
     if (action == 'refresh') failed = true;
     if (action == 'seek') _resetSeek();
     if (action == 'setExclusive') _clearExclusive();
+    if (error == DeckNotice.libraryChanged && libraryOpen) {
+      // The catalog changed under the pick: say so, void the pages on
+      // show, and read them again.
+      library.refresh();
+      _fillLibrary();
+    }
     _showNotice(error);
   }
 

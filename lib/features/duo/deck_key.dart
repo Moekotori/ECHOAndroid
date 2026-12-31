@@ -10,7 +10,7 @@ enum DeckKey {
   a('A', '确认选曲', LogicalKeyboardKey.gameButtonA),
   b('B', '取消 / 返回当前项', LogicalKeyboardKey.gameButtonB),
   x('X', '播放 / 暂停', LogicalKeyboardKey.gameButtonX),
-  y('Y', '未绑定动作', LogicalKeyboardKey.gameButtonY),
+  y('Y', '曲库开关', LogicalKeyboardKey.gameButtonY),
   l1('L1', '上一首', LogicalKeyboardKey.gameButtonLeft1),
   r1('R1', '下一首', LogicalKeyboardKey.gameButtonRight1);
 
@@ -54,7 +54,6 @@ class InputTally {
       return 'invalid';
     }
     last = key;
-    if (key == DeckKey.y) return 'unbound';
     actions++;
     return key.code;
   }

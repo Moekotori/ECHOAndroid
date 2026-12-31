@@ -36,16 +36,13 @@ void main() {
   );
 
   test(
-    'only directions repeat, Y is visible but does not trigger an action',
+    'only directions repeat; every key acts once per press',
     () {
       for (final key in DeckKey.values) {
         final tally = InputTally();
         expect(tally.accept(key, 'repeat'), 'orphan');
         expect(tally.accept(key, 'up'), 'orphan');
-        expect(
-          tally.accept(key, 'down'),
-          key == DeckKey.y ? 'unbound' : key.code,
-        );
+        expect(tally.accept(key, 'down'), key.code);
         expect(tally.accept(key, 'down'), 'duplicate');
         final direction = ['up', 'down', 'left', 'right'].contains(key.code);
         expect(tally.accept(key, 'repeat'), direction ? key.code : 'ignored');
@@ -53,14 +50,7 @@ void main() {
         expect(tally.held, isEmpty);
         expect(tally.presses[key], 1);
         expect(tally.repeats, direction ? 1 : 0);
-        expect(
-          tally.actions,
-          direction
-              ? 2
-              : key == DeckKey.y
-              ? 0
-              : 1,
-        );
+        expect(tally.actions, direction ? 2 : 1);
       }
     },
   );

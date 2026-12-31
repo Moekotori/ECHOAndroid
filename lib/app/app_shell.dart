@@ -424,6 +424,9 @@ class _AppShellState extends State<AppShell> {
           // Diagnostics come straight from native; the deck lays the map out.
           usbDiagnostics: () =>
               mounted ? const AndroidAudioSettings().usbDiagnostics() : null,
+          // The deck's library pages read the same device catalog as the
+          // single screen; null on hosts without one.
+          library: widget.deviceLibrary,
         );
       }
     }

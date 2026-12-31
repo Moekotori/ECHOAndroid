@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/localization.dart';
+import '../library/device_track.dart';
+import '../library/track.dart';
 import '../player/player_controller.dart';
 import '../player/signal_path.dart';
 import '../settings/output_info.dart';
@@ -24,6 +27,7 @@ class DuoSession extends ChangeNotifier {
     required this.signalPath,
     required this.l10n,
     this.usbDiagnostics,
+    this.library,
   }) {
     duoBridge.setMessageHandler(_receive);
     output.addListener(_outputChanged);
@@ -48,7 +52,24 @@ class DuoSession extends ChangeNotifier {
   /// Raw USB diagnostics for the deck's diagnostics page, straight from
   /// native. Null once the shell is unmounted; the deck lays the map out.
   final Future<Map<String, Object?>>? Function()? usbDiagnostics;
+
+  /// The device catalog behind the deck's library pages. Null on hosts
+  /// without one: reads answer `unsupported` and plays answer `unavailable`.
+  final LocalMusicLibrary? library;
   static const _queue = LocalPlaybackQueue();
+
+  /// The songs tab and the album queue both come from one sorted catalog, so
+  /// a play replaces the queue with a window of it. The window starts a bit
+  /// before the pick and is capped like the native queue itself.
+  static const _libraryLead = 100;
+  static const _libraryWindow = 1000;
+  static const _titleSort = {'sort': 'Title'};
+
+  /// Recently answered covers, keyed by track and size. Artwork extraction is
+  /// the expensive part of a scroll; the deck asks per cell and revisits.
+  static const _artworkLimit = 128;
+  final _artwork = <String, Uint8List>{};
+
   bool _available = false;
   bool _disposed = false;
   bool _requested = false;
@@ -258,6 +279,11 @@ class DuoSession extends ChangeNotifier {
               milliseconds: pos.clamp(0, player.duration.inMilliseconds),
             ),
           );
+        case 'playLibrary':
+          final library = this.library;
+          if (library == null) return result('unavailable');
+          final error = await _playLibrary(data, library);
+          if (error != null) return result(error);
         default:
           return result('unsupported');
       }
@@ -269,6 +295,48 @@ class DuoSession extends ChangeNotifier {
     } on Exception {
       return result('failed');
     }
+  }
+
+  /// Playing from the deck's library, like the single screen: the pick
+  /// replaces the queue. A song pick names a row of the sorted catalog, so
+  /// the window is re-read and the row must still be that track — a rescanned
+  /// library answers `libraryChanged` instead of playing a different song.
+  Future<String?> _playLibrary(Map data, LocalMusicLibrary library) async {
+    final trackId = data['trackId'];
+    if (trackId is! String || trackId.isEmpty) return 'failed';
+    final kind = data['kind'];
+    List<Track> queue;
+    int start;
+    switch (kind) {
+      case 'album':
+        final albumId = data['albumId'];
+        if (albumId is! String || albumId.isEmpty) return 'failed';
+        final rows = await library.albumTracks(albumId);
+        final index = rows.indexWhere((row) => row.id == trackId);
+        if (index < 0) return 'libraryChanged';
+        queue = [for (final row in rows) displayDeviceTrack(row)];
+        start = index;
+      case 'tracks':
+        final index = data['index'];
+        if (index is! int || index < 0) return 'failed';
+        final begin = math.max(0, index - _libraryLead);
+        final page = await library.tracks(
+          query: '',
+          browse: _titleSort,
+          offset: begin,
+          limit: _libraryWindow,
+        );
+        final at = index - begin;
+        if (at >= page.tracks.length || page.tracks[at].id != trackId) {
+          return 'libraryChanged';
+        }
+        queue = [for (final row in page.tracks) displayDeviceTrack(row)];
+        start = at;
+      default:
+        return 'unsupported';
+    }
+    player.play(queue[start], queue: queue, startIndex: start);
+    return null;
   }
 
   void _send(Map<String, Object?> message) {
@@ -324,6 +392,58 @@ class DuoSession extends ChangeNotifier {
           // included: it is a state, not a failure.
           final read = usbDiagnostics;
           return read == null ? reply(null, 'failed') : reply(await read());
+        case 'libraryAlbums':
+          final library = this.library;
+          if (library == null) return reply(null, 'unsupported');
+          final offset = _pageOffset(request['offset']);
+          final page = await library.albums(
+            offset: offset,
+            limit: _pageLimit(request['limit'], 60, 120),
+          );
+          return reply({
+            'total': page.totalCount,
+            'offset': offset,
+            'items': [for (final album in page.albums) _albumMap(album)],
+          });
+        case 'libraryTracks':
+          final library = this.library;
+          if (library == null) return reply(null, 'unsupported');
+          final offset = _pageOffset(request['offset']);
+          final page = await library.tracks(
+            query: '',
+            browse: _titleSort,
+            offset: offset,
+            limit: _pageLimit(request['limit'], 100, 200),
+          );
+          return reply({
+            'total': page.totalCount,
+            'offset': offset,
+            'items': [for (final track in page.tracks) _songMap(track)],
+          });
+        case 'libraryAlbumTracks':
+          final library = this.library;
+          if (library == null) return reply(null, 'unsupported');
+          final albumId = request['albumId'];
+          if (albumId is! String || albumId.isEmpty) {
+            return reply(null, 'failed');
+          }
+          final rows = await library.albumTracks(albumId);
+          return reply({
+            'albumId': albumId,
+            'total': rows.length,
+            'items': [
+              for (final track in rows) _songMap(track, positions: true),
+            ],
+          });
+        case 'libraryArtwork':
+          final library = this.library;
+          if (library == null) return reply(null, 'unsupported');
+          final trackId = request['trackId'];
+          final size = request['size'];
+          if (trackId is! String || trackId.isEmpty || size is! int) {
+            return reply(null, 'failed');
+          }
+          return reply(await _artworkBytes(trackId, size));
         default:
           return reply(null, 'unsupported');
       }
@@ -331,6 +451,52 @@ class DuoSession extends ChangeNotifier {
       // Diagnostics must never break the bridge; the deck retries on its own.
       return reply(null, 'failed');
     }
+  }
+
+  int _pageOffset(Object? offset) => offset is int && offset > 0 ? offset : 0;
+
+  int _pageLimit(Object? limit, int fallback, int max) =>
+      limit is int && limit > 0 ? math.min(limit, max) : fallback;
+
+  Map<String, Object?> _albumMap(LocalMusicAlbum album) => {
+    'id': album.id,
+    'title': album.title,
+    'artist': album.albumArtist,
+    if (album.year != null) 'year': album.year,
+    'trackCount': album.trackCount,
+    if (album.lead?.hasArtwork == true) 'coverId': album.lead!.id,
+  };
+
+  Map<String, Object?> _songMap(
+    LocalMusicTrack track, {
+    bool positions = false,
+  }) => {
+    'id': track.id,
+    'title': track.title,
+    'artist': track.artist,
+    if (track.album != null) 'album': track.album,
+    'durationMs': track.duration.inMilliseconds,
+    'favorite': track.favorite,
+    if (positions && track.trackNumber != null)
+      'trackNumber': track.trackNumber,
+    if (positions && track.discNumber != null) 'discNumber': track.discNumber,
+  };
+
+  Future<Map<String, Object?>> _artworkBytes(String trackId, int size) async {
+    final key = '$trackId:$size';
+    final hit = _artwork.remove(key);
+    if (hit != null) {
+      _artwork[key] = hit;
+      return {'bytes': hit};
+    }
+    final bytes = await const LocalCollections().artwork(trackId, size);
+    if (bytes != null) {
+      if (_artwork.length >= _artworkLimit) {
+        _artwork.remove(_artwork.keys.first);
+      }
+      _artwork[key] = bytes;
+    }
+    return {'bytes': bytes};
   }
 
   Map<String, Object?> _endMap(SignalEnd end) => {
