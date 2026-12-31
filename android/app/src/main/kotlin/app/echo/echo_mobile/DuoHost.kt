@@ -69,13 +69,16 @@ internal class DuoHost(
                     reply.reply(true)
                     end("exit")
                 }
-                "playback", "queueSnapshot", "queueIndex", "queueError", "locale" -> {
+                "playback", "queueSnapshot", "queueIndex", "queueError", "output", "locale" -> {
                     val current = deck
                     if (current == null || (data["engineId"] as? Number)?.toLong() != generation) {
                         reply.reply(false)
                     } else {
                         if (data["type"] == "queueSnapshot") {
                             trace("queue rev=${data["revision"]} index=${data["currentIndex"]} size=${(data["items"] as? List<*>)?.size}")
+                        } else if (data["type"] == "output") {
+                            // Dart sends this only when something changed.
+                            trace("output ${data["device"]} ${data["mode"]} ${data["format"] ?: "-"}")
                         }
                         current.send(data)
                         reply.reply(true)
@@ -215,6 +218,23 @@ internal class DuoHost(
                 primary.send(data) { response ->
                     if (id == generation && deck != null) {
                         trace("result #$request ok=${(response as? Map<*, *>)?.get("ok")}")
+                        reply.reply(response)
+                    }
+                }
+            }
+            "query" -> {
+                if ((data["engineId"] as? Number)?.toLong() != id || !ready) {
+                    reply.reply(null)
+                    return
+                }
+                val request = data["requestId"]
+                val what = data["what"]
+                // The panel polls once a second while open. Tracing that would
+                // bury the key trail, so only a query the user caused is logged.
+                val logged = data["poll"] != true
+                primary.send(data) { response ->
+                    if (id == generation && deck != null) {
+                        if (logged) trace("query #$request $what ok=${(response as? Map<*, *>)?.get("ok")}")
                         reply.reply(response)
                     }
                 }

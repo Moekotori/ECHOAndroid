@@ -42,8 +42,11 @@ import '../features/player/player_options.dart';
 import '../features/player/player_page.dart';
 import '../features/player/queue_sheet.dart';
 import '../features/player/player_controller.dart';
+import '../features/player/signal_path.dart';
+import '../features/player/signal_path_sheet.dart';
 import '../features/search/global_search.dart';
 import '../features/settings/keyboard_shortcuts_help.dart';
+import '../features/settings/output_info.dart';
 import '../features/settings/settings_controller.dart';
 import '../features/settings/settings_routes.dart';
 import '../features/settings/settings_tab.dart';
@@ -404,6 +407,20 @@ class _AppShellState extends State<AppShell> {
           onFailure: () {
             if (mounted) showEchoToast(context, context.l10n.duoUnavailable);
           },
+          // The deck reads the player through the shell's context, so its
+          // texts match the single-screen sheets exactly.
+          outputInfo: () => mounted ? OutputInfo.of(context) : null,
+          signalPath: () {
+            if (!mounted) return null;
+            final track = player.track;
+            return track == null
+                ? null
+                : buildSignalPath(
+                    signalInputsOf(context, _options, track),
+                    context.l10n,
+                  );
+          },
+          l10n: () => mounted ? context.l10n : null,
         );
       }
     }

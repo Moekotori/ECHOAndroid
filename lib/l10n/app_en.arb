@@ -4835,5 +4835,11 @@
   "duoToggleTimeout": "Playback confirmation timed out. Check the player.",
   "duoQueueChanged": "The queue changed. Syncing again.",
   "duoActionFailed": "Action failed. Try again.",
-  "duoTimeout": "Connection timed out. Check playback."
+  "duoTimeout": "Connection timed out. Check playback.",
+  "duoChipControls": "A Output info    B / ↓ Back to queue    X Play / pause    L/R Skip",
+  "duoPanelControls": "←→ Switch page    ↑↓ Select    A Details    B Close    X Play / pause    L/R Skip",
+  "duoPanelSwitchControls": "←→ Switch page    ↑↓ Select    A Toggle USB exclusive    B Close    X Play / pause    L/R Skip",
+  "duoPanelClose": "Close panel",
+  "duoReadFailed": "Could not read. Retrying.",
+  "duoUsbPending": "USB diagnostics are not available in this version yet."
 }

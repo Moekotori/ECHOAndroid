@@ -2795,5 +2795,11 @@
   "duoToggleTimeout": "再生の確認がタイムアウトしました。再生状態を確認してください",
   "duoQueueChanged": "キューが変更されたため再同期しています",
   "duoActionFailed": "操作できませんでした。もう一度お試しください",
-  "duoTimeout": "接続がタイムアウトしました。再生状態を確認してください"
+  "duoTimeout": "接続がタイムアウトしました。再生状態を確認してください",
+  "duoChipControls": "A 出力情報    B / ↓ キューに戻る    X 再生 / 一時停止    L/R 曲送り",
+  "duoPanelControls": "←→ ページ切替    ↑↓ 選択    A 詳細    B 閉じる    X 再生 / 一時停止    L/R 曲送り",
+  "duoPanelSwitchControls": "←→ ページ切替    ↑↓ 選択    A USB 排他出力を切替    B 閉じる    X 再生 / 一時停止    L/R 曲送り",
+  "duoPanelClose": "パネルを閉じる",
+  "duoReadFailed": "読み取れませんでした。再試行しています。",
+  "duoUsbPending": "このバージョンでは USB 診断はまだ使えません。"
 }

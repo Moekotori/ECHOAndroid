@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -8,11 +9,23 @@ import 'duo_protocol.dart';
 
 enum DeckNotice { toggleTimeout, queueChanged, actionFailed, timeout }
 
+/// Where the gamepad selection is: the queue, the output chip in the top bar,
+/// or the output panel, which covers the queue while it is open.
+enum DeckFocus { queue, chip, panel }
+
+/// The pages of the output panel. `signalPath` is the `what` of its `query`.
+enum DeckPage { signalPath, usbDiagnostics }
+
+/// How the panel's last read ended.
+enum DeckRead { loading, ready, failed }
+
 /// Engine B owns selection and temporary scrubbing, not the playback state.
 class DeckController extends ChangeNotifier {
   DeckController({this.channel = duoBridge});
 
   static const _settleInterval = Duration(milliseconds: 500);
+  static const _pollInterval = Duration(seconds: 1);
+  static const _readTimeout = Duration(seconds: 3);
   final BasicMessageChannel<Object?> channel;
   var _keys = InputTally();
   final anchor = ValueNotifier<DeckAnchor?>(null);
@@ -22,28 +35,63 @@ class DeckController extends ChangeNotifier {
   bool failed = false;
   DeckNotice? notice;
   String localeTag = '';
+
+  /// The output summary. Null until the main engine sends the first one.
+  DeckOutput? output;
+  DeckFocus focus = DeckFocus.queue;
+  DeckPage page = DeckPage.signalPath;
+  int panelRow = 0;
+
+  /// Kinds of the stages whose details are showing.
+  final expanded = <String>{};
+
+  /// The signal path of the open panel. Null while the first read is out,
+  /// after the player was emptied, and until a retry succeeds.
+  DeckSignalPath? path;
+  DeckRead read = DeckRead.loading;
+  DeckFocus _panelReturn = DeckFocus.queue;
+  bool _reading = false;
+  int _readSession = 0;
+  Timer? _poll;
+
   int? _engine;
   int _request = 0;
   bool _disposed = false;
   Timer? _hideNotice;
   _PendingToggle? _toggle;
+  _PendingExclusive? _exclusive;
   int? _seekTarget;
   Timer? _seekReset;
   int? scrub;
 
-  bool get synced =>
+  /// The queue and the playback anchor describe the same state. An empty
+  /// queue is settled too, which is what lets ↑ reach the chip from it.
+  bool get settled =>
       queue != null &&
-      queue!.hasValidCurrent &&
       !failed &&
       queue!.revision == anchor.value?.revision &&
       queue!.current == anchor.value?.current;
+  bool get synced => settled && queue!.hasValidCurrent;
   bool get hasTrack => synced && anchor.value!.hasTrack;
+  bool get connected => _engine != null;
+  bool get panelOpen => focus == DeckFocus.panel;
   bool get seekable =>
       hasTrack && anchor.value!.canSeek && anchor.value!.duration > 0;
   bool? get togglePending =>
       _toggle?.confirmed == true ? null : _toggle?.target;
   bool get effectivePlaying =>
       _toggle?.target ?? anchor.value?.playIntent ?? false;
+
+  /// The state a USB exclusive change is waiting for. Null while none is out,
+  /// and once the engine has reported it or the request has failed.
+  bool? get exclusivePending => _exclusive?.target;
+
+  /// The rows of the signal path page: one per stage, then the USB switch.
+  /// No path means no rows at all, the switch included.
+  int get _rows => path == null ? 0 : path!.stages.length + 1;
+
+  /// Whether the selection is on the USB exclusive switch.
+  bool get onSwitch => path != null && panelRow == path!.stages.length;
 
   Future<void> connect() async {
     channel.setMessageHandler(receive);
@@ -55,6 +103,7 @@ class DeckController extends ChangeNotifier {
       if (id is! int) throw const FormatException('Missing engine id');
       if (_engine != null && _engine != id) {
         _clearToggle();
+        _clearExclusive();
         _resetSeek();
         _keys = InputTally();
         _hideNotice?.cancel();
@@ -65,6 +114,10 @@ class DeckController extends ChangeNotifier {
         anchor.value = null;
         failed = false;
         _request = 0;
+        // The next engine knows nothing about the last one's output.
+        _forgetPanel();
+        focus = DeckFocus.queue;
+        output = null;
         notifyListeners();
       }
       _engine = id;
@@ -82,7 +135,9 @@ class DeckController extends ChangeNotifier {
     channel.setMessageHandler(null);
     _hideNotice?.cancel();
     _clearToggle();
+    _clearExclusive();
     _seekReset?.cancel();
+    _stopReading();
     anchor.dispose();
     super.dispose();
   }
@@ -160,6 +215,15 @@ class DeckController extends ChangeNotifier {
             old?.hasTrack != next.hasTrack) {
           notifyListeners();
         }
+      case 'output':
+        final next = DeckOutput.fromMap(data);
+        if (next == output) return true;
+        output = next;
+        // Only the reported state confirms a change, never the reply alone.
+        if (_exclusive != null && _exclusive!.target == next.exclusive) {
+          _clearExclusive();
+        }
+        notifyListeners();
       case 'key':
         final key = DeckKey.byCode[data['key']];
         final phase = data['phase'];
@@ -181,14 +245,47 @@ class DeckController extends ChangeNotifier {
   }
 
   void _handle(DeckKey key) {
+    // Playback control does not depend on where the selection is.
+    switch (key) {
+      case DeckKey.x:
+        transport('toggle');
+        return;
+      case DeckKey.l1:
+        transport('previous');
+        return;
+      case DeckKey.r1:
+        transport('next');
+        return;
+      case DeckKey.y:
+        return;
+      default:
+        break;
+    }
+    switch (focus) {
+      case DeckFocus.queue:
+        _handleQueue(key);
+      case DeckFocus.chip:
+        _handleChip(key);
+      case DeckFocus.panel:
+        _handlePanel(key);
+    }
+  }
+
+  void _handleQueue(DeckKey key) {
     switch (key) {
       case DeckKey.up:
+        // Up from the first row, or from an empty queue, reaches the chip.
+        if (!settled) return;
+        if (selected <= 0) {
+          focus = DeckFocus.chip;
+        } else {
+          selected--;
+        }
+        reveal++;
+        notifyListeners();
       case DeckKey.down:
         if (!synced) return;
-        selected = (selected + (key == DeckKey.up ? -1 : 1)).clamp(
-          0,
-          queue!.tracks.length - 1,
-        );
+        selected = math.min(selected + 1, queue!.tracks.length - 1);
         reveal++;
         notifyListeners();
       case DeckKey.left:
@@ -200,15 +297,219 @@ class DeckController extends ChangeNotifier {
         play(selected);
       case DeckKey.b:
         cancel();
-      case DeckKey.x:
-        transport('toggle');
-      case DeckKey.l1:
-        transport('previous');
-      case DeckKey.r1:
-        transport('next');
-      case DeckKey.y:
+      default:
         break;
     }
+  }
+
+  void _handleChip(DeckKey key) {
+    switch (key) {
+      case DeckKey.a:
+        openPanel();
+      case DeckKey.b:
+      case DeckKey.down:
+        // The queue selection never moved, so it is back where it was.
+        focus = DeckFocus.queue;
+        notifyListeners();
+      default:
+        break;
+    }
+  }
+
+  void _handlePanel(DeckKey key) {
+    switch (key) {
+      case DeckKey.left:
+      case DeckKey.right:
+        final index = (page.index + (key == DeckKey.left ? -1 : 1)).clamp(
+          0,
+          DeckPage.values.length - 1,
+        );
+        if (index != page.index) _showPage(DeckPage.values[index]);
+      case DeckKey.up:
+      case DeckKey.down:
+        final count = _rows;
+        if (count == 0) return;
+        panelRow = (panelRow + (key == DeckKey.up ? -1 : 1)).clamp(
+          0,
+          count - 1,
+        );
+        notifyListeners();
+      case DeckKey.a:
+        if (path == null) return;
+        if (onSwitch) {
+          toggleExclusive();
+        } else {
+          _toggleStage(panelRow);
+        }
+      case DeckKey.b:
+        closePanel();
+      default:
+        break;
+    }
+  }
+
+  /// Opens the panel over the queue. Closing it lands where it was opened.
+  void openPanel() {
+    if (!connected || panelOpen) return;
+    _panelReturn = focus;
+    _showPage(DeckPage.signalPath);
+  }
+
+  void togglePanel() {
+    if (panelOpen) {
+      closePanel();
+    } else {
+      openPanel();
+    }
+  }
+
+  void closePanel() {
+    if (!panelOpen) return;
+    _stopReading();
+    focus = _panelReturn;
+    notifyListeners();
+  }
+
+  void showPage(DeckPage next) {
+    if (panelOpen && next != page) _showPage(next);
+  }
+
+  /// A row tapped on the panel. On a stage the tap also toggles its details;
+  /// the last row is the USB exclusive switch, which the tap flips instead.
+  void selectStage(int index, {bool toggle = false}) {
+    final stages = path?.stages;
+    if (!panelOpen || stages == null || index < 0 || index > stages.length) {
+      return;
+    }
+    panelRow = index;
+    if (index == stages.length) {
+      _requestExclusive();
+    } else if (toggle) {
+      _toggleStage(index);
+    }
+    notifyListeners();
+  }
+
+  /// Flips USB exclusive access. One change goes out at a time; the engine's
+  /// next `output` is what confirms it, not the reply to the request.
+  void toggleExclusive() {
+    if (_requestExclusive()) notifyListeners();
+  }
+
+  /// Sends the change, unless one is already out or the output is not known
+  /// yet. Returns whether anything was sent.
+  bool _requestExclusive() {
+    final current = output;
+    if (current == null || _exclusive != null) return false;
+    final pending = _PendingExclusive(!current.exclusive);
+    _exclusive = pending;
+    pending.timeout = Timer(const Duration(seconds: 5), () {
+      if (!identical(_exclusive, pending)) return;
+      _clearExclusive();
+      _showNotice(DeckNotice.timeout);
+    });
+    unawaited(_command('setExclusive', {'enabled': pending.target}));
+    return true;
+  }
+
+  void _clearExclusive() {
+    _exclusive?.timeout?.cancel();
+    _exclusive = null;
+  }
+
+  void _toggleStage(int index) {
+    final stages = path?.stages;
+    if (stages == null || index < 0 || index >= stages.length) return;
+    // A stage without details has nothing to show or hide.
+    if (!stages[index].facts.isNotEmpty) return;
+    if (!expanded.add(stages[index].kind)) expanded.remove(stages[index].kind);
+    notifyListeners();
+  }
+
+  void _showPage(DeckPage next) {
+    _forgetPanel();
+    page = next;
+    focus = DeckFocus.panel;
+    notifyListeners();
+    // USB diagnostics have nothing to read before M2.
+    if (next != DeckPage.signalPath) return;
+    // The first read answers the key that opened the page. Later ones are
+    // the once-a-second poll.
+    _read();
+    _poll = Timer.periodic(_pollInterval, (_) => _read(poll: true));
+  }
+
+  /// Forgets the panel and what it was reading. For a page that changes and
+  /// for an engine that is replaced alike.
+  void _forgetPanel() {
+    _stopReading();
+    page = DeckPage.signalPath;
+    panelRow = 0;
+    expanded.clear();
+    path = null;
+    read = DeckRead.loading;
+  }
+
+  /// Stops polling. A read still out belongs to a page no longer shown.
+  void _stopReading() {
+    _readSession++;
+    _reading = false;
+    _poll?.cancel();
+    _poll = null;
+  }
+
+  /// One read of the open page. A read still waiting for its answer is not
+  /// sent again, so a slow engine cannot pile up requests.
+  Future<void> _read({bool poll = false}) async {
+    final engine = _engine;
+    final session = _readSession;
+    if (_disposed || _reading || engine == null) return;
+    _reading = true;
+    // Queries share the request counter with playback commands.
+    final request = ++_request;
+    Map? reply;
+    try {
+      final raw = await channel
+          .send({
+            'type': 'query',
+            'engineId': engine,
+            'requestId': request,
+            'what': 'signalPath',
+            // The host logs only a read a key caused, not the periodic poll.
+            if (poll) 'poll': true,
+          })
+          .timeout(_readTimeout);
+      if (raw is Map) reply = raw;
+    } on Exception {
+      // No answer is a failed read. The next poll asks again.
+    }
+    if (_disposed || session != _readSession) return;
+    _reading = false;
+    read = DeckRead.failed;
+    if (reply != null && reply['requestId'] == request && reply['ok'] == true) {
+      try {
+        final data = reply['data'];
+        _accept(data == null ? null : DeckSignalPath.fromMap(data as Map));
+        read = DeckRead.ready;
+      } catch (_) {
+        // A reply that does not parse is as good as none.
+      }
+    }
+    notifyListeners();
+  }
+
+  /// A path is replaced every second, and the stages in it come and go.
+  void _accept(DeckSignalPath? next) {
+    // Read before the swap: the switch is the row after the last stage, so
+    // its index moves whenever the stages do.
+    final wasOnSwitch = onSwitch;
+    path = next;
+    final count = _rows;
+    // The switch stays under the selection, wherever the stages put it.
+    panelRow = wasOnSwitch && count > 0
+        ? count - 1
+        : panelRow.clamp(0, math.max(count - 1, 0));
+    if (next == null) expanded.clear();
   }
 
   void cancel() {
@@ -223,6 +524,8 @@ class DeckController extends ChangeNotifier {
 
   void play(int index) {
     if (!synced || index < 0 || index >= queue!.tracks.length) return;
+    // A row is only reachable by touch or from the queue itself.
+    focus = DeckFocus.queue;
     selected = index;
     reveal++;
     notifyListeners();
@@ -253,6 +556,12 @@ class DeckController extends ChangeNotifier {
         _clearToggle();
         _showNotice(DeckNotice.toggleTimeout);
       });
+      notifyListeners();
+    }
+    // A skip from the chip takes the cursor back to the queue, so it lands
+    // on the new track instead of staying on the chip.
+    if (focus == DeckFocus.chip && (action == 'next' || action == 'previous')) {
+      focus = DeckFocus.queue;
       notifyListeners();
     }
     unawaited(_command(action));
@@ -394,6 +703,7 @@ class DeckController extends ChangeNotifier {
     if (error == null) return;
     if (action == 'refresh') failed = true;
     if (action == 'seek') _resetSeek();
+    if (action == 'setExclusive') _clearExclusive();
     _showNotice(error);
   }
 
@@ -413,4 +723,13 @@ class _PendingToggle {
   bool confirmed = false;
   Timer? timeout;
   Timer? stable;
+}
+
+/// A USB exclusive change that is out. It ends with the engine reporting
+/// the target, a failed reply, or five seconds.
+class _PendingExclusive {
+  _PendingExclusive(this.target);
+
+  final bool target;
+  Timer? timeout;
 }

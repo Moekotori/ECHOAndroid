@@ -643,6 +643,9 @@ class _Host {
       isLocal: () => host.local.value,
       onDisplay: host.visible.add,
       onFailure: () => host.failures++,
+      outputInfo: () => null,
+      signalPath: () => null,
+      l10n: () => null,
     );
     host.deck = DeckController(channel: _lower);
     addTearDown(host.close);

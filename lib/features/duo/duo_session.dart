@@ -4,7 +4,10 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../l10n/localization.dart';
 import '../player/player_controller.dart';
+import '../player/signal_path.dart';
+import '../settings/output_info.dart';
 import 'duo_protocol.dart';
 
 /// Engine A owns playback. B receives projections of the native queue, never a
@@ -17,6 +20,9 @@ class DuoSession extends ChangeNotifier {
     required this.isLocal,
     required this.onDisplay,
     required this.onFailure,
+    required this.outputInfo,
+    required this.signalPath,
+    required this.l10n,
   }) {
     duoBridge.setMessageHandler(_receive);
     output.addListener(_outputChanged);
@@ -29,6 +35,14 @@ class DuoSession extends ChangeNotifier {
   final bool Function() isLocal;
   final ValueChanged<bool> onDisplay;
   final VoidCallback onFailure;
+
+  /// Read the player on demand for the deck's output panel. Every string is
+  /// produced here with the single-screen texts, so the deck only lays it out.
+  /// All three return null once the shell is unmounted; [signalPath] also does
+  /// while no track is loaded.
+  final OutputInfo? Function() outputInfo;
+  final SignalPath? Function() signalPath;
+  final AppLocalizations? Function() l10n;
   static const _queue = LocalPlaybackQueue();
   bool _available = false;
   bool _disposed = false;
@@ -38,6 +52,7 @@ class DuoSession extends ChangeNotifier {
   int _seq = 0, _lastRequest = 0, _load = 0;
   int? _observedRevision, _observedIndex;
   LocalQueueSnapshot? _snapshot;
+  Map<String, Object?>? _lastOutput;
   Timer? _timer;
   Future<void> _commands = Future.value();
 
@@ -87,6 +102,7 @@ class DuoSession extends ChangeNotifier {
   void _detach() {
     _load++;
     _snapshot = null;
+    _lastOutput = null;
     _observedRevision = _observedIndex = null;
     _timer?.cancel();
     _timer = null;
@@ -147,14 +163,24 @@ class DuoSession extends ChangeNotifier {
         return true;
       case 'command':
       case 'refresh':
+      case 'query':
         final request = raw['requestId'];
         if (!active ||
             id != _engine ||
             request is! int ||
             request <= _lastRequest) {
-          return {'requestId': request, 'ok': false, 'error': 'stale'};
+          return {
+            'requestId': request,
+            'ok': false,
+            'error': 'stale',
+            // A read always answers with the same four keys.
+            if (raw['type'] == 'query') 'data': null,
+          };
         }
         _lastRequest = request;
+        // A read never queues behind playback, so a stuck command cannot
+        // keep the output panel waiting.
+        if (raw['type'] == 'query') return _answer(raw);
         final result = _commands.then((_) => _execute(raw));
         _commands = result.then<void>((_) {});
         return result;
@@ -206,6 +232,12 @@ class DuoSession extends ChangeNotifier {
         case 'next':
           if (!player.hasNext) return result('unavailable');
           await playback.next();
+        case 'setExclusive':
+          // The session only exists for native playback, so there is no
+          // settings fallback as on the single screen.
+          final enabled = data['enabled'];
+          if (enabled is! bool) return result('unavailable');
+          await playback.setExclusive(enabled);
         case 'seek':
           final pos = data['positionMs'];
           if (pos is! int ||
@@ -238,6 +270,84 @@ class DuoSession extends ChangeNotifier {
     if (active) unawaited(duoBridge.send({...message, 'engineId': _engine}));
   }
 
+  /// The deck's headline. Goes out only when something in it changed, and
+  /// again whenever a deck comes ready.
+  void _sendOutput() {
+    final info = outputInfo();
+    if (info == null) return;
+    final data = {
+      'device': info.device,
+      'mode': info.mode,
+      // Native reports no format while paused; the deck must not infer one.
+      'format':
+          info.sampleRateHz == null &&
+              info.bitDepth == null &&
+              info.dsdRateHz == null
+          ? null
+          : info.format,
+      'usb': info.usb,
+      'exclusive': info.exclusive,
+    };
+    if (mapEquals(data, _lastOutput)) return;
+    _lastOutput = data;
+    _send({'type': 'output', ...data});
+  }
+
+  /// Answers a read-only `query`. Shares the request counter with playback
+  /// commands, so a replayed or out-of-order request is refused the same way.
+  Map<String, Object?> _answer(Map request) {
+    final id = request['engineId'];
+    Map<String, Object?> reply(Object? data, [String? error]) => {
+      'requestId': request['requestId'],
+      'ok': error == null,
+      'error': error,
+      'data': data,
+    };
+    if (!active || id != _engine || !isLocal()) return reply(null, 'stale');
+    if (request['what'] != 'signalPath') return reply(null, 'unsupported');
+    try {
+      final path = signalPath();
+      // No track loaded is a normal answer, not a failure.
+      if (path == null) return reply(null);
+      final strings = l10n();
+      return strings == null
+          ? reply(null, 'failed')
+          : reply(_pathMap(path, strings));
+    } catch (_) {
+      // Diagnostics must never break the bridge; the deck retries on its own.
+      return reply(null, 'failed');
+    }
+  }
+
+  Map<String, Object?> _endMap(SignalEnd end) => {
+    'label': end.label,
+    'value': end.value,
+    'detail': end.detail,
+  };
+
+  /// Icons stay behind: the deck picks its own from `kind`.
+  Map<String, Object?> _pathMap(SignalPath path, AppLocalizations strings) => {
+    'verdict': path.verdict.label(strings),
+    'integrity': path.integrity.name,
+    'source': _endMap(path.source),
+    'output': _endMap(path.output),
+    'stages': [
+      for (final stage in path.stages)
+        {
+          'kind': stage.kind.name,
+          'title': stage.title,
+          'value': stage.value,
+          'format': stage.format,
+          'mark': stage.mark.name,
+          'integrity': stage.integrity.name,
+          'facts': [
+            for (final fact in stage.facts)
+              {'label': fact.label, 'value': fact.value, 'muted': fact.muted},
+          ],
+        },
+    ],
+  };
+
   void _sync() {
     if (!active) return;
     final state = player.nativeState;
@@ -266,6 +376,7 @@ class DuoSession extends ChangeNotifier {
       _timer?.cancel();
       _timer = null;
     }
+    _sendOutput();
   }
 
   Future<void> _reload() async {

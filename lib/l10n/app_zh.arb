@@ -2910,5 +2910,11 @@
   "duoToggleTimeout": "播放状态确认超时，请检查实际播放状态",
   "duoQueueChanged": "队列有变化，正在重新同步",
   "duoActionFailed": "操作未完成，请重试",
-  "duoTimeout": "连接超时，请检查播放状态"
+  "duoTimeout": "连接超时，请检查播放状态",
+  "duoChipControls": "A  输出信息     B / ↓  返回队列     X  播放 / 暂停     L/R  切歌",
+  "duoPanelControls": "←→  切换页面     ↑↓  选择     A  展开收起     B  关闭     X  播放 / 暂停     L/R  切歌",
+  "duoPanelSwitchControls": "←→  切换页面     ↑↓  选择     A  开关 USB 独占     B  关闭     X  播放 / 暂停     L/R  切歌",
+  "duoPanelClose": "关闭面板",
+  "duoReadFailed": "读取失败，正在重试",
+  "duoUsbPending": "此版本暂不提供 USB 诊断"
 }

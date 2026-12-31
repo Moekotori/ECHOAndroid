@@ -7,6 +7,7 @@ import '../../design/theme.dart';
 import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import 'deck_controller.dart';
+import 'duo_output_panel.dart';
 import 'duo_protocol.dart';
 
 const _mint = Color(0xff81ecd0);
@@ -127,9 +128,28 @@ class _DuoConsoleState extends State<DuoConsole> {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      count == null ? '' : l10n.trackCount(count),
-                      style: const TextStyle(color: _muted),
+                    // The count keeps its size unless the bar is too narrow
+                    // for it. The chip takes whatever is left.
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Row(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: constraints.maxWidth * 0.4,
+                            ),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: AlignmentDirectional.centerStart,
+                              child: Text(
+                                count == null ? '' : l10n.trackCount(count),
+                                style: const TextStyle(color: _muted),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(child: _OutputChip(deck: _deck)),
+                        ],
+                      ),
                     ),
                   ),
                   TextButton.icon(
@@ -141,7 +161,17 @@ class _DuoConsoleState extends State<DuoConsole> {
               ),
             ),
             const Divider(height: 1, color: Color(0xff273443)),
-            Expanded(child: _queue(l10n)),
+            // The panel covers the queue rather than replacing it, so the
+            // list and its scroll position are exactly as they were.
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _queue(l10n)),
+                  if (_deck.panelOpen)
+                    Positioned.fill(child: DuoOutputPanel(deck: _deck)),
+                ],
+              ),
+            ),
             _Transport(deck: _deck),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 5, 14, 9),
@@ -153,7 +183,15 @@ class _DuoConsoleState extends State<DuoConsole> {
                     DeckNotice.queueChanged => l10n.duoQueueChanged,
                     DeckNotice.actionFailed => l10n.duoActionFailed,
                     DeckNotice.timeout => l10n.duoTimeout,
-                    null => l10n.duoControls,
+                    // The keys mean something else wherever the selection is.
+                    null => switch (_deck.focus) {
+                      DeckFocus.panel =>
+                        _deck.onSwitch
+                            ? l10n.duoPanelSwitchControls
+                            : l10n.duoPanelControls,
+                      DeckFocus.chip => l10n.duoChipControls,
+                      DeckFocus.queue => l10n.duoControls,
+                    },
                   },
                   style: TextStyle(
                     fontSize: 13,
@@ -225,7 +263,10 @@ class _DuoConsoleState extends State<DuoConsole> {
               itemBuilder: (context, index) {
                 final row = queue.tracks[index];
                 final current = index == queue.current;
-                final selected = index == _deck.selected;
+                // One selection at a time: while the chip has the focus the
+                // row keeps its place, but not its frame.
+                final selected =
+                    index == _deck.selected && _deck.focus == DeckFocus.queue;
                 final playing = _deck.effectivePlaying;
                 final color = current ? _mint : Colors.white;
                 return Semantics(
@@ -356,6 +397,160 @@ class _DuoConsoleState extends State<DuoConsole> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+const _chipName = TextStyle(
+  fontSize: 13,
+  fontWeight: FontWeight.w600,
+  color: Colors.white,
+);
+const _chipTail = TextStyle(fontSize: 13, color: _muted);
+const _chipFormat = TextStyle(
+  fontSize: 13,
+  fontWeight: FontWeight.w600,
+  color: Colors.white,
+);
+
+/// The output summary in the top bar. Its box never changes size, so the bar
+/// does not move when the summary arrives or changes. Inside, the device
+/// name is cut before the mode and the format ever are; see [deckChipSplit].
+class _OutputChip extends StatelessWidget {
+  const _OutputChip({required this.deck});
+
+  final DeckController deck;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final output = deck.output;
+    final usb = output != null && output.usb;
+    final focused = deck.focus == DeckFocus.chip;
+    final summary = deckOutputText(output, l10n);
+    final device = output == null
+        ? l10n.outputDevice
+        : usb
+        ? output.device
+        : summary;
+    final tail = <(String, TextStyle)>[
+      if (output != null && output.usb) ...[
+        if (output.mode.isNotEmpty) ...[
+          (' · ', _chipTail),
+          (output.mode, _chipTail),
+        ],
+        if (output.format case final reported?) ...[
+          (' · ', _chipTail),
+          (reported, _chipFormat),
+        ],
+      ],
+    ];
+    return Semantics(
+      key: const ValueKey('duo-output-chip'),
+      button: true,
+      selected: focused,
+      excludeSemantics: true,
+      label: summary.isEmpty ? l10n.outputDevice : summary,
+      child: SizedBox(
+        height: 34,
+        child: Material(
+          color: focused ? const Color(0xff1c3039) : const Color(0xff162331),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: focused ? _mint : const Color(0xff273443),
+              width: focused ? 2.5 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: deck.connected ? deck.togglePanel : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // What each part would take, so the chip is shared out
+                  // before either is laid out.
+                  final ambient = DefaultTextStyle.of(context).style;
+                  double natural((String, TextStyle) part) {
+                    final painter = TextPainter(
+                      text: TextSpan(
+                        text: part.$1,
+                        style: ambient.merge(part.$2),
+                      ),
+                      textDirection: Directionality.of(context),
+                      textScaler: MediaQuery.textScalerOf(context),
+                    )..layout();
+                    final width = painter.width;
+                    painter.dispose();
+                    return width;
+                  }
+
+                  final split = deckChipSplit(
+                    room: constraints.maxWidth - 22,
+                    name: natural((device, _chipName)),
+                    tail: tail.fold(0.0, (sum, part) => sum + natural(part)),
+                  );
+                  // A chip narrower than its own icon, which only a wide
+                  // language on a short bar can produce, shrinks as a whole.
+                  return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Row(
+                      children: [
+                        Icon(
+                          output == null
+                              ? Icons.settings_input_component_rounded
+                              : usb
+                              ? Icons.usb_rounded
+                              : Icons.speaker_rounded,
+                          size: 16,
+                          color: focused ? _mint : _muted,
+                        ),
+                        const SizedBox(width: 6),
+                        LimitedBox(
+                          maxWidth: split.name,
+                          child: Text(
+                            device,
+                            key: usb
+                                ? const ValueKey('duo-output-device')
+                                : null,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _chipName,
+                          ),
+                        ),
+                        if (tail.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          LimitedBox(
+                            maxWidth: split.tail,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final (text, style) in tail)
+                                    Text(
+                                      text,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: style,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
