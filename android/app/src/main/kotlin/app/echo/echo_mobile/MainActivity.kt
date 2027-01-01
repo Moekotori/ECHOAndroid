@@ -68,6 +68,11 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        duo?.focusUpper(hasFocus)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         probe?.key(event) == true || duo?.key(event) == true || super.dispatchKeyEvent(event)
 

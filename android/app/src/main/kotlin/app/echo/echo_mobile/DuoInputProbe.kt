@@ -41,7 +41,9 @@ internal class DuoInputProbe(private val activity: Activity, private val exit: (
             channel = BasicMessageChannel<Any>(
                 secondary.dartExecutor.binaryMessenger, "app.echo/duo_input", StandardMessageCodec.INSTANCE,
             ).also { it.setMessageHandler(::receive) }
-            val presentation = DuoWindow(activity, target, secondary) { touch("lower") }
+            val presentation = DuoWindow(
+                activity, target, secondary, { touch("lower") }, ::key, ::motion, focusable = false,
+            )
             window = presentation
             presentation.setOnDismissListener { close() }
             presentation.show()
