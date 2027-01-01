@@ -6,6 +6,7 @@ import 'package:echo_mobile/features/duo/deck_library.dart';
 import 'package:echo_mobile/features/duo/duo_console.dart';
 import 'package:echo_mobile/features/duo/duo_protocol.dart';
 import 'package:echo_mobile/features/duo/duo_session.dart';
+import 'package:echo_mobile/features/duo/duo_upper_link.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
@@ -948,6 +949,123 @@ void main() {
     );
     host.close();
   });
+  testWidgets('the deck shows the lyric pager only for static lyrics', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(1280, 960);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final messages = <Map>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockDecodedMessageHandler<Object?>(duoBridge, (raw) async {
+      final data = raw as Map;
+      messages.add(data);
+      if (data['type'] == 'ready') return 1;
+      return {'ok': true, 'requestId': data['requestId']};
+    });
+    addTearDown(
+      () => messenger.setMockDecodedMessageHandler<Object?>(duoBridge, null),
+    );
+    await tester.pumpWidget(const DuoConsole());
+    await tester.pump();
+    await _incoming(tester, {'type': 'locale', 'engineId': 1, 'tag': 'zh'});
+    await _incoming(tester, _snapshot);
+    await _incoming(tester, _anchor);
+    await tester.pumpAndSettle();
+    expect(find.text('上屏歌词'), findsNothing);
+
+    // 上屏换成静态歌词：翻页键亮出，点一下发一条 lyricScroll。
+    await _incoming(tester, {'type': 'lyrics', 'engineId': 1, 'static': true});
+    await tester.pump();
+    expect(find.text('上屏歌词'), findsOneWidget);
+    await tester.tap(find.byTooltip('上屏歌词向后翻页'));
+    await tester.pump();
+    expect(messages.last, containsPair('action', 'lyricScroll'));
+    expect(messages.last, containsPair('direction', 1));
+    await tester.tap(find.byTooltip('上屏歌词向前翻页'));
+    await tester.pump();
+    expect(messages.last, containsPair('direction', -1));
+
+    await _incoming(tester, {
+      'engineId': 1,
+      'type': 'lyrics',
+      'static': false,
+    });
+    await tester.pump();
+    expect(find.text('上屏歌词'), findsNothing);
+    // 收起之后再点不到，也就不会再发命令。
+    expect(find.byTooltip('上屏歌词向后翻页'), findsNothing);
+  });
+
+  testWidgets('lyricScroll pages the upper screen and is refused otherwise', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    final link = DuoUpperLink.instance..reset();
+    addTearDown(link.reset);
+    // 任何对象都能代表「上屏」来认领；这里用一枚棋子代替上屏根节点。
+    final upper = Object();
+    final pages = <int>[];
+    var seen = link.pages;
+    void onPage() {
+      if (link.pages == seen) return;
+      seen = link.pages;
+      pages.add(link.direction);
+    }
+
+    link.addListener(onPage);
+    addTearDown(() => link.removeListener(onPage));
+
+    // 上屏进入静态歌词：下屏收到一条 lyrics 消息，翻页键亮出。
+    link.claimStatic(upper);
+    await tester.pump();
+    expect(host.toDeck.last, containsPair('type', 'lyrics'));
+    expect(host.toDeck.last, containsPair('static', true));
+    expect(host.deck.lyricsStatic, isTrue);
+
+    host.deck.pageLyrics(1);
+    await tester.pump();
+    expect(pages, [1]);
+    host.deck.pageLyrics(-1);
+    // 0 与其它方向不发。
+    host.deck.pageLyrics(0);
+    host.deck.pageLyrics(2);
+    await tester.pump();
+    expect(pages, [1, -1]);
+
+    // 离开静态歌词：下屏收起翻页键，再发命令被拒。
+    link.releaseStatic(upper);
+    await tester.pump();
+    expect(host.toDeck.last, containsPair('static', false));
+    expect(host.deck.lyricsStatic, isFalse);
+    host.deck.pageLyrics(1);
+    await tester.pump();
+    expect(pages, [1, -1]);
+    expect(
+      await _incoming(tester, {
+        'type': 'command',
+        'action': 'lyricScroll',
+        'direction': 1,
+        'engineId': 1,
+        'requestId': 30,
+      }),
+      containsPair('error', 'unavailable'),
+    );
+
+    // 静态歌词期间换了引擎：新引擎从「不是静态」起算，补发一次当前状态。
+    link.claimStatic(upper);
+    await tester.pump();
+    await host.reconnect(2);
+    expect(
+      host.toDeck.where((m) => m['type'] == 'lyrics').length,
+      4,
+      reason: 'true, false, true again, then the resend to the new engine',
+    );
+    expect(host.deck.lyricsStatic, isTrue);
+    host.close();
+  });
+
   testWidgets('cyclePlayMode follows the single-screen rotation into the snapshot', (
     tester,
   ) async {

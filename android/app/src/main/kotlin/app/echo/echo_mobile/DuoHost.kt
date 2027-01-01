@@ -69,7 +69,7 @@ internal class DuoHost(
                     reply.reply(true)
                     end("exit")
                 }
-                "playback", "queueSnapshot", "queueIndex", "queueError", "output", "locale" -> {
+                "playback", "queueSnapshot", "queueIndex", "queueError", "output", "locale", "lyrics" -> {
                     val current = deck
                     if (current == null || (data["engineId"] as? Number)?.toLong() != generation) {
                         reply.reply(false)
@@ -79,6 +79,9 @@ internal class DuoHost(
                         } else if (data["type"] == "output") {
                             // Dart sends this only when something changed.
                             trace("output ${data["device"]} ${data["mode"]} ${data["format"] ?: "-"}")
+                        } else if (data["type"] == "lyrics") {
+                            // The upper screen entered or left plain lyrics; the deck shows its pager.
+                            trace("lyrics static=${data["static"]}")
                         }
                         current.send(data)
                         reply.reply(true)

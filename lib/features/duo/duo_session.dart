@@ -12,6 +12,7 @@ import '../player/player_controller.dart';
 import '../player/signal_path.dart';
 import '../settings/output_info.dart';
 import 'duo_protocol.dart';
+import 'duo_upper_link.dart';
 
 /// Engine A owns playback. B receives projections of the native queue, never a
 /// second MediaController. An engine generation scopes every command and reply.
@@ -31,6 +32,7 @@ class DuoSession extends ChangeNotifier {
   }) {
     duoBridge.setMessageHandler(_receive);
     output.addListener(_outputChanged);
+    DuoUpperLink.instance.addListener(_upperChanged);
     unawaited(_discover());
   }
 
@@ -66,6 +68,9 @@ class DuoSession extends ChangeNotifier {
   bool _available = false;
   bool _disposed = false;
   bool _requested = false;
+
+  /// 下屏目前认定的「上屏是静态歌词」，只在与上屏不一致时才发消息。
+  bool _sentStaticLyrics = false;
   int? _engine;
   int _lastEngine = 0;
   int _seq = 0, _lastRequest = 0, _load = 0;
@@ -98,6 +103,14 @@ class DuoSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 上屏换成或离开静态歌词时告诉下屏：它据此亮出或收起翻页键。
+  void _upperChanged() {
+    final isStatic = DuoUpperLink.instance.staticLyrics;
+    if (!active || isStatic == _sentStaticLyrics) return;
+    _sentStaticLyrics = isStatic;
+    _send({'type': 'lyrics', 'static': isStatic});
+  }
+
   Future<void> start() async {
     if (_disposed || !available) return;
     _requested = true;
@@ -122,6 +135,7 @@ class DuoSession extends ChangeNotifier {
     _load++;
     _snapshot = null;
     _lastOutput = null;
+    _sentStaticLyrics = false;
     _observedRevision = _observedIndex = null;
     _timer?.cancel();
     _timer = null;
@@ -136,6 +150,7 @@ class DuoSession extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     output.removeListener(_outputChanged);
+    DuoUpperLink.instance.removeListener(_upperChanged);
     duoBridge.setMessageHandler(null);
     _detach();
     if (_requested) unawaited(duoBridge.send({'type': 'exit'}));
@@ -161,6 +176,11 @@ class DuoSession extends ChangeNotifier {
         player.addListener(_sync);
         onDisplay(true);
         if (_localeTag case final tag?) _send({'type': 'locale', 'tag': tag});
+        // 新引擎从「不是静态歌词」起算，上屏此刻的状态要补发一次。
+        if (DuoUpperLink.instance.staticLyrics) {
+          _sentStaticLyrics = true;
+          _send({'type': 'lyrics', 'static': true});
+        }
         _sync();
         return true;
       case 'detached':
@@ -282,10 +302,19 @@ class DuoSession extends ChangeNotifier {
           if (library == null) return result('unavailable');
           final error = await _playLibrary(data, library);
           if (error != null) return result(error);
+        case 'lyricScroll':
+          // 下屏替上屏翻静态歌词：方向只认 ±1，一页有多少归上屏自己算。
+          final direction = data['direction'];
+          if (!DuoUpperLink.instance.staticLyrics ||
+              direction is! int ||
+              direction == 0) {
+            return result('unavailable');
+          }
+          DuoUpperLink.instance.page(direction.sign);
         default:
           return result('unsupported');
       }
-      if (id == _engine) _sync();
+      if (id == _engine && data['action'] != 'lyricScroll') _sync();
       return result();
     } on PlatformException catch (error) {
       if (id == _engine) unawaited(_reload());
