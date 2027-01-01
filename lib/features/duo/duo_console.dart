@@ -6,6 +6,8 @@ import '../../design/commit_slider.dart';
 import '../../design/theme.dart';
 import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
+import '../player/play_mode_sheet.dart';
+import '../player/player_controller.dart';
 import 'deck_controller.dart';
 import 'deck_library.dart';
 import 'duo_library.dart';
@@ -689,6 +691,24 @@ class _TransportState extends State<_Transport> with VisualTicks {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             child: Row(
               children: [
+                IconButton(
+                  key: const ValueKey('duo-transport-mode'),
+                  tooltip: context.l10n.playModeSemantics(
+                    (anchor?.playMode ?? PlayMode.loopAll).localizedLabel(
+                      context.l10n,
+                    ),
+                  ),
+                  iconSize: 28,
+                  // Explicit dimming: the transport bar's default icon colour
+                  // does not change for a disabled IconButton in this theme.
+                  icon: Icon(
+                    playModeIcon(anchor?.playMode ?? PlayMode.loopAll),
+                    color: deck.canCycleMode
+                        ? null
+                        : _muted.withValues(alpha: 0.3),
+                  ),
+                  onPressed: deck.canCycleMode ? deck.cycleMode : null,
+                ),
                 IconButton(
                   tooltip: context.l10n.previousTrack,
                   iconSize: 30,

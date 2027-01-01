@@ -2902,7 +2902,7 @@
   "duoUnavailable": "下螢幕暫時無法使用，已返回單螢幕",
   "duoWaiting": "等待播放",
   "duoExit": "退出雙螢幕",
-  "duoControls": "↑↓ 選擇  A 播放  B 返回  X 播放/暫停  L/R 切歌  ←→ 快轉倒轉 5 秒  Y 專輯",
+  "duoControls": "↑↓ 選擇  A 播放  B 返回  X 播放/暫停  L/R 切歌  ←→ 快轉倒轉 5 秒  Y 專輯  L2 模式",
   "duoTopQueueControls": "←→ 切換按鈕  ↓ 進入佇列  Y 專輯",
   "duoTopAlbumsControls": "←→ 切換按鈕  ↓ 進入專輯  Y 回佇列",
   "duoQueueFailed": "佇列同步失敗，點此重試",

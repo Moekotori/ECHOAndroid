@@ -58,6 +58,7 @@ internal class DuoGamepad(
             KeyEvent.KEYCODE_BUTTON_Y -> "Y"
             KeyEvent.KEYCODE_BUTTON_L1 -> "L1"
             KeyEvent.KEYCODE_BUTTON_R1 -> "R1"
+            KeyEvent.KEYCODE_BUTTON_L2 -> "L2"
             else -> return false
         }
         // Some Android controllers report KEYBOARD on each key, but GAMEPAD on the device.

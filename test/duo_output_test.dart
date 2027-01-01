@@ -1677,6 +1677,128 @@ void main() {
       deck.closePanel();
     },
   );
+  test('a playback snapshot with an unknown or missing play mode falls back', () {
+    final missing = DeckAnchor.fromMap(
+      {..._deckAnchor(0)}
+        ..remove('playMode')
+        ..remove('canCycleMode'),
+    );
+    expect(missing.playMode, PlayMode.loopAll);
+    expect(missing.canCycleMode, isTrue);
+
+    final bogus = DeckAnchor.fromMap({
+      ..._deckAnchor(0),
+      'playMode': 'bogus',
+      'canCycleMode': 7,
+    });
+    expect(bogus.playMode, PlayMode.loopAll);
+    expect(bogus.canCycleMode, isTrue);
+
+    final nonString = DeckAnchor.fromMap({
+      ..._deckAnchor(0),
+      'playMode': 7,
+    });
+    expect(nonString.playMode, PlayMode.loopAll);
+
+    for (final mode in PlayMode.values) {
+      final ok = DeckAnchor.fromMap({
+        ..._deckAnchor(0),
+        'playMode': mode.name,
+        'canCycleMode': false,
+      });
+      expect(ok.playMode, mode);
+      expect(ok.canCycleMode, isFalse);
+    }
+  });
+
+  testWidgets('L2 sends cyclePlayMode and the mode button follows snapshots', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load(playing: false);
+    final button = find.byKey(const ValueKey('duo-transport-mode'));
+    expect(button, findsOneWidget);
+    IconData icon() => tester
+        .widget<Icon>(
+          find.descendant(of: button, matching: find.byType(Icon)),
+        )
+        .icon!;
+    String? tip() => tester.widget<IconButton>(button).tooltip;
+    expect(icon(), Icons.repeat_rounded);
+    expect(tip(), '播放方式：列表循环');
+
+    await ui.press('L2');
+    await ui.settle();
+    expect(ui.commands.single['action'], 'cyclePlayMode');
+
+    // The deck never guesses the next mode; the snapshot decides the icon.
+    final icons = {
+      PlayMode.smartRadio: (Icons.sensors_rounded, '本地智能电台'),
+      PlayMode.sequential: (Icons.arrow_right_alt_rounded, '顺序播放'),
+      PlayMode.shuffle: (Icons.shuffle_rounded, '随机播放'),
+      PlayMode.loopOne: (Icons.repeat_one_rounded, '单曲循环'),
+      PlayMode.loopAll: (Icons.repeat_rounded, '列表循环'),
+    };
+    var seq = 1;
+    for (final entry in icons.entries) {
+      await ui.send(
+        _deckAnchor(0, seq: ++seq, playing: false, playMode: entry.key.name),
+      );
+      await ui.settle();
+      expect(icon(), entry.value.$1, reason: entry.key.name);
+      expect(tip(), '播放方式：${entry.value.$2}', reason: entry.key.name);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('radio, podcasts and an empty queue grey out the mode button', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    final button = find.byKey(const ValueKey('duo-transport-mode'));
+    expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+
+    await ui.send(_deckAnchor(0, seq: 2, canCycleMode: false));
+    await ui.settle();
+    expect(tester.widget<IconButton>(button).onPressed, isNull);
+    await ui.press('L2');
+    await ui.settle();
+    expect(ui.commands, isEmpty, reason: 'radio and podcasts have no mode');
+    expect(
+      find.descendant(of: button, matching: find.byType(Icon)),
+      findsOneWidget,
+    );
+    // No track: nothing to cycle either.
+    await ui.send(_deckAnchor(null, seq: 3));
+    await ui.settle();
+    expect(tester.widget<IconButton>(button).onPressed, isNull);
+    await ui.press('L2');
+    await ui.settle();
+    expect(ui.commands, isEmpty);
+  });
+
+  testWidgets('tapping the mode button sends cyclePlayMode; a refusal notices', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    final button = find.byKey(const ValueKey('duo-transport-mode'));
+    await tester.tap(button);
+    await ui.settle();
+    expect(ui.commands.single['action'], 'cyclePlayMode');
+    expect(ui.commands.single['type'], 'command');
+
+    ui.commandReply = (message) => {
+      'requestId': message['requestId'],
+      'ok': false,
+      'error': 'unavailable',
+    };
+    await tester.tap(button);
+    await ui.settle();
+    expect(ui.commands, hasLength(2));
+    expect(find.text('操作未完成，请重试'), findsOneWidget);
+  });
 }
 
 /// [_deckPath] without one stage, as when nothing is resampled.
@@ -1851,6 +1973,8 @@ Map<String, Object?> _deckAnchor(
   int seq = 1,
   bool? hasNext,
   bool? hasPrevious,
+  String playMode = 'loopAll',
+  bool canCycleMode = true,
 }) => {
   'type': 'playback',
   'seq': seq,
@@ -1866,6 +1990,8 @@ Map<String, Object?> _deckAnchor(
   'canSeek': current != null,
   'hasNext': hasNext ?? current != null,
   'hasPrevious': hasPrevious ?? current != null,
+  'playMode': playMode,
+  'canCycleMode': canCycleMode,
 };
 
 /// The lower screen as the device runs it: the production console on the

@@ -948,6 +948,200 @@ void main() {
     );
     host.close();
   });
+  testWidgets('cyclePlayMode follows the single-screen rotation into the snapshot', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    }
+
+    Future<Map> cycle(int request) async {
+      final reply =
+          await _incoming(tester, {
+                'type': 'command',
+                'action': 'cyclePlayMode',
+                'engineId': 1,
+                'requestId': request,
+              })
+              as Map;
+      await settle();
+      return reply;
+    }
+
+    Map snapshot() => host.toDeck.lastWhere((m) => m['type'] == 'playback');
+    await settle();
+    expect(host.player.playMode, PlayMode.loopAll);
+    expect(snapshot()['playMode'], 'loopAll');
+    expect(snapshot()['canCycleMode'], isTrue);
+    // The full five-state rotation needs a player that offers smart radio.
+    host.sink.success({..._state, 'smartRadioSupported': true});
+    await settle();
+    expect(host.player.supportsSmartRadio, isTrue);
+    final seen = <String>[];
+    for (var i = 0; i < 5; i++) {
+      expect(await cycle(100 + i), containsPair('ok', true));
+      seen.add(snapshot()['playMode'] as String);
+    }
+    expect(seen, [
+      'smartRadio',
+      'sequential',
+      'shuffle',
+      'loopOne',
+      'loopAll',
+    ]);
+    expect(host.player.playMode, PlayMode.loopAll);
+    host.close();
+  });
+
+  testWidgets('cyclePlayMode skips smart radio when the player has none', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    expect(host.player.supportsSmartRadio, isFalse);
+    final reply =
+        await _incoming(tester, {
+              'type': 'command',
+              'action': 'cyclePlayMode',
+              'engineId': 1,
+              'requestId': 110,
+            })
+            as Map;
+    await tester.pump();
+    await tester.pump();
+    expect(reply, containsPair('ok', true));
+    expect(host.player.playMode, PlayMode.sequential);
+    expect(
+      host.toDeck.lastWhere((m) => m['type'] == 'playback')['playMode'],
+      'sequential',
+    );
+    host.close();
+  });
+
+  testWidgets('radio and podcasts refuse cyclePlayMode and report the lock', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    }
+
+    var request = 120;
+    for (final id in ['radio:live', 'podcast:show:1']) {
+      host.sink.success({..._state, 'trackId': id, 'title': ''});
+      await settle();
+      final reply =
+          await _incoming(tester, {
+                'type': 'command',
+                'action': 'cyclePlayMode',
+                'engineId': 1,
+                'requestId': request++,
+              })
+              as Map;
+      await settle();
+      expect(reply, containsPair('error', 'unavailable'), reason: id);
+      expect(host.player.playMode, PlayMode.loopAll, reason: id);
+      final snap = host.toDeck.lastWhere((m) => m['type'] == 'playback');
+      expect(snap['playMode'], 'loopAll', reason: id);
+      expect(snap['canCycleMode'], isFalse, reason: id);
+    }
+    host.close();
+  });
+
+  testWidgets('a single-screen play mode change reaches the deck snapshot', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    }
+
+    await settle();
+    host.player.playMode = PlayMode.shuffle;
+    await settle();
+    expect(
+      host.toDeck.lastWhere((m) => m['type'] == 'playback')['playMode'],
+      'shuffle',
+    );
+    host.player.playMode = PlayMode.loopOne;
+    await settle();
+    final snap = host.toDeck.lastWhere((m) => m['type'] == 'playback');
+    expect(snap['playMode'], 'loopOne');
+    expect(snap['canCycleMode'], isTrue);
+    host.close();
+  });
+
+  testWidgets('cyclePlayMode ignores malformed input and reports a known mode', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    final reply =
+        await _incoming(tester, {
+              'type': 'command',
+              'action': 'cyclePlayMode',
+              'engineId': 1,
+              'requestId': 130,
+              'playMode': 'bogus',
+              'canCycleMode': 7,
+            })
+            as Map;
+    await tester.pump();
+    await tester.pump();
+    expect(reply, containsPair('ok', true));
+    expect(host.player.playMode, PlayMode.sequential);
+    for (final message in host.toDeck.where((m) => m['type'] == 'playback')) {
+      expect(
+        PlayMode.values.map((mode) => mode.name),
+        contains(message['playMode']),
+      );
+      expect(message['canCycleMode'], isA<bool>());
+    }
+    host.close();
+  });
+  testWidgets('L2 cycles the main engine mode and the deck follows the snapshot', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    }
+
+    await settle();
+    host.sink.success({..._state, 'smartRadioSupported': true});
+    await settle();
+    final deck = host.deck;
+    expect(deck.playMode, PlayMode.loopAll);
+    expect(deck.canCycleMode, isTrue);
+
+    await _press(deck, 'L2');
+    await settle();
+    expect(host.player.playMode, PlayMode.smartRadio);
+    expect(deck.playMode, PlayMode.smartRadio);
+    expect(deck.anchor.value!.playMode, PlayMode.smartRadio);
+
+    await _press(deck, 'L2');
+    await settle();
+    expect(host.player.playMode, PlayMode.sequential);
+    expect(deck.playMode, PlayMode.sequential);
+
+    // On radio L2 does nothing: the snapshot locks the mode and the icon.
+    host.sink.success({..._state, 'trackId': 'radio:live', 'title': ''});
+    await settle();
+    expect(deck.canCycleMode, isFalse);
+    await _press(deck, 'L2');
+    await settle();
+    expect(host.player.playMode, PlayMode.sequential);
+    expect(deck.playMode, PlayMode.sequential);
+    host.close();
+  });
 }
 
 class _Host {

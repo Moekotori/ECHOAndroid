@@ -15,7 +15,19 @@ void main(List<String> args) {
   exitCode = report.code;
 }
 
-const _keys = ['up', 'down', 'left', 'right', 'A', 'B', 'X', 'Y', 'L1', 'R1'];
+const _keys = [
+  'up',
+  'down',
+  'left',
+  'right',
+  'A',
+  'B',
+  'X',
+  'Y',
+  'L1',
+  'R1',
+  'L2',
+];
 const _paths = ['channel', 'view'];
 
 ({int code, List<String> lines}) checkTrace(Iterable<String> lines) {
@@ -124,7 +136,7 @@ const _paths = ['channel', 'view'];
   report.add(switch (code) {
     0 => '至少一条路径日志配对完整；仍需对照实际按压次数与下屏实见。',
     1 => '日志存在异常，请按序号检查。',
-    _ => '证据不足：至少一条路径须覆盖初始、触摸上屏后、触摸下屏后的 10 个键。',
+    _ => '证据不足：至少一条路径须覆盖初始、触摸上屏后、触摸下屏后的 ${_keys.length} 个键。',
   });
   return (code: code, lines: report);
 }

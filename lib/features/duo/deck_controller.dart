@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../player/player_controller.dart';
 import 'deck_key.dart';
 import 'deck_library.dart';
 import 'duo_protocol.dart';
@@ -256,7 +257,9 @@ class DeckController extends ChangeNotifier {
             old?.playing != next.playing ||
             old?.buffering != next.buffering ||
             old?.playIntent != next.playIntent ||
-            old?.hasTrack != next.hasTrack) {
+            old?.hasTrack != next.hasTrack ||
+            old?.playMode != next.playMode ||
+            old?.canCycleMode != next.canCycleMode) {
           notifyListeners();
         }
       case 'output':
@@ -299,6 +302,9 @@ class DeckController extends ChangeNotifier {
         return;
       case DeckKey.r1:
         transport('next');
+        return;
+      case DeckKey.l2:
+        cycleMode();
         return;
       case DeckKey.y:
         // Y is the album page switch wherever the keys are. Closed, it
@@ -1053,6 +1059,18 @@ class DeckController extends ChangeNotifier {
         'queueRevision': queue!.revision,
       }),
     );
+  }
+
+  /// The mode the main engine last reported, and whether it can be cycled.
+  PlayMode get playMode => anchor.value?.playMode ?? PlayMode.loopAll;
+  bool get canCycleMode =>
+      connected && hasTrack && anchor.value?.canCycleMode == true;
+
+  /// Asks the main engine to step to its next play mode. The icon never
+  /// guesses: it changes when the snapshot carrying the new mode comes back.
+  void cycleMode() {
+    if (!canCycleMode) return;
+    unawaited(_command('cyclePlayMode'));
   }
 
   void transport(String action) {

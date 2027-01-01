@@ -22,6 +22,7 @@ void main() {
           'Y',
           'L1',
           'R1',
+          'L2',
         ]),
       );
       for (final key in DeckKey.values) {

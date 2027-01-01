@@ -4827,7 +4827,7 @@
   "duoUnavailable": "Second display unavailable. Returned to one screen.",
   "duoWaiting": "Waiting for playback",
   "duoExit": "Exit dual screen",
-  "duoControls": "↑↓ Select  A Play  B Back  X Play/pause  L/R Skip  ←→ Seek 5 s  Y Albums",
+  "duoControls": "↑↓ Select  A Play  B Back  X Play/pause  L/R Skip  ←→ Seek 5 s  Y Albums  L2 Mode",
   "duoTopQueueControls": "←→ Switch  ↓ Enter queue  Y Albums",
   "duoTopAlbumsControls": "←→ Switch  ↓ Open albums  Y Queue",
   "duoQueueFailed": "Queue sync failed. Tap to retry.",
