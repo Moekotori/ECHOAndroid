@@ -1261,6 +1261,10 @@ class DeckController extends ChangeNotifier {
       library.refresh();
       _fillLibrary();
     }
+    // The pager closed while the request was out: the refusal is the
+    // echo of a page the upper screen will never take, not a failure
+    // worth interrupting for.
+    if (action == 'lyricScroll' && !lyricsStatic) return;
     _showNotice(error);
   }
 
