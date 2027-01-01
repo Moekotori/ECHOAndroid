@@ -380,10 +380,16 @@ class DuoDisplay extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, box) {
           final wide = box.maxWidth > box.maxHeight;
-          final side = math.min(
-            box.maxWidth * (wide ? .36 : .54),
-            box.maxHeight * (wide ? .76 : .37),
-          );
+          // 唱槽螺旋横排照作者单屏的上限：装饰唱片至多半屏高（≤440），省下的宽度
+          // 让给歌词唱片；否则两张唱片等大并排。
+          final groovePair =
+              wide && legacy == LegacyLyricsLook.grooveSpiral && hasLyrics;
+          final side = groovePair
+              ? math.min(box.maxHeight * .5, 440.0)
+              : math.min(
+                  box.maxWidth * (wide ? .36 : .54),
+                  box.maxHeight * (wide ? .76 : .37),
+                );
           final artBox = SizedBox.square(
             dimension: side,
             child: plainArt

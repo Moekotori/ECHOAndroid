@@ -669,6 +669,51 @@ void main() {
       expect(artworkRecord.playing, isFalse);
       expect(artworkRecord.current, contains('Current track'));
       expect(records.where((r) => r.clock != null), hasLength(1));
+      // 横排一大一小：装饰唱片照作者单屏的上限（至多半屏高），歌词唱片更大。
+      final artworkSide = tester
+          .getSize(find.byWidget(artworkRecord))
+          .shortestSide;
+      final lyricSide = tester
+          .getSize(find.byWidget(records.last))
+          .shortestSide;
+      expect(
+        artworkSide,
+        lessThanOrEqualTo(tester.getSize(find.byType(DuoDisplay)).height / 2),
+      );
+      expect(artworkSide, lessThan(lyricSide));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'groove spiral captions carry only the translation, under the lyric record',
+    (tester) async {
+      await mount(
+        tester,
+        readOnly: true,
+        prefs: {'lyricsStyle': 'groove_spiral'},
+        load: (_) async => const [
+          LyricLine(Duration.zero, 'Line one', translation: '第一句译文'),
+          LyricLine(Duration(seconds: 9), 'Line two'),
+        ],
+      );
+      // 歌词本体沿唱槽转；右碟下的字幕条是作者舞台的翻译/音译区，内容只有
+      // 当前行的翻译——没有翻译的歌那里就是空的，不是漏画。
+      final caption = find.text('第一句译文');
+      expect(caption, findsOneWidget);
+      final record = tester.getRect(
+        find.byWidget(
+          tester.widgetList<GrooveRecord>(find.byType(GrooveRecord)).last,
+        ),
+      );
+      expect(tester.getRect(caption).top, greaterThanOrEqualTo(record.bottom));
+      expect(tester.getRect(caption).bottom, lessThanOrEqualTo(468));
+      settings.setAll({'translation': false});
+      // 作者的 AnimatedSwitcher 留着旧字幕淡出，等退场动画走完再找。
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('第一句译文'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
