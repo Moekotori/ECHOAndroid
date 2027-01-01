@@ -49,6 +49,7 @@ Future<void> mount(
   required Future<List<LyricLine>> Function(String) load,
   Map<String, Object> prefs = const {},
   Size size = const Size(833, 468),
+  Map<String, Object> song = _song,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -56,14 +57,20 @@ Future<void> mount(
   final messenger = tester.binding.defaultBinaryMessenger;
   const events = EventChannel('app.echo.platform/playback/state');
   const methods = MethodChannel('app.echo.platform/playback');
+  const spectrum = EventChannel('app.echo.platform/playback/dsp-spectrum');
   final local = ValueNotifier(true);
   messenger.setMockStreamHandler(
     events,
     MockStreamHandler.inline(
       onListen: (_, listener) {
-        listener.success(_song);
+        listener.success(song);
       },
     ),
+  );
+  // 播放中荧光频谱会订阅原生 FFT 通道：给它一个不出帧的空流。
+  messenger.setMockStreamHandler(
+    spectrum,
+    MockStreamHandler.inline(onListen: (_, _) {}),
   );
   messenger.setMockMethodCallHandler(methods, (call) async {
     if (call.method == 'queueSnapshot') {
@@ -108,6 +115,7 @@ Future<void> mount(
     player.dispose();
     settings.dispose();
     messenger.setMockStreamHandler(events, null);
+    messenger.setMockStreamHandler(spectrum, null);
     messenger.setMockMethodCallHandler(methods, null);
     messenger.setMockDecodedMessageHandler<Object?>(duoBridge, null);
     debugDefaultTargetPlatformOverride = null;
@@ -235,6 +243,30 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('the elapsed time keeps its own second hand while playing', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      load: (_) async => _staticLyrics,
+      prefs: {'lyricsStyle': '终端'},
+      song: {..._song, 'playing': true},
+    );
+    // 播放页挂载时有一次性定时器（提示条 1300ms 等），会顺带重建一次整页；
+    // 先把它们走完，免得不走秒的文字也被蒙对。
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('0:03 / 3:00'), findsOneWidget);
+    // 位置是播放器按时钟现算的，播放途中它不通知监听者（周期快照只默默
+    // 校锚点）。真等一会儿让秒针走过一格，再走一次定时器：文字得自己跟上。
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1300)),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('0:04 / 3:00'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'phosphor skin fills a 1920x1080 upper screen without overflow',

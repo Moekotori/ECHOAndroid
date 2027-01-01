@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -262,17 +263,8 @@ class _NowPlaying extends StatelessWidget {
             style: terminalText(14, PhosphorTone.dim),
           ),
         const SizedBox(height: 6),
-        // 只读的已播/总时长，播放器每有位置变化就跟着刷新。
-        ListenableBuilder(
-          listenable: player,
-          builder: (context, _) {
-            final played = formatDuration(player.position);
-            return Text(
-              '$played / $total',
-              style: terminalText(12, PhosphorTone.faint),
-            );
-          },
-        ),
+        // 只读的已播/总时长，跟着播放走秒。
+        _Elapsed(player: player, total: total),
       ],
     );
     final side = coverSize;
@@ -304,6 +296,69 @@ class _NowPlaying extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 已播/总时长，播放中每秒重画一次。[PlayerController.position] 是按时钟
+/// 现算的，播放途中它不通知监听者（周期快照只默默校锚点），光听 player
+/// 只会在换歌、暂停这些时刻刷新。
+class _Elapsed extends StatefulWidget {
+  const _Elapsed({required this.player, required this.total});
+
+  final PlayerController player;
+  final String total;
+
+  @override
+  State<_Elapsed> createState() => _ElapsedState();
+}
+
+class _ElapsedState extends State<_Elapsed> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.player.addListener(_refresh);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_Elapsed old) {
+    super.didUpdateWidget(old);
+    if (old.player != widget.player) {
+      old.player.removeListener(_refresh);
+      widget.player.addListener(_refresh);
+      _sync();
+    }
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    widget.player.removeListener(_refresh);
+    super.dispose();
+  }
+
+  /// 播放中走秒；暂停时位置不动，不必重画。
+  void _sync() {
+    if (widget.player.playing) {
+      _tick ??= Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+    } else {
+      _tick?.cancel();
+      _tick = null;
+    }
+  }
+
+  void _refresh() {
+    if (!mounted) return;
+    _sync();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    '${formatDuration(widget.player.position)} / ${widget.total}',
+    style: terminalText(12, PhosphorTone.faint),
+  );
 }
 
 /// 新内容像被终端打印出来一样逐字出现；关闭动效时直接显示。
