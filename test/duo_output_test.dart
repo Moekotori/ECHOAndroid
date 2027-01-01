@@ -1799,6 +1799,109 @@ void main() {
     expect(ui.commands, hasLength(2));
     expect(find.text('操作未完成，请重试'), findsOneWidget);
   });
+  testWidgets('L2 ignores long-press repeats, duplicate downs and orphan ups', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    await ui.press('L2', repeat: 5);
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(1),
+      reason: 'a held L2 keeps one step',
+    );
+
+    // 重连之外再试同一键的两种坏序列：重复 down 只走一步，孤儿 up 不出事。
+    await ui.send({'type': 'key', 'key': 'L2', 'phase': 'down'});
+    await ui.send({'type': 'key', 'key': 'L2', 'phase': 'down'});
+    await ui.send({'type': 'key', 'key': 'L2', 'phase': 'up'});
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(2),
+    );
+    await ui.send({'type': 'key', 'key': 'L2', 'phase': 'up'});
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(2),
+      reason: 'an orphan up changes nothing',
+    );
+  });
+
+  testWidgets('L2 cycles the mode with the output panel open', (tester) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    await tester.tap(ui.chip);
+    await ui.settle();
+    expect(ui.panel, findsOneWidget);
+    await ui.press('L2');
+    await ui.settle();
+    expect(ui.commands.last['action'], 'cyclePlayMode');
+    expect(ui.panel, findsOneWidget, reason: 'the mode cycle is not navigation');
+  });
+
+  testWidgets('a track switch out of radio arms the mode button again', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    final button = find.byKey(const ValueKey('duo-transport-mode'));
+    await ui.send(_deckAnchor(0, seq: 2, canCycleMode: false));
+    await ui.settle();
+    expect(tester.widget<IconButton>(button).onPressed, isNull);
+
+    // 换回普通曲目：队列与快照到齐后按钮回来，L2 照常发命令。
+    await ui.send(_deckQueue(0));
+    await ui.send(_deckAnchor(0, seq: 3));
+    await ui.settle();
+    expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+    await ui.press('L2');
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(1),
+    );
+  });
+
+  testWidgets('a cyclePlayMode that never answers times out and stays usable', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    final button = find.byKey(const ValueKey('duo-transport-mode'));
+    ui.holdCommand = Completer<Object?>();
+    await tester.tap(button);
+    await tester.pump();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(1),
+    );
+
+    // 没有回答：五秒后报超时，按钮不卡死。
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('连接超时，请检查播放状态'), findsOneWidget);
+    expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+
+    // 迟到的失败回复落地无副作用，按钮接着用。
+    ui.holdCommand?.complete({
+      'requestId': ui.commands.last['requestId'],
+      'ok': false,
+      'error': 'unavailable',
+    });
+    ui.holdCommand = null;
+    await ui.settle();
+    expect(find.text('操作未完成，请重试'), findsNothing);
+    await tester.tap(button);
+    await ui.settle();
+    expect(
+      ui.commands.where((m) => m['action'] == 'cyclePlayMode'),
+      hasLength(2),
+    );
+    expect(find.text('操作未完成，请重试'), findsNothing);
+  });
+
 }
 
 /// [_deckPath] without one stage, as when nothing is resampled.
