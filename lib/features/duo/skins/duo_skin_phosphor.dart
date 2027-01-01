@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../design/cover_art.dart';
@@ -120,11 +122,8 @@ class _DuoPhosphorSkinState extends State<DuoPhosphorSkin>
       frame: _frame,
       position: () => player.position,
     );
-    // 作者的顶栏不拼，左边距照右栏留出顶边；封面放大占住原本放按键面板的左栏。
-    final info = Padding(
-      padding: const EdgeInsets.fromLTRB(20, 20, 12, 0),
-      child: _NowPlaying(player: player, track: track, coverSize: 160),
-    );
+    // 作者的顶栏不拼，左边距照右栏留出顶边。宽屏时封面占住原本放按键面板的
+    // 左栏：吃掉曲目信息与频谱之外的高度，信息排到封面下面。
     final theme = Theme.of(context);
     // 队列等应用面板打开时读到荧光屏的配色，跟作者的整页播放器一致。
     return Theme(
@@ -139,7 +138,7 @@ class _DuoPhosphorSkinState extends State<DuoPhosphorSkin>
           child: SafeArea(
             child: LayoutBuilder(
               builder: (context, box) {
-                // 横屏：左边曲目信息与频谱，右边整幅歌词日志。
+                // 横屏：左边封面在上、曲目信息在封面下、频谱贴底；右边整幅歌词日志。
                 if (box.maxWidth > box.maxHeight && box.maxWidth >= 600) {
                   return Row(
                     children: [
@@ -147,12 +146,24 @@ class _DuoPhosphorSkinState extends State<DuoPhosphorSkin>
                         flex: 5,
                         child: Column(
                           children: [
-                            info,
-                            const Spacer(),
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  20,
+                                  12,
+                                  0,
+                                ),
+                                child: _NowPlaying(
+                                  player: player,
+                                  track: track,
+                                ),
+                              ),
+                            ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(
                                 20,
-                                0,
+                                16,
                                 12,
                                 16,
                               ),
@@ -175,7 +186,11 @@ class _DuoPhosphorSkinState extends State<DuoPhosphorSkin>
                   children: [
                     Padding(
                       padding: const EdgeInsets.only(top: 16),
-                      child: info,
+                      child: _NowPlaying(
+                        player: player,
+                        track: track,
+                        coverSize: 160,
+                      ),
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
@@ -200,17 +215,18 @@ class _DuoPhosphorSkinState extends State<DuoPhosphorSkin>
 }
 
 /// 封面与曲目信息：荧光封面（无双击收藏）、逐字打出的曲名与歌手、
-/// 已播/总时长的只读文字。
+/// 已播/总时长的只读文字。给了边长就并排（窄屏）；不给就上下排，封面吃掉
+/// 信息之外的高度。
 class _NowPlaying extends StatelessWidget {
   const _NowPlaying({
     required this.player,
     required this.track,
-    required this.coverSize,
+    this.coverSize,
   });
 
   final PlayerController player;
   final Track track;
-  final double coverSize;
+  final double? coverSize;
 
   @override
   Widget build(BuildContext context) {
@@ -219,52 +235,72 @@ class _NowPlaying extends StatelessWidget {
     final total = player.duration > Duration.zero
         ? formatDuration(player.duration)
         : '--:--';
-    return Row(
+    // 换歌时用新的 key 重建，电子束重新扫一遍封面。
+    Widget cover(double side) => PhosphorCover(
+      key: ValueKey(track.id),
+      size: side,
+      child: CoverImage(track.cover, radius: 0, border: false),
+    );
+    final info = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 换歌时用新的 key 重建，电子束重新扫一遍封面。
-        PhosphorCover(
+        // 换歌时曲名重新打一遍，像重新执行。
+        _TypeOn(
           key: ValueKey(track.id),
-          size: coverSize,
-          child: CoverImage(track.cover, radius: 0, border: false),
+          text: title,
+          style: terminalText(
+            18,
+            PhosphorTone.ink,
+            weight: FontWeight.w500,
+          ).copyWith(height: 1.3, shadows: PhosphorTone.glow()),
         ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 换歌时曲名重新打一遍，像重新执行。
-              _TypeOn(
-                key: ValueKey(track.id),
-                text: title,
-                style: terminalText(
-                  18,
-                  PhosphorTone.ink,
-                  weight: FontWeight.w500,
-                ).copyWith(height: 1.3, shadows: PhosphorTone.glow()),
-              ),
-              const SizedBox(height: 3),
-              if (track.artist.isNotEmpty)
-                _TypeOn(
-                  key: ValueKey('${track.id} artist'),
-                  text: track.artist,
-                  style: terminalText(14, PhosphorTone.dim),
-                ),
-              const SizedBox(height: 6),
-              // 只读的已播/总时长，播放器每有位置变化就跟着刷新。
-              ListenableBuilder(
-                listenable: player,
-                builder: (context, _) {
-                  final played = formatDuration(player.position);
-                  return Text(
-                    '$played / $total',
-                    style: terminalText(12, PhosphorTone.faint),
-                  );
-                },
-              ),
-            ],
+        const SizedBox(height: 3),
+        if (track.artist.isNotEmpty)
+          _TypeOn(
+            key: ValueKey('${track.id} artist'),
+            text: track.artist,
+            style: terminalText(14, PhosphorTone.dim),
+          ),
+        const SizedBox(height: 6),
+        // 只读的已播/总时长，播放器每有位置变化就跟着刷新。
+        ListenableBuilder(
+          listenable: player,
+          builder: (context, _) {
+            final played = formatDuration(player.position);
+            return Text(
+              '$played / $total',
+              style: terminalText(12, PhosphorTone.faint),
+            );
+          },
+        ),
+      ],
+    );
+    final side = coverSize;
+    if (side != null) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          cover(side),
+          const SizedBox(width: 14),
+          Expanded(child: info),
+        ],
+      );
+    }
+    // 信息先量出自然高度，封面再吃掉剩下的：左栏比余下高度宽，所以以高定边。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Flexible(
+          child: LayoutBuilder(
+            builder: (context, box) => cover(
+              box.maxHeight.isFinite
+                  ? math.max(0.0, math.min(box.maxWidth, box.maxHeight))
+                  : box.maxWidth,
+            ),
           ),
         ),
+        const SizedBox(height: 14),
+        info,
       ],
     );
   }

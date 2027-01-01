@@ -204,6 +204,39 @@ void main() {
   );
 
   testWidgets(
+    'phosphor skin enlarges the cover and stacks the track info under it',
+    (tester) async {
+      await mount(
+        tester,
+        load: (_) async => _staticLyrics,
+        prefs: {'lyricsStyle': '终端'},
+      );
+      // Let the type-on finish so the texts can be found whole: the first
+      // frame only stamps the ticker's start, the second one moves it.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      final cover = tester.getRect(find.byType(PhosphorCover));
+      // 160 was the size it had beside the info; now the cover takes what
+      // the left column leaves above the info and the spectrum.
+      expect(cover.width, greaterThan(240));
+      expect(cover.height, cover.width);
+      final title = tester.getRect(find.text('Current track'));
+      final artist = tester.getRect(find.text('Artist'));
+      final clock = tester.getRect(find.text('0:03 / 3:00'));
+      expect(title.left, cover.left);
+      expect(title.top, greaterThanOrEqualTo(cover.bottom));
+      expect(artist.top, greaterThan(title.bottom));
+      expect(clock.top, greaterThan(artist.bottom));
+      expect(
+        clock.bottom,
+        lessThanOrEqualTo(tester.getRect(find.byType(PhosphorSpectrum)).top),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'phosphor skin fills a 1920x1080 upper screen without overflow',
     (tester) async {
       await mount(
