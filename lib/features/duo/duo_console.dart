@@ -217,19 +217,17 @@ class _DuoConsoleState extends State<DuoConsole> {
 
   /// The two top-bar tabs where the title used to be. The queue tab is the
   /// page when the album page is closed; open, the albums tab is. A frame
-  /// marks the button that holds the keys, filled ink marks the page.
+  /// marks the button that holds the keys; the page itself is not marked,
+  /// because the queue and the album grid do not look alike.
   Widget _headerTabs(AppLocalizations l10n) {
     final deck = _deck;
-    final open = deck.libraryOpen;
     Widget tab(int index, String label, String name) {
       final focused =
           deck.focus == DeckFocus.top &&
           (index == 0 ? deck.top == DeckTop.queue : deck.top == DeckTop.albums);
-      final active = open ? index == 1 : index == 0;
       return _HeaderTab(
         key: ValueKey('duo-lib-tab-$name'),
         label: label,
-        active: active,
         focused: focused,
         onTap: () => deck.showTab(index),
       );
@@ -455,18 +453,18 @@ const _chipFormat = TextStyle(
 );
 
 /// A top bar tab: the albums entry point and the way back to the queue.
-/// Filled while it is the view, framed while it has the keys.
+/// Framed while it has the keys. It is never filled to show which page is
+/// open; the two pages tell themselves apart.
 class _HeaderTab extends StatelessWidget {
   const _HeaderTab({
     super.key,
     required this.label,
-    required this.active,
     required this.focused,
     required this.onTap,
   });
 
   final String label;
-  final bool active, focused;
+  final bool focused;
   final VoidCallback onTap;
 
   @override
@@ -475,11 +473,7 @@ class _HeaderTab extends StatelessWidget {
       button: true,
       selected: focused,
       child: Material(
-        color: active
-            ? _mint
-            : focused
-            ? const Color(0xff1c3039)
-            : Colors.transparent,
+        color: focused ? const Color(0xff1c3039) : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
           side: BorderSide(
@@ -497,11 +491,7 @@ class _HeaderTab extends StatelessWidget {
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
-                color: active
-                    ? _dark
-                    : focused
-                    ? _mint
-                    : _muted,
+                color: focused ? _mint : _muted,
               ),
             ),
           ),
