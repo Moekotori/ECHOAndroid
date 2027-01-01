@@ -1110,4 +1110,166 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+  test('duo upper link claim ownership survives stale releases', () {
+    final link = DuoUpperLink.instance..reset();
+    addTearDown(link.reset);
+    var notified = 0;
+    void count() => notified++;
+    link.addListener(count);
+    final a = Object();
+    final b = Object();
+    link.claimStatic(a);
+    expect(link.staticLyrics, isTrue);
+    expect(notified, 1);
+    link.claimStatic(a);
+    expect(notified, 1, reason: 'the same claimant claims again without noise');
+    link.claimStatic(b);
+    expect(notified, 2, reason: 'a new claimant replaces the old one');
+    expect(link.staticLyrics, isTrue);
+    link.releaseStatic(a);
+    expect(notified, 2, reason: 'the replaced claimant cannot release');
+    expect(link.staticLyrics, isTrue);
+    link.releaseStatic(b);
+    expect(notified, 3);
+    expect(link.staticLyrics, isFalse);
+    link.releaseStatic(b);
+    expect(notified, 3, reason: 'a second release is a no-op');
+    link.releaseStatic(Object());
+    expect(notified, 3, reason: 'a stranger cannot release');
+  });
+
+  testWidgets(
+    'a track change restarts the static deck from its first line',
+    (tester) async {
+      await mount(
+        tester,
+        readOnly: true,
+        prefs: {'lyricsStyle': CatbotLyrics.id},
+        load: (id) async => [
+          for (var i = 0; i < 12; i++)
+            LyricLine(LyricLine.untimed, id == 'sample' ? '\u7532 $i' : '\u4e59 $i'),
+        ],
+      );
+      int line() =>
+          tester.widget<CatbotDeck>(find.byType(CatbotDeck)).clock.value;
+      DuoUpperLink.instance.page(1);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      expect(line(), 4);
+
+      // 换曲：行号归零，认领保持，翻页照新词走。
+      sink.success({..._song, 'trackId': 'next', 'queueRevision': 6});
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(line(), 0);
+      expect(DuoUpperLink.instance.staticLyrics, isTrue);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      expect(line(), 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'the metro deck pages four lines at a time and stops at both ends',
+    (tester) async {
+      await mount(
+        tester,
+        readOnly: true,
+        prefs: {'lyricsStyle': RetroPlayerLyrics.metro},
+        load: (_) async => [
+          for (var i = 0; i < 12; i++) LyricLine(LyricLine.untimed, '站 $i'),
+        ],
+      );
+      expect(DuoUpperLink.instance.staticLyrics, isTrue);
+      int line() => tester
+          .widget<MetroRouteView>(find.byType(MetroRouteView))
+          .clock
+          .value;
+      expect(line(), 0);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      expect(line(), 4);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      expect(line(), 8);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      expect(line(), 11, reason: '末行停住');
+      DuoUpperLink.instance.page(-1);
+      await tester.pump();
+      expect(line(), 7);
+      for (var i = 0; i < 3; i++) {
+        DuoUpperLink.instance.page(-1);
+      }
+      await tester.pump();
+      expect(line(), 0, reason: '首行停住');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'static lyrics in the chat skin page from the deck and land back',
+    (tester) async {
+      await mount(
+        tester,
+        readOnly: true,
+        prefs: {'lyricsStyle': '消息'},
+        load: (_) async => [
+          for (var i = 0; i < 60; i++) LyricLine(LyricLine.untimed, '消息 $i'),
+        ],
+      );
+      expect(DuoUpperLink.instance.staticLyrics, isTrue);
+      final scroll = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(DuoChatSkin),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(scroll.position.hasContentDimensions, isTrue);
+      final top = scroll.position.pixels;
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final paged = scroll.position.pixels;
+      expect(paged, greaterThan(top));
+      DuoUpperLink.instance.page(-1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(scroll.position.pixels, lessThan(paged));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'switching skins never drops the static lyrics claim mid-frame',
+    (tester) async {
+      await mount(
+        tester,
+        readOnly: true,
+        prefs: {'lyricsStyle': '消息'},
+        load: (_) async => [
+          for (var i = 0; i < 20; i++) LyricLine(LyricLine.untimed, '消息 $i'),
+        ],
+      );
+      expect(DuoUpperLink.instance.staticLyrics, isTrue);
+      // 新上屏先挂、旧上屏后卸：认领在同一帧内换手，中间不得断开，
+      // 否则下屏的翻页键会闪一下、会话也会多发两条 lyrics 消息。
+      var flap = false;
+      void watch() {
+        if (!DuoUpperLink.instance.staticLyrics) flap = true;
+      }
+
+      DuoUpperLink.instance.addListener(watch);
+      settings.setAll({'lyricsStyle': CatbotLyrics.id});
+      await tester.pump();
+      await tester.pump();
+      DuoUpperLink.instance.removeListener(watch);
+      expect(flap, isFalse, reason: '样式切换期间静态歌词认领不断开');
+      expect(find.byType(DuoCatbotSkin), findsOneWidget);
+      expect(find.byType(DuoChatSkin), findsNothing);
+      expect(DuoUpperLink.instance.staticLyrics, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

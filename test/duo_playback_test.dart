@@ -1260,6 +1260,23 @@ void main() {
     expect(deck.playMode, PlayMode.sequential);
     host.close();
   });
+  testWidgets('a lyricScroll answers without a snapshot burst', (tester) async {
+    final host = await _Host.open(tester);
+    final link = DuoUpperLink.instance..reset();
+    addTearDown(link.reset);
+    final upper = Object();
+    link.claimStatic(upper);
+    await tester.pump();
+    int snapshots() =>
+        host.toDeck.where((m) => m['type'] == 'playback').length;
+    final before = snapshots();
+    host.deck.pageLyrics(1);
+    await tester.pump();
+    await tester.pump();
+    expect(link.pages, 1);
+    expect(snapshots(), before, reason: '翻页不是播放状态变化，不发快照');
+    host.close();
+  });
 }
 
 class _Host {
