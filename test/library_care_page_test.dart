@@ -125,6 +125,7 @@ void main() {
       }
 
       await page(const AiLyricsPage());
+      expect(find.text('AI 歌词 Beta'), findsWidgets);
       expect(find.text('自动补全逐字时间'), findsOneWidget);
       await t.tap(find.text('自动补全逐字时间'));
       await t.pumpAndSettle();

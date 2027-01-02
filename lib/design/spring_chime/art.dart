@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../colors.dart';
 
 /// 原图来自 ECHO-GPUI 的 extensions/spring-chime 1.7.2。
-String springAsset(String name) => 'assets/spring_chime/$name.png';
+String springAsset(String name) => 'assets/spring_chime/$name.webp';
 
 class SpringArt extends StatelessWidget {
   const SpringArt(

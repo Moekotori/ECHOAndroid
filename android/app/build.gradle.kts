@@ -39,6 +39,11 @@ android {
             .getOrElse(androidLocalProperties.getProperty("ECHO_ONEDRIVE_CLIENT_ID", ""))
     }
 
+    // Compress native libraries in APKs. Android extracts them on install.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
     buildTypes.configureEach {
         if (name == "debug" || name == "profile") {
             applicationIdSuffix = ".dev"
