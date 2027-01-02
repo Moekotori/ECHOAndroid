@@ -36,14 +36,18 @@ subprojects {
         }
     }
 }
-// The JNI plugins use an older namespace check. Finalize their Android DSL on AGP 9.
+// These Flutter adapters ship JVM sources and inherit a newer default NDK.
+// Keep them on the toolchain used by JNI, playback and the CI build.
 subprojects {
-    if (name in setOf("jni", "jni_flutter")) {
+    val jniPlugin = name in setOf("jni", "jni_flutter")
+    if (jniPlugin || name in setOf("integration_test", "webview_flutter_android")) {
         plugins.withId("com.android.library") {
             extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
                 .finalizeDsl {
-                    if (it.namespace.isNullOrBlank()) it.namespace = "com.github.dart_lang.$name"
-                    if (name == "jni") it.ndkVersion = "27.2.12479018"
+                    if (jniPlugin && it.namespace.isNullOrBlank()) {
+                        it.namespace = "com.github.dart_lang.$name"
+                    }
+                    it.ndkVersion = "27.2.12479018"
                 }
         }
     }
