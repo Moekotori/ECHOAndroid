@@ -87,7 +87,6 @@ const _paths = ['channel', 'view'];
       final effect = switch (phase) {
         'up' => 'up',
         'repeat' when !_keys.take(4).contains(key) => 'ignored',
-        'down' when key == 'Y' => 'unbound',
         _ => key,
       };
       final expected = pending.remove(seq);

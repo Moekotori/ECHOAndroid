@@ -94,6 +94,9 @@ void main() {
       isLocal: () => local.value,
       onDisplay: display.add,
       onFailure: () => fail('Duo startup failed'),
+      outputInfo: () => null,
+      signalPath: () => null,
+      l10n: () => null,
     );
     options = PlayerOptions(
       player: player,

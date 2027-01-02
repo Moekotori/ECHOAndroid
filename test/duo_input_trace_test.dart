@@ -27,11 +27,7 @@ List<String> _round() {
       for (final phase in ['down', 'up']) {
         seq++;
         final stamp = '#$seq $key:$phase:${100 + seq} path=channel';
-        final effect = phase == 'up'
-            ? 'up'
-            : key == 'Y'
-            ? 'unbound'
-            : key;
+        final effect = phase == 'up' ? 'up' : key;
         lines.add('4 host $stamp via=key device=45 src=1025 code=96 repeat=0');
         lines.add('5 B $stamp match=true effect=$effect count=$count');
       }

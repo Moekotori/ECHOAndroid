@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:echo_mobile/features/duo/deck_controller.dart';
+import 'package:echo_mobile/features/duo/deck_library.dart';
 import 'package:echo_mobile/features/duo/duo_console.dart';
 import 'package:echo_mobile/features/duo/duo_protocol.dart';
 import 'package:echo_mobile/features/duo/duo_session.dart';
@@ -13,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 
 const _methods = MethodChannel('app.echo.platform/playback');
 const _events = EventChannel('app.echo.platform/playback/state');
+const _library = MethodChannel('app.echo.platform/library');
 const _lower = BasicMessageChannel<Object?>(
   'test/duo_lower',
   StandardMessageCodec(),
@@ -54,6 +57,86 @@ const _anchor = {
   'canSeek': true,
   'seq': 1,
 };
+
+/// Rows as the native library plugin answers them. `displayDeviceTrack` needs
+/// a file name (or MIME type) to name the codec.
+const _albumRows = [
+  {
+    'id': 't1',
+    'title': 'One',
+    'artist': 'One',
+    'durationMs': 120000,
+    'clipStartMs': 0,
+    'clipEndMs': 120000,
+    'album': 'Alpha',
+    'albumId': 'al1',
+    'fileName': '01 One.flac',
+    'trackNumber': 1,
+    'discNumber': 1,
+    'hasArtwork': true,
+  },
+  {
+    'id': 't2',
+    'title': 'Two',
+    'artist': 'Two',
+    'durationMs': 130000,
+    'clipStartMs': 0,
+    'clipEndMs': 130000,
+    'album': 'Alpha',
+    'albumId': 'al1',
+    'fileName': '02 Two.flac',
+    'trackNumber': 2,
+    'discNumber': 1,
+  },
+  {
+    'id': 't3',
+    'title': 'Three',
+    'artist': 'Three',
+    'durationMs': 140000,
+    'clipStartMs': 0,
+    'clipEndMs': 140000,
+    'album': 'Alpha',
+    'albumId': 'al1',
+    'fileName': '03 Three.flac',
+    'trackNumber': 3,
+    'discNumber': 1,
+  },
+];
+const _alphaLead = {
+  'id': 't1',
+  'title': 'One',
+  'artist': 'One',
+  'durationMs': 120000,
+  'clipStartMs': 0,
+  'clipEndMs': 120000,
+  'hasArtwork': true,
+};
+const _libAlbums = [
+  {
+    'id': 'al1',
+    'title': 'Alpha',
+    'albumArtist': 'One',
+    'trackCount': 3,
+    'durationMs': 390000,
+    'year': 2020,
+    'lead': _alphaLead,
+  },
+  {
+    'id': 'al2',
+    'title': 'Beta',
+    'albumArtist': 'Two',
+    'trackCount': 1,
+    'durationMs': 90000,
+    'lead': {
+      'id': 't9',
+      'title': 'Nine',
+      'artist': 'Two',
+      'durationMs': 90000,
+      'clipStartMs': 0,
+      'clipEndMs': 90000,
+    },
+  },
+];
 
 Future<Object?> _incoming(WidgetTester tester, Map data) async {
   final result = Completer<Object?>();
@@ -259,6 +342,9 @@ void main() {
       expect(deck.queue!.current, 2);
       await _press(deck, 'B');
       expect(deck.selected, 2);
+      await _press(deck, 'Y');
+      expect(host.actions, isEmpty);
+      // M2: Y opens the library over the queue; Y again closes it back.
       await _press(deck, 'Y');
       expect(host.actions, isEmpty);
       await _press(deck, 'A', repeat: 2);
@@ -567,6 +653,301 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('library reads answer pages, covers with an LRU hit', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester);
+    final calls = <MethodCall>[];
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    host.library = (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'albums':
+          return {'albums': _libAlbums, 'totalCount': 5, 'nextOffset': 2};
+        case 'albumTracks':
+          return _albumRows;
+        case 'artwork':
+          return bytes;
+      }
+      throw MissingPluginException();
+    };
+    final albums =
+        await _incoming(tester, {
+              'type': 'query',
+              'what': 'libraryAlbums',
+              'engineId': 1,
+              'requestId': 10,
+              'offset': 0,
+              'limit': 60,
+            })
+            as Map;
+    expect(albums, containsPair('ok', true));
+    expect(calls.single.arguments, {
+      'query': '',
+      'sort': 'album',
+      'descending': false,
+      'offset': 0,
+      'limit': 60,
+    });
+    final rows = (albums['data'] as Map)['items'] as List;
+    expect(rows, hasLength(2));
+    expect(rows[0], {
+      'id': 'al1',
+      'title': 'Alpha',
+      'artist': 'One',
+      'year': 2020,
+      'trackCount': 3,
+      'coverId': 't1',
+    });
+    // No artwork on the lead: no coverId, and no year without a tag.
+    expect(rows[1], {
+      'id': 'al2',
+      'title': 'Beta',
+      'artist': 'Two',
+      'trackCount': 1,
+    });
+
+    final albumSongs =
+        await _incoming(tester, {
+              'type': 'query',
+              'what': 'libraryAlbumTracks',
+              'engineId': 1,
+              'requestId': 12,
+              'albumId': 'al1',
+            })
+            as Map;
+    final albumData = albumSongs['data'] as Map;
+    expect(albumData, containsPair('total', 3));
+    expect((albumData['items'] as List)[0], containsPair('trackNumber', 1));
+
+    final first =
+        await _incoming(tester, {
+              'type': 'query',
+              'what': 'libraryArtwork',
+              'engineId': 1,
+              'requestId': 13,
+              'trackId': 't1',
+              'size': 128,
+            })
+            as Map;
+    final second =
+        await _incoming(tester, {
+              'type': 'query',
+              'what': 'libraryArtwork',
+              'engineId': 1,
+              'requestId': 14,
+              'trackId': 't1',
+              'size': 128,
+            })
+            as Map;
+    expect(first['data'], {'bytes': bytes});
+    expect(second['data'], {'bytes': bytes});
+    expect(calls.where((c) => c.method == 'artwork'), hasLength(1));
+
+    // A stale engine, a replayed request and a non-local session all refuse.
+    expect(
+      await _incoming(tester, {
+        'type': 'query',
+        'what': 'libraryAlbums',
+        'engineId': 2,
+        'requestId': 15,
+      }),
+      containsPair('error', 'stale'),
+    );
+    expect(
+      await _incoming(tester, {
+        'type': 'query',
+        'what': 'libraryAlbums',
+        'engineId': 1,
+        'requestId': 10,
+      }),
+      containsPair('error', 'stale'),
+    );
+    host.local.value = false;
+    await tester.pump();
+    expect(
+      await _incoming(tester, {
+        'type': 'query',
+        'what': 'libraryAlbums',
+        'engineId': 1,
+        'requestId': 16,
+      }),
+      containsPair('error', 'stale'),
+    );
+    host.close();
+  });
+
+  testWidgets('playLibrary plays the album queue at the pick', (tester) async {
+    final host = await _Host.open(tester);
+    host.library = (call) async {
+      if (call.method == 'albumTracks') return _albumRows;
+      throw MissingPluginException();
+    };
+    final reply = await _incoming(tester, {
+      'type': 'command',
+      'action': 'playLibrary',
+      'kind': 'album',
+      'albumId': 'al1',
+      'trackId': 't2',
+      'engineId': 1,
+      'requestId': 20,
+    });
+    await tester.pump();
+    expect(reply, containsPair('ok', true));
+    final play = host.actions.single;
+    expect(play.method, 'play');
+    expect(play.arguments['trackId'], 't2');
+    expect(play.arguments['trackIds'], ['t1', 't2', 't3']);
+    expect(play.arguments['startIndex'], 1);
+
+    // A pick the album no longer contains answers instead of playing.
+    final stale = await _incoming(tester, {
+      'type': 'command',
+      'action': 'playLibrary',
+      'kind': 'album',
+      'albumId': 'al1',
+      'trackId': 'zz',
+      'engineId': 1,
+      'requestId': 21,
+    });
+    expect(stale, containsPair('error', 'libraryChanged'));
+    // Bad arguments and an unknown kind are refused, not thrown.
+    expect(
+      await _incoming(tester, {
+        'type': 'command',
+        'action': 'playLibrary',
+        'kind': 'album',
+        'albumId': 'al1',
+        'engineId': 1,
+        'requestId': 22,
+      }),
+      containsPair('error', 'failed'),
+    );
+    expect(
+      await _incoming(tester, {
+        'type': 'command',
+        'action': 'playLibrary',
+        'kind': 'radio',
+        'trackId': 't1',
+        'engineId': 1,
+        'requestId': 23,
+      }),
+      containsPair('error', 'unsupported'),
+    );
+    expect(host.actions, hasLength(1));
+    host.close();
+  });
+
+  testWidgets(
+    'deck album pick plays through the session and lands on the new track',
+    (tester) async {
+      final host = await _Host.open(tester);
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      );
+      final reads = <String>[];
+      host.library = (call) async {
+        reads.add(call.method);
+        switch (call.method) {
+          case 'albums':
+            return {'albums': _libAlbums, 'totalCount': 2};
+          case 'albumTracks':
+            return _albumRows;
+          case 'artwork':
+            return Uint8List.fromList(png);
+        }
+        throw MissingPluginException();
+      };
+      Future<void> settle() async {
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 1));
+        }
+      }
+
+      final deck = host.deck;
+      await _press(deck, 'Y');
+      await settle();
+      expect(deck.libraryOpen, isTrue);
+      expect(deck.library.albumsTotal, 2);
+      // A drills into the first album, down picks its second song, A plays it.
+      await _press(deck, 'A');
+      await settle();
+      expect(deck.library.level, DeckLibraryLevel.album);
+      expect(deck.library.albumSongs!.rows, hasLength(3));
+      await _press(deck, 'down');
+      expect(deck.library.albumCursor, 1);
+      await _press(deck, 'A');
+      await settle();
+      final play = host.actions.single;
+      expect(play.method, 'play');
+      expect(play.arguments['trackId'], 't2');
+      expect(play.arguments['trackIds'], ['t1', 't2', 't3']);
+      expect(play.arguments['startIndex'], 1);
+      // The ok closes the library before the new queue arrives.
+      expect(deck.libraryOpen, isFalse);
+      expect(deck.focus, DeckFocus.queue);
+      // Native now reports the album queue: a new revision at the pick.
+      host.revision = 8;
+      host.items = [
+        for (final row in _albumRows)
+          {
+            'id': row['id'],
+            'title': row['title'],
+            'artist': row['artist'],
+            'durationMs': row['durationMs'],
+          },
+      ];
+      host.sink.success({
+        ..._state,
+        'trackId': 't2',
+        'title': 'Two',
+        'queueRevision': 8,
+        'queueIndex': 1,
+        'playing': true,
+      });
+      await settle();
+      expect(deck.queue!.revision, 8);
+      expect(deck.queue!.current, 1);
+      expect(deck.selected, 1);
+      expect(deck.anchor.value!.revision, 8);
+      expect(deck.anchor.value!.current, 1);
+      // The deck read the catalog through the session, never directly: the
+      // grid page plus the next-page prefetch while the total was unknown,
+      // and the album list for the drill-in and again for the play.
+      expect(reads.where((m) => m == 'albums'), hasLength(2));
+      expect(reads.where((m) => m == 'albumTracks'), hasLength(2));
+      host.close();
+    },
+  );
+
+  testWidgets('without a catalog, library reads and plays are refused', (
+    tester,
+  ) async {
+    final host = await _Host.open(tester, withLibrary: false);
+    expect(
+      await _incoming(tester, {
+        'type': 'query',
+        'what': 'libraryAlbums',
+        'engineId': 1,
+        'requestId': 40,
+      }),
+      containsPair('error', 'unsupported'),
+    );
+    expect(
+      await _incoming(tester, {
+        'type': 'command',
+        'action': 'playLibrary',
+        'kind': 'album',
+        'albumId': 'al1',
+        'trackId': 't1',
+        'engineId': 1,
+        'requestId': 41,
+      }),
+      containsPair('error', 'unavailable'),
+    );
+    host.close();
+  });
 }
 
 class _Host {
@@ -581,13 +962,24 @@ class _Host {
   late MockStreamHandlerEventSink sink;
   late DeckController deck;
   int revision = 7;
+
+  /// What the native queue snapshot answers with. A play replaces both the
+  /// revision and the rows.
+  List<Map<String, Object?>> items = _tracks;
   int failures = 0;
   bool holdToggle = false, failToggle = false;
   bool _closed = false;
   final toggleReplies = <Completer<void>>[];
   int id = 1;
 
-  static Future<_Host> open(WidgetTester tester) async {
+  /// The `app.echo.platform/library` mock a library test installs. Unset
+  /// methods behave like a host without the plugin.
+  Future<Object?>? Function(MethodCall call)? library;
+
+  static Future<_Host> open(
+    WidgetTester tester, {
+    bool withLibrary = true,
+  }) async {
     final host = _Host(tester);
     final messenger = tester.binding.defaultBinaryMessenger;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -595,9 +987,17 @@ class _Host {
       debugDefaultTargetPlatformOverride = null;
       messenger.setMockStreamHandler(_events, null);
       messenger.setMockMethodCallHandler(_methods, null);
+      messenger.setMockMethodCallHandler(_library, null);
       messenger.setMockDecodedMessageHandler<Object?>(duoBridge, null);
       messenger.setMockDecodedMessageHandler<Object?>(_lower, null);
     });
+    if (withLibrary) {
+      messenger.setMockMethodCallHandler(_library, (call) async {
+        final handler = host.library;
+        if (handler == null) throw MissingPluginException();
+        return handler(call);
+      });
+    }
     messenger.setMockStreamHandler(
       _events,
       MockStreamHandler.inline(
@@ -609,7 +1009,7 @@ class _Host {
     );
     messenger.setMockMethodCallHandler(_methods, (call) async {
       if (call.method == 'queueSnapshot') {
-        return {'revision': host.revision, 'items': _tracks};
+        return {'revision': host.revision, 'items': host.items};
       }
       host.actions.add(call);
       if (call.method == 'toggle' && host.failToggle) {
@@ -643,6 +1043,10 @@ class _Host {
       isLocal: () => host.local.value,
       onDisplay: host.visible.add,
       onFailure: () => host.failures++,
+      outputInfo: () => null,
+      signalPath: () => null,
+      l10n: () => null,
+      library: withLibrary ? LocalMusicLibrary.device : null,
     );
     host.deck = DeckController(channel: _lower);
     addTearDown(host.close);
