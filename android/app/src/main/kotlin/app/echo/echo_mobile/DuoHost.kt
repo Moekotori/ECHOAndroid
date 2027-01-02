@@ -157,7 +157,9 @@ internal class DuoHost(
                 if (channel !== deck) reply.reply(null)
                 else fromDeck(id, message as? Map<*, *>, reply)
             }
-            val panel = DuoWindow(activity, display, engine) { trace("touch lower") }
+            val panel = DuoWindow(
+                activity, display, engine, { trace("touch lower") }, ::key, ::motion,
+            ) { trace("focus lower=$it") }
             window = panel
             panel.setOnDismissListener {
                 if (window === panel) {
@@ -249,6 +251,7 @@ internal class DuoHost(
     fun motion(event: MotionEvent) = active && pad.motion(event)
     fun releaseKeys() = pad.release()
     fun touchUpper() { if (active) trace("touch upper") }
+    fun focusUpper(hasFocus: Boolean) { if (active) trace("focus upper=$hasFocus") }
 
     private fun forward(key: String, event: KeyEvent, origin: String) {
         if (!active) return
