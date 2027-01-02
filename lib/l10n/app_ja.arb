@@ -2964,7 +2964,7 @@
   "duoUnavailable": "下画面を使用できないため、1画面に戻りました",
   "duoWaiting": "再生待ち",
   "duoExit": "2画面を終了",
-  "duoControls": "↑↓ 選択  A 再生  B 戻る  X 再生/一時停止  L/R 曲送り  ←→ 5 秒移動  Y アルバム",
+  "duoControls": "↑↓ 選択  A 再生  B 戻る  X 再生/一時停止  L/R 曲送り  ←→ 5 秒移動  Y アルバム  L2 モード",
   "duoTopQueueControls": "←→ 切替  ↓ キューへ  Y アルバム",
   "duoTopAlbumsControls": "←→ 切替  ↓ アルバムへ  Y キューへ",
   "duoQueueFailed": "キューの同期に失敗しました。タップして再試行",

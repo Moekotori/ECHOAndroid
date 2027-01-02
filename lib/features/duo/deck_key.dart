@@ -12,7 +12,8 @@ enum DeckKey {
   x('X', '播放 / 暂停', LogicalKeyboardKey.gameButtonX),
   y('Y', '曲库开关', LogicalKeyboardKey.gameButtonY),
   l1('L1', '上一首', LogicalKeyboardKey.gameButtonLeft1),
-  r1('R1', '下一首', LogicalKeyboardKey.gameButtonRight1);
+  r1('R1', '下一首', LogicalKeyboardKey.gameButtonRight1),
+  l2('L2', '下个播放模式', LogicalKeyboardKey.gameButtonLeft2);
 
   const DeckKey(this.label, this.action, this.logical);
   final String label;

@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import '../player/player_controller.dart';
+
 const duoBridge = BasicMessageChannel<Object?>(
   'app.echo/duo_bridge',
   StandardMessageCodec(),
@@ -56,13 +58,25 @@ class DeckAnchor {
       hasTrack = data['hasTrack'] == true,
       canSeek = data['canSeek'] == true,
       hasNext = data['hasNext'] == true,
-      hasPrevious = data['hasPrevious'] == true;
+      hasPrevious = data['hasPrevious'] == true,
+      playMode =
+          PlayMode.values.asNameMap()[data['playMode']] ?? PlayMode.loopAll,
+      canCycleMode = data['canCycleMode'] is bool
+          ? data['canCycleMode'] as bool
+          : true;
 
   final int seq, revision, duration, _position;
   final int? current;
   final double speed;
   final bool playing, buffering, hasTrack, canSeek, hasNext, hasPrevious;
   final bool playIntent;
+
+  /// One of the single screen's play modes; an unknown or missing name falls
+  /// back to its default, so an older host never breaks the deck.
+  final PlayMode playMode;
+
+  /// False on radio and podcasts, which have no play mode; missing means yes.
+  final bool canCycleMode;
   final _elapsed = Stopwatch()..start();
 
   bool get moving => playing && !buffering && hasTrack;

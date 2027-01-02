@@ -251,6 +251,11 @@ class DuoSession extends ChangeNotifier {
         case 'next':
           if (!player.hasNext) return result('unavailable');
           await playback.next();
+        case 'cyclePlayMode':
+          // Radio and podcasts have no play mode; the single screen ignores
+          // the key there too. Everything else follows its exact rotation.
+          if (player.isRadio || player.isPodcast) return result('unavailable');
+          player.playMode = player.nextPlayMode;
         case 'setExclusive':
           // The session only exists for native playback, so there is no
           // settings fallback as on the single screen.
@@ -573,6 +578,8 @@ class DuoSession extends ChangeNotifier {
       'hasTrack': player.track != null,
       'hasNext': player.hasNext,
       'hasPrevious': player.hasPrevious,
+      'playMode': player.playMode.name,
+      'canCycleMode': !player.isRadio && !player.isPodcast,
     });
   }
 }

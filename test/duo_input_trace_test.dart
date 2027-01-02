@@ -23,6 +23,7 @@ List<String> _round() {
       'Y',
       'L1',
       'R1',
+      'L2',
     ]) {
       for (final phase in ['down', 'up']) {
         seq++;
@@ -45,7 +46,7 @@ void main() {
       lines.add(late);
       final result = checkTrace(lines);
       expect(result.code, 0, reason: result.lines.join('\n'));
-      expect(result.lines.first, contains('已配对 60'));
+      expect(result.lines.first, contains('已配对 66'));
     },
   );
 
@@ -53,7 +54,9 @@ void main() {
     'ready alone, or input before touching both screens, is insufficient',
     () {
       expect(checkTrace(_round().take(2)).code, 2);
-      expect(checkTrace(_round().take(42)).code, 2);
+      // Ready and the whole initial scene only: clean pairs, but the upper
+      // and lower touch contexts are still missing.
+      expect(checkTrace(_round().take(46)).code, 2);
     },
   );
 
