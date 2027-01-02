@@ -778,6 +778,47 @@ void main() {
     host.close();
   });
 
+  for (final reconnect in [false, true]) {
+    final change = reconnect ? 'deck replacement' : 'output change';
+    testWidgets('a pending album pick is discarded after $change', (
+      tester,
+    ) async {
+      final host = await _Host.open(tester);
+      final read = Completer<void>();
+      var started = false;
+      host.library = (call) async {
+        if (call.method != 'albumTracks') throw MissingPluginException();
+        started = true;
+        await read.future;
+        return _albumRows;
+      };
+      final response = _incoming(tester, {
+        'type': 'command',
+        'action': 'playLibrary',
+        'kind': 'album',
+        'albumId': 'al1',
+        'trackId': 't2',
+        'engineId': 1,
+        'requestId': 20,
+      });
+      await tester.pump();
+      expect(started, isTrue);
+      if (reconnect) {
+        await host.reconnect(2);
+      } else {
+        host.local.value = false;
+        await tester.pump();
+        expect(host.session.active, isFalse);
+      }
+      read.complete();
+      final reply = await response;
+      await tester.pump();
+      expect(host.actions, isEmpty);
+      expect(reply, containsPair('error', 'stale'));
+      host.close();
+    });
+  }
+
   testWidgets('playLibrary plays the album queue at the pick', (tester) async {
     final host = await _Host.open(tester);
     host.library = (call) async {

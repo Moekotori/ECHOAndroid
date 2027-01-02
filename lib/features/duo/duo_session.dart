@@ -305,6 +305,10 @@ class DuoSession extends ChangeNotifier {
         final albumId = data['albumId'];
         if (albumId is! String || albumId.isEmpty) return 'failed';
         final rows = await library.albumTracks(albumId);
+        // Album lookup can outlive the deck or a switch away from local output.
+        if (!active || data['engineId'] != _engine || !isLocal()) {
+          return 'stale';
+        }
         final index = rows.indexWhere((row) => row.id == trackId);
         if (index < 0) return 'libraryChanged';
         queue = [for (final row in rows) displayDeviceTrack(row)];
