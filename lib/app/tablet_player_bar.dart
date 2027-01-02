@@ -17,6 +17,7 @@ import '../features/library/device_playlist_actions.dart';
 import '../features/library/track.dart';
 import '../features/lyrics/lyric_line.dart';
 import '../features/player/mini_lyrics.dart';
+import '../features/player/mini_track_title.dart';
 import '../features/player/output_badge.dart';
 import '../features/player/player_controller.dart';
 import '../features/player/player_glyphs.dart';
@@ -260,10 +261,9 @@ class _IdentityState extends State<_Identity> {
                   children: [
                     GestureDetector(
                       onTap: widget.onOpen,
-                      child: Text(
+                      child: MiniTrackTitle(
                         title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        playing: player.playing,
                         style: TextStyle(
                           fontSize: 19,
                           height: 1.15,

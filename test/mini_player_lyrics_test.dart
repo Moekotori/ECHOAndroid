@@ -9,12 +9,118 @@ import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/features/player/mini_lyric_scroll.dart';
 import 'package:echo_mobile/features/player/mini_lyrics.dart';
 import 'package:echo_mobile/features/player/mini_player.dart';
+import 'package:echo_mobile/features/player/mini_track_title.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
+import 'package:echo_mobile/l10n/localization.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show MaterialApp, Scaffold;
 
 void main() {
+  testWidgets('迷你栏长歌名在主标题和歌词下方都能滚动，暂停时还原', (tester) async {
+    const track = Track(
+      id: 'long',
+      title: '山间列车与夜空中的星星（音乐会现场录音完整版）',
+      artist: 'Artist',
+      album: 'Album',
+      duration: Duration(minutes: 4),
+      quality: AudioQuality.lossless('FLAC'),
+      cover: CoverArt(1),
+      indexKey: 'S',
+    );
+    final player = PlayerController()..play(track);
+    final settings = SettingsController(initial: {'miniLyrics': false});
+    addTearDown(player.dispose);
+    addTearDown(settings.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appLocalizationDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: SettingsScope(
+          settings: settings,
+          child: PlayerScope(
+            player: player,
+            child: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 340,
+                  child: MiniPlayer(
+                    onOpen: () {},
+                    onQueue: () {},
+                    lyrics: (_) async => const [
+                      LyricLine(
+                        Duration.zero,
+                        'Current line',
+                        end: Duration(minutes: 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final title = find.text(track.title);
+    double left() => tester.getTopLeft(title).dx;
+    for (final lyrics in [false, true]) {
+      settings.set('miniLyrics', lyrics);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Artist'), lyrics ? findsNothing : findsOneWidget);
+      final start = left();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(left(), start);
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(left(), lessThan(start - 20));
+    }
+    player.toggle();
+    await tester.pump();
+    expect(left(), tester.getTopLeft(find.byType(MiniTrackTitle)).dx);
+  });
+
+  testWidgets('短歌名和关闭动效时不滚动，长歌名读到末尾后回程', (tester) async {
+    Widget title(String text, {bool reduced = false}) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: MediaQuery(
+        data: MediaQueryData(disableAnimations: reduced),
+        child: Center(
+          child: SizedBox(
+            width: 80,
+            child: MiniTrackTitle(
+              text,
+              style: const TextStyle(fontSize: 10),
+              playing: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    const long = 'ABCDEFGHIJKLMN';
+    await tester.pumpWidget(title('ABC'));
+    expect(find.byType(OverflowBox), findsNothing);
+    await tester.pumpWidget(title(long, reduced: true));
+    expect(find.byType(OverflowBox), findsNothing);
+    await tester.pumpWidget(title(long));
+    final edge = tester.getTopRight(find.byType(MiniTrackTitle)).dx;
+    double right() => tester.getTopRight(find.text(long)).dx;
+    expect(right(), greaterThan(edge));
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(right(), closeTo(edge, 0.1));
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(right(), greaterThan(edge));
+    await tester.pumpWidget(title('Another title'));
+    expect(tester.getTopLeft(find.text('Another title')).dx, edge - 80);
+  });
+
   testWidgets('同一首歌补全专辑和时长后刷新迷你栏，晚到的旧歌词不能覆盖新结果', (tester) async {
     Track track(String album, int seconds) => Track(
       id: 'metadata',

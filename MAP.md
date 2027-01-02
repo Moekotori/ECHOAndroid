@@ -4,6 +4,8 @@ PC 协议以 D:\ECHO-GPUI 为准；已有 Android 行为与原生组件参考 D:
 
 ## 已落地的入口
 
+**迷你播放条长歌名（#69）。** [滚动歌名](lib/features/player/mini_track_title.dart)由[手机与投送](lib/features/player/mini_player.dart)、[电脑遥控](lib/features/connect/remote_mini_player.dart)和[平板横屏](lib/app/tablet_player_bar.dart)共用。播放时仅超宽歌名订阅[视觉时钟](lib/design/visual_ticks.dart)，首尾停留后往返。歌词出现时，手机歌名移到第二行，滚动独立于歌词行时间。暂停、减弱或关闭动效时静止。短验用 `flutter test --no-pub test/mini_player_lyrics_test.dart`。Android 通知栏与锁屏媒体卡片显示歌名时接收完整标题，是否滚动由系统决定，见 [Media3 通知定制说明](https://developer.android.com/media/media3/session/background-playback#notification-customization)。
+
 **大队列。** [本机队列](lib/features/player/native_queue_list.dart)通过[队列窗口](lib/features/player/queue_window.dart)读取当前索引附近的 128 项，保留最近四页。[滚动列表](lib/features/player/queue_scroll_list.dart)按行高与「接下来」标签定位，保留拖动和移除动画。[地铁线路](lib/features/player/metro_route.dart)只取附近 32 站，按需要补读环线开头或终点。[队列通道](packages/echo_platform/lib/src/local_playback_queue.dart)按原队列位置和版本读取，兼容旧版完整响应。搜索、保存整份队列和核对随机顺序时每批读取 200 项。短验用 `flutter test --no-pub test/queue_window_test.dart test/native_queue_list_test.dart test/queue_interaction_test.dart test/queue_playlist_save_test.dart`。
 
 **歌词与封面。** [逐字高亮](lib/features/lyrics/lyrics_view.dart)在原文、注音与和声都停下时停帧，[行时钟](lib/features/lyrics/lyrics_clock.dart)处理句内停顿后的起唱和同句回退。[逐字排版](lib/features/lyrics/lyric_text.dart)在同一句内复用相同颜色的相同字素。[封面控件](lib/design/cover_art.dart)按显示尺寸向[字节缓存](lib/design/cover_byte_cache.dart)取图，本机和 Navidrome 各两路，行离屏后释放排队请求。已完成的字节最多 48 项、合计 8 MiB，系统内存紧张时清空。[电脑曲库](lib/features/connect/pc_catalog_page.dart)快速滑动时推迟取图，离屏释放[缩略图请求](packages/echo_link/lib/src/catalog.dart)。短验用 `flutter test --no-pub test/cover_scheduler_test.dart test/artwork_rendering_test.dart test/lyric_words_test.dart`。

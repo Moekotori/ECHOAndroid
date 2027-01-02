@@ -17,6 +17,7 @@ import '../connect/hub/cast_outputs.dart';
 import '../library/track.dart';
 import '../lyrics/lyric_line.dart';
 import 'mini_lyrics.dart';
+import 'mini_track_title.dart';
 import 'output_badge.dart';
 import 'player_controller.dart';
 import 'play_pause_ring.dart';
@@ -290,6 +291,7 @@ class _MiniPlayerState extends State<MiniPlayer>
                                         ValueKey(trackId),
                                         _TitleBlock(
                                           key: ValueKey(trackId),
+                                          playing: playing,
                                           title: title?.isNotEmpty == true
                                               ? title!
                                               : context.l10n.unknownTrack,
@@ -408,12 +410,14 @@ Widget _titleSwitcher(BuildContext context, Key current, Widget child) =>
 class _TitleBlock extends StatelessWidget {
   const _TitleBlock({
     super.key,
+    required this.playing,
     required this.title,
     required this.output,
     required this.status,
     this.lyrics,
   });
   final String title, status;
+  final bool playing;
 
   /// 当前曲目与歌词读取入口；读取入口为空时只显示 [status]。
   final (Track, Future<List<LyricLine>> Function(Track)?)? lyrics;
@@ -454,10 +458,9 @@ class _TitleBlock extends StatelessWidget {
                 heightFactor: 1,
                 child:
                     lyric ??
-                    Text(
+                    MiniTrackTitle(
                       title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      playing: playing,
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
@@ -471,12 +474,18 @@ class _TitleBlock extends StatelessWidget {
             Row(
               children: [
                 Flexible(
-                  child: Text(
-                    lyric == null ? status : title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: c.fg2),
-                  ),
+                  child: lyric == null
+                      ? Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: c.fg2),
+                        )
+                      : MiniTrackTitle(
+                          title,
+                          playing: playing,
+                          style: TextStyle(fontSize: 12, color: c.fg2),
+                        ),
                 ),
                 if (output case final badge?) ...[
                   const SizedBox(width: 6),

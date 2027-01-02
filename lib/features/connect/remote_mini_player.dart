@@ -8,6 +8,7 @@ import '../../design/glass.dart';
 import '../../design/pressable.dart';
 import '../../design/single_pointer_guard.dart';
 import '../player/mini_player.dart';
+import '../player/mini_track_title.dart';
 import '../player/output_badge.dart';
 import '../player/play_pause_ring.dart';
 import '../player/spinning_disc.dart';
@@ -117,13 +118,13 @@ class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
                                           AlignmentDirectional.centerStart,
                                       widthFactor: 1,
                                       heightFactor: 1,
-                                      child: Text(
+                                      child: MiniTrackTitle(
                                         now?.title ??
                                             context
                                                 .l10n
                                                 .readingComputerPlayback,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                        key: ValueKey(now?.playbackKey),
+                                        playing: now?.playing ?? false,
                                         style: TextStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w600,
