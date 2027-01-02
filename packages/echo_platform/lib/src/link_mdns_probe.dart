@@ -40,12 +40,21 @@ class LinkMdnsProbe {
     var closed = false;
 
     void query() {
-      for (final socket in sockets) {
+      for (var i = sockets.length - 1; i >= 0; i--) {
         try {
-          socket.send(echoLinkQuery, _group, _port);
-        } on SocketException {
-          // 网络切换时个别接口会暂时发不出去，下次查询再试。
+          sockets[i].send(echoLinkQuery, _group, _port);
+        } on SocketException catch (e) {
+          // Android 17 未授予定位/局域网权限时返回 EPERM (errno=1)，停止反复重试以免每 5s 空转。
+          if (e.osError?.errorCode == 1) {
+            sockets.removeAt(i).close();
+          }
         }
+      }
+      if (sockets.isEmpty) {
+        for (final timer in timers) {
+          timer.cancel();
+        }
+        timers.clear();
       }
     }
 

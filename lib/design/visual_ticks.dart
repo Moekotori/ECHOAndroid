@@ -37,11 +37,15 @@ class _VisualClock extends ChangeNotifier {
       _views[View.of(context)] ??= _VisualClock();
 
   final _rates = <VoidCallback, VisualRate>{};
+  final _smooth60 = <VoidCallback>{};
   AppLifecycleListener? _lifecycle;
   Timer? _timer;
   int? _pending;
   VisualRate? _fastest;
+  bool _running60 = false;
   int generation = 0;
+
+  bool get _hasAny => _rates.isNotEmpty || _smooth60.isNotEmpty;
 
   void subscribe(VoidCallback listener, VisualRate rate) {
     if (!_rates.containsKey(listener)) addListener(listener);
@@ -53,7 +57,23 @@ class _VisualClock extends ChangeNotifier {
   void unsubscribe(VoidCallback listener) {
     if (_rates.remove(listener) == null) return;
     removeListener(listener);
-    if (_rates.isEmpty) {
+    if (!_hasAny) {
+      _lifecycle?.dispose();
+      _lifecycle = null;
+    }
+    _sync(WidgetsBinding.instance.lifecycleState);
+  }
+
+  void subscribe60(VoidCallback listener) {
+    if (_smooth60.add(listener)) addListener(listener);
+    _lifecycle ??= AppLifecycleListener(onStateChange: _sync);
+    _sync(WidgetsBinding.instance.lifecycleState);
+  }
+
+  void unsubscribe60(VoidCallback listener) {
+    if (!_smooth60.remove(listener)) return;
+    removeListener(listener);
+    if (!_hasAny) {
       _lifecycle?.dispose();
       _lifecycle = null;
     }
@@ -65,11 +85,14 @@ class _VisualClock extends ChangeNotifier {
     final fastest = !awake || _rates.isEmpty
         ? null
         : _rates.values.reduce((a, b) => a.steps < b.steps ? a : b);
-    if (_fastest == fastest) return;
+    final want60 = awake && _smooth60.isNotEmpty && fastest != VisualRate.display;
+    if (_fastest == fastest && _running60 == want60) return;
+    final starting60 = want60 && !_running60;
     _fastest = fastest;
+    _running60 = want60;
     _timer?.cancel();
     _timer = null;
-    if (fastest == null) {
+    if (fastest == null && !want60) {
       if (_pending case final id?) {
         SchedulerBinding.instance.cancelFrameCallbackWithId(id);
         _pending = null;
@@ -80,8 +103,10 @@ class _VisualClock extends ChangeNotifier {
     if (fastest == VisualRate.display) {
       _request();
     } else {
+      if (starting60) _request();
+      final ms = want60 ? 16 : fastest!._timerMs;
       _timer = Timer.periodic(
-        Duration(milliseconds: fastest._timerMs),
+        Duration(milliseconds: ms),
         (_) => _request(),
       );
     }
@@ -144,8 +169,10 @@ mixin VisualTicks<T extends StatefulWidget> on State<T> {
       // 用目标时间累加，不能以实际送达时刻重置周期。15 Hz 和 10 Hz 共用
       // 时钟时需要交替间隔一、两拍；高刷下也不能每次都提前半个 60 Hz 帧。
       final us = now.inMicroseconds;
-      final slack = vsync ? 2000 : 8333;
-      if (last == null || rate == clock._fastest || us >= _dueUs + period) {
+      final slack = vsync || clock._running60 ? 2000 : 8333;
+      if (last == null ||
+          (!clock._running60 && rate == clock._fastest) ||
+          us >= _dueUs + period) {
         _dueUs = us + period;
       } else {
         if (us + slack < _dueUs) return;
@@ -207,6 +234,58 @@ mixin VisualLoop<T extends StatefulWidget> on State<T>, VisualTicks<T> {
   @override
   void dispose() {
     phase.dispose();
+    super.dispose();
+  }
+}
+
+/// 60 Hz 顺滑动画（如逐字歌词扫光）：与同一视图的 [_VisualClock] 共用定时器，
+/// 在 120 Hz 屏幕上避免空帧唤醒，且与 30 Hz/10 Hz 背景动画同帧合成。
+mixin VisualSmoothTicks<T extends StatefulWidget> on State<T> {
+  _VisualClock? _smoothClock;
+  bool _smoothActive = false;
+  int _lastSmoothUs = 0;
+
+  bool get smoothTickActive => _smoothActive;
+
+  set smoothTickActive(bool next) {
+    if (_smoothActive == next) return;
+    _smoothActive = next;
+    _syncSmooth();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = TickerMode.valuesOf(context).enabled
+        ? _VisualClock.of(context)
+        : null;
+    if (_smoothClock == next) return;
+    _smoothClock?.unsubscribe60(_onSmoothClock);
+    _smoothClock = next;
+    _syncSmooth();
+  }
+
+  void _syncSmooth() {
+    _lastSmoothUs = 0;
+    if (_smoothActive) {
+      _smoothClock?.subscribe60(_onSmoothClock);
+    } else {
+      _smoothClock?.unsubscribe60(_onSmoothClock);
+    }
+  }
+
+  void _onSmoothClock() {
+    final nowUs = SchedulerBinding.instance.currentFrameTimeStamp.inMicroseconds;
+    if (_lastSmoothUs != 0 && nowUs - _lastSmoothUs < 14000) return;
+    _lastSmoothUs = nowUs;
+    onSmoothTick();
+  }
+
+  void onSmoothTick();
+
+  @override
+  void dispose() {
+    _smoothClock?.unsubscribe60(_onSmoothClock);
     super.dispose();
   }
 }

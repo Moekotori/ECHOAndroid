@@ -133,7 +133,9 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
         surface = next
         surfaceAt = now
         if (remote != null) return
-        val changed = previous == null || previous.copy(positionMs = 0) != next.copy(positionMs = 0)
+        val changed = previous == null ||
+            previous.copy(positionMs = 0, listen = null, finishedListen = null) !=
+            next.copy(positionMs = 0, listen = null, finishedListen = null)
         if (changed || rateChanged || abs(next.positionMs - expected) > 2_500) requestRender()
     }
 

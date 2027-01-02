@@ -51,6 +51,9 @@ internal class LocalCollections(
     val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists", "mobile_playlist_layout")
     private val artworkIo = Dispatchers.IO.limitedParallelism(2)
     private val localArtwork = LocalArtwork(context)
+    private val artworkCache = object : android.util.LruCache<String, ByteArray>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     fun startHistory() = recorder.start()
 
@@ -432,6 +435,8 @@ internal class LocalCollections(
 
     private suspend fun artwork(id: String, size: Int): ByteArray? = withContext(artworkIo) {
         val edge = size.coerceIn(48, 768)
+        val cacheKey = "$id@$edge"
+        artworkCache.get(cacheKey)?.let { return@withContext it }
         val bitmap = if (id.startsWith("playlist-cover:")) {
             val key = id.removePrefix("playlist-cover:")
             val playlistId = key.substringBeforeLast(':')
@@ -445,7 +450,11 @@ internal class LocalCollections(
             (bitmap.height * scale).toInt().coerceAtLeast(1), true)
         try {
             ByteArrayOutputStream().use { stream ->
-                if (scaled.compress(Bitmap.CompressFormat.JPEG, 88, stream)) stream.toByteArray() else null
+                if (scaled.compress(Bitmap.CompressFormat.JPEG, 88, stream)) {
+                    stream.toByteArray().also { bytes ->
+                        if (bytes.size <= 1024 * 1024) artworkCache.put(cacheKey, bytes)
+                    }
+                } else null
             }
         } finally {
             if (scaled !== bitmap) scaled.recycle()

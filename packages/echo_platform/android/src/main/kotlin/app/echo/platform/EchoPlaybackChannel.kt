@@ -92,6 +92,16 @@ internal class EchoPlaybackChannel(
     private var controller: MediaController? = null
     private var sink: EventChannel.EventSink? = null
     private var subscription: Job? = null
+    private var publishPending = false
+    private val publishRunnable = Runnable {
+        publishPending = false
+        publish()
+    }
+    private fun schedulePublish() {
+        if (publishPending) return
+        publishPending = true
+        mainHandler.post(publishRunnable)
+    }
     private val localQueue = LocalPlaybackQueue()
 
     // A paused MediaController can acknowledge shuffle before the engine has
@@ -102,7 +112,7 @@ internal class EchoPlaybackChannel(
             if (player === observedEngine && (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
                 (player.shuffleModeEnabled && events.containsAny(Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY)))) {
-                publish()
+                schedulePublish()
             }
         }
     }
@@ -227,7 +237,7 @@ internal class EchoPlaybackChannel(
             if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
                 folderResume.record(player.currentMediaItem, player.currentPosition, force = true)
             }
-            publish()
+            schedulePublish()
         }
     }
 
@@ -248,20 +258,25 @@ internal class EchoPlaybackChannel(
         this.sink = sink
         subscription = scope.launch {
             connectAndPublish()
+            val surfaceChanges = EchoPlaybackProcessRuntime.surface
+                .map { it.copy(positionMs = 0L, listen = null, finishedListen = null) }
+                .distinctUntilChanged()
             val transitions = EchoPlaybackProcessRuntime.autoMixStatus
                 .map { it.stage to it.reason }.distinctUntilChanged()
             combine(
-                EchoPlaybackProcessRuntime.surface, output.changes, transitions,
+                surfaceChanges, output.changes, transitions,
                 EchoPlaybackProcessRuntime.audioPipelineState.diagnostics.map { it.decoder.name }.distinctUntilChanged(),
                 combine(EchoSleepTimer.changes, EchoPlaybackProcessRuntime.abLoop, library.smartRadio.changes,
                     EchoPlaybackProcessRuntime.queuePaging) { _, _, _, _ -> Unit },
-            ) { _, _, _, _, _ -> Unit }.collect { publish() }
+            ) { _, _, _, _, _ -> Unit }.collect { schedulePublish() }
         }
     }
 
     override fun onCancel(arguments: Any?) {
         subscription?.cancel()
         subscription = null
+        mainHandler.removeCallbacks(publishRunnable)
+        publishPending = false
         sink = null
         observeEngine(null)
     }

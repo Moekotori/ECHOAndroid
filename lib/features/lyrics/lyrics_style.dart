@@ -106,6 +106,9 @@ abstract class LyricsStyle {
   TextStyle alternateTextStyle(double fontSize) =>
       TextStyle(fontSize: fontSize * .55, height: 1.3);
 
+  /// 包装整行歌词（包含原文与翻译/注音），用于统一施加景深虚化、缩放等整行效果。
+  Widget wrapRow(BuildContext context, LyricLineState line, Widget row) => row;
+
   /// 翻译、注音与本行原文同进退：默认随远近变淡，免得远处的译文比原文还清楚。
   /// 样式给原文加了虚化、缩放时应覆盖，一并作用到 [alternates]。
   Widget buildAlternates(
