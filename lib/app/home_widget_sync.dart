@@ -39,6 +39,7 @@ class HomeWidgetSync with WidgetsBindingObserver {
   final _sinceSent = Stopwatch();
   late String _language;
   late AppLocalizations _strings;
+  (String, String)? _appearance;
 
   void start() {
     player.addListener(_syncLocal);
@@ -53,10 +54,39 @@ class HomeWidgetSync with WidgetsBindingObserver {
         _lyricsPlaced = placed;
         _syncLyrics();
       },
+      onAppearanceChanged: (bg, theme) {
+        _appearance = (bg, theme);
+        if (settings.text('widgetBackground') != bg) {
+          settings.set('widgetBackground', bg);
+        }
+        if (settings.text('widgetTheme') != theme) {
+          settings.set('widgetTheme', theme);
+        }
+      },
     );
     unawaited(widgets.refreshPlacement());
+    unawaited(_initAppearance());
     _syncLocal();
     _syncRemote();
+  }
+
+  Future<void> _initAppearance() async {
+    final native = await widgets.getAppearance();
+    if (native != null && native.editedByWidget) {
+      _appearance = (native.background, native.theme);
+      if (settings.text('widgetBackground') != native.background) {
+        settings.set('widgetBackground', native.background);
+      }
+      if (settings.text('widgetTheme') != native.theme) {
+        settings.set('widgetTheme', native.theme);
+      }
+      await widgets.setAppearance(
+        background: native.background,
+        theme: native.theme,
+      );
+      return;
+    }
+    _syncAppearance();
   }
 
   void dispose() {
@@ -85,7 +115,18 @@ class HomeWidgetSync with WidgetsBindingObserver {
       _language = language;
       _refreshLanguage();
     }
+    _syncAppearance();
     _syncLyrics();
+  }
+
+  void _syncAppearance() {
+    final next = (
+      settings.text('widgetBackground'),
+      settings.text('widgetTheme'),
+    );
+    if (next == _appearance) return;
+    _appearance = next;
+    unawaited(widgets.setAppearance(background: next.$1, theme: next.$2));
   }
 
   void _syncLocal() {

@@ -27,4 +27,15 @@
     <string name="echo_widget_previous">Previous</string>
     <string name="echo_widget_favorite">Favorite</string>
     <string name="echo_widget_repeat">Repeat</string>
+    <string name="echo_widget_settings_title">Widget appearance</string>
+    <string name="echo_widget_preview_subtitle">Live wallpaper preview</string>
+    <string name="echo_widget_bg_label">Background</string>
+    <string name="echo_widget_bg_solid">Solid</string>
+    <string name="echo_widget_bg_translucent">Translucent</string>
+    <string name="echo_widget_bg_transparent">None</string>
+    <string name="echo_widget_theme_label">Color</string>
+    <string name="echo_widget_theme_system">System</string>
+    <string name="echo_widget_theme_light">Light</string>
+    <string name="echo_widget_theme_dark">Dark</string>
+    <string name="echo_widget_settings_done">Done</string>
 </resources>

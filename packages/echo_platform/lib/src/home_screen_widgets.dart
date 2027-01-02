@@ -67,10 +67,40 @@ final class HomeScreenWidgets {
   Future<void> setRemote(HomeWidgetRemote? remote) =>
       _send('setRemote', remote?.toChannel());
 
+  Future<void> setAppearance({
+    required String background,
+    required String theme,
+  }) => _send('setAppearance', {'background': background, 'theme': theme});
+
+  Future<({String background, String theme, bool editedByWidget})?>
+  getAppearance() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getAppearance',
+      );
+      if (raw == null) return null;
+      final bg = raw['background'];
+      final theme = raw['theme'];
+      if (bg is String && theme is String) {
+        return (
+          background: bg,
+          theme: theme,
+          editedByWidget: raw['editedByWidget'] == true,
+        );
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// [action] 为 `toggle`、`next` 或 `previous`。
   void bindCommands(
     void Function(String action)? onCommand, {
     void Function(bool)? onLyricsPlaced,
+    void Function(String background, String theme)? onAppearanceChanged,
   }) {
     _channel.setMethodCallHandler(
       onCommand == null
@@ -78,6 +108,15 @@ final class HomeScreenWidgets {
           : (call) async {
               if (call.method == 'lyricsPlaced') {
                 onLyricsPlaced?.call(call.arguments as bool);
+                return;
+              }
+              if (call.method == 'appearanceChanged') {
+                final args = call.arguments as Map;
+                final bg = args['background'];
+                final theme = args['theme'];
+                if (bg is String && theme is String) {
+                  onAppearanceChanged?.call(bg, theme);
+                }
                 return;
               }
               if (call.method != 'command') throw MissingPluginException();

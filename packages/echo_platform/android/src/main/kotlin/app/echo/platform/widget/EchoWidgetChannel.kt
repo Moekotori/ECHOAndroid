@@ -18,6 +18,12 @@ internal class EchoWidgetChannel(context: Context, messenger: BinaryMessenger) :
 
     init {
         runtime.lyricsPlacementChanged = { placed -> channel.invokeMethod("lyricsPlaced", placed) }
+        runtime.appearanceChanged = { style ->
+            channel.invokeMethod(
+                "appearanceChanged",
+                mapOf("background" to style.background, "theme" to style.theme),
+            )
+        }
         channel.setMethodCallHandler(this)
         runtime.bindRemoteCommands { action, index ->
             val name = when (action) {
@@ -49,6 +55,28 @@ internal class EchoWidgetChannel(context: Context, messenger: BinaryMessenger) :
                 runtime.setRemote((call.arguments as? Map<*, *>)?.let(::remote))
                 result.success(null)
             }
+            "getAppearance" -> {
+                val style = runtime.currentAppearance()
+                result.success(
+                    mapOf(
+                        "background" to style.background,
+                        "theme" to style.theme,
+                        "editedByWidget" to runtime.isAppearanceEditedByWidget(),
+                    ),
+                )
+            }
+            "setAppearance" -> {
+                val background = call.argument<String>("background")
+                val theme = call.argument<String>("theme")
+                runtime.setAppearance(
+                    EchoWidgetAppearance(
+                        background = EchoWidgetAppearance.normalizeBackground(background),
+                        theme = EchoWidgetAppearance.normalizeTheme(theme),
+                    ),
+                    notifyApp = false,
+                )
+                result.success(null)
+            }
             else -> result.notImplemented()
         }
     }
@@ -71,6 +99,7 @@ internal class EchoWidgetChannel(context: Context, messenger: BinaryMessenger) :
 
     fun close() {
         runtime.lyricsPlacementChanged = null
+        runtime.appearanceChanged = null
         channel.setMethodCallHandler(null)
         runtime.bindRemoteCommands(null)
     }

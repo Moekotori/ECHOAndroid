@@ -90,6 +90,15 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/echo_widget_large_info" />
         </receiver>
         <receiver android:name="app.echo.platform.widget.EchoWidgetActionReceiver" android:exported="false" />
+        <activity
+            android:name="app.echo.platform.widget.EchoWidgetConfigActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <provider
             android:name="app.echo.platform.widget.EchoWidgetStartup"
             android:authorities="${applicationId}.echo-widgets"

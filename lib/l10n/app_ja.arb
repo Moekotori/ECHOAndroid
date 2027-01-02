@@ -2987,5 +2987,15 @@
   "duoPanelControls": "←→ ページ切替  ↑↓ 選択  A 詳細  B 閉じる  X 再生/一時停止  L/R 曲送り  Y アルバム",
   "duoPanelSwitchControls": "←→ ページ切替  ↑↓ 選択  A USB 排他出力を切替  B 閉じる  X 再生/一時停止  L/R 曲送り  Y アルバム",
   "duoPanelClose": "パネルを閉じる",
-  "duoReadFailed": "読み取れませんでした。再試行しています。"
+  "duoReadFailed": "読み取れませんでした。再試行しています。",
+  "homeWidgetSection": "ホーム画面ウィジェット",
+  "homeWidgetFooter": "ホーム画面のウィジェットを長押しして、壁紙を見ながら透明度や配色を調整することもできます。",
+  "widgetBackground": "ウィジェットの背景",
+  "widgetBgSolid": "標準",
+  "widgetBgTranslucent": "半透明",
+  "widgetBgTransparent": "背景なし",
+  "widgetTheme": "ウィジェットの配色",
+  "widgetThemeSystem": "システム",
+  "widgetThemeLight": "ライト",
+  "widgetThemeDark": "ダーク"
 }

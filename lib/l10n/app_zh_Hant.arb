@@ -3102,5 +3102,15 @@
   "duoPanelControls": "←→ 切換頁面  ↑↓ 選擇  A 展開收起  B 關閉  X 播放/暫停  L/R 切歌  Y 專輯",
   "duoPanelSwitchControls": "←→ 切換頁面  ↑↓ 選擇  A 開關 USB 獨佔  B 關閉  X 播放/暫停  L/R 切歌  Y 專輯",
   "duoPanelClose": "關閉面板",
-  "duoReadFailed": "讀取失敗，正在重試"
+  "duoReadFailed": "讀取失敗，正在重試",
+  "homeWidgetSection": "桌面小工具",
+  "homeWidgetFooter": "也可以在桌面長按小工具進入設定，直接對照桌布調整透明度和配色。",
+  "widgetBackground": "小工具背景",
+  "widgetBgSolid": "預設",
+  "widgetBgTranslucent": "半透明",
+  "widgetBgTransparent": "無背景",
+  "widgetTheme": "小工具配色",
+  "widgetThemeSystem": "跟隨系統",
+  "widgetThemeLight": "淺色",
+  "widgetThemeDark": "深色"
 }

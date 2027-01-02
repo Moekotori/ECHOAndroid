@@ -27,4 +27,15 @@
     <string name="echo_widget_previous">上一首</string>
     <string name="echo_widget_favorite">收藏</string>
     <string name="echo_widget_repeat">迴圈</string>
+    <string name="echo_widget_settings_title">桌面小工具外觀</string>
+    <string name="echo_widget_preview_subtitle">即時桌布預覽</string>
+    <string name="echo_widget_bg_label">背景</string>
+    <string name="echo_widget_bg_solid">預設</string>
+    <string name="echo_widget_bg_translucent">半透明</string>
+    <string name="echo_widget_bg_transparent">無背景</string>
+    <string name="echo_widget_theme_label">配色</string>
+    <string name="echo_widget_theme_system">跟隨系統</string>
+    <string name="echo_widget_theme_light">淺色</string>
+    <string name="echo_widget_theme_dark">深色</string>
+    <string name="echo_widget_settings_done">完成</string>
 </resources>
