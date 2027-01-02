@@ -108,6 +108,21 @@ class PageSurface extends StatelessWidget {
         ? CustomPaint(painter: _WashPainter(wash))
         : (_plain ? CustomPaint(painter: _FlatPainter(c.bg)) : null);
     final theme = Theme.of(context);
+    final scroll = ScrollConfiguration.of(context);
+    final Widget group = BackdropGroup(child: child);
+    // Android Material 3 的 StretchingOverscrollIndicator 在到顶/到底拉扯时会包一层
+    // ImageFiltered(shader) 离屏层，导致内部 BackdropFilter（GlassCard / FrostedBar）
+    // 无法采样下层背景而瞬间失去模糊。改用无离屏隔离的回弹滚动，保持毛玻璃连续稳定。
+    final Widget content =
+        Theme.of(context).platform == TargetPlatform.android
+        ? ScrollConfiguration(
+            behavior: scroll.copyWith(
+              overscroll: false,
+              physics: const BouncingScrollPhysics(),
+            ),
+            child: group,
+          )
+        : group;
     // 不论有没有背景图、底纹，外层画没画，页面都挂在同一个带键的位置上：
     // 开关背景、切换主题只换底下那一层，页面状态（滚动位置等）保留。
     return Stack(
@@ -122,7 +137,7 @@ class PageSurface extends StatelessWidget {
               route: route,
               painted: covered || layer != null,
               // 页面里的磨砂卡片共用一次背景读取（GlassCard 用 BackdropFilter.grouped）。
-              child: BackdropGroup(child: child),
+              child: content,
             ),
           ),
         ),
