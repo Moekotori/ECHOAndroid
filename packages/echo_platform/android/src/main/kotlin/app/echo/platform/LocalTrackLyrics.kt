@@ -55,10 +55,8 @@ internal class LocalTrackLyrics(
         return calibrationKeys.zip(fields).toMap()
     }
 
-    private val calibrationLock = Mutex()
-
     suspend fun setTimingCalibration(id: String, values: Map<String, Any?>?) = withContext(Dispatchers.IO) {
-        calibrationLock.withLock { writeTiming(id, values) }
+        editLock.withLock { writeTiming(id, values) }
     }
 
     private fun writeTiming(id: String, values: Map<String, Any?>?) {
@@ -140,12 +138,10 @@ internal class LocalTrackLyrics(
     // A song may have been edited between opening the preview and tapping Restore.
     suspend fun restoreSelection(id: String, document: String?, offset: Long,
         times: Map<String, Long>? = null, duration: Long = 0): Boolean = editLock.withLock {
-        calibrationLock.withLock restore@{
-            if (!compatibleTiming(id, times, duration, offset)) return@restore false
-            if (!restoreLyrics(id, document, offset)) return@restore false
-            if (times != null && timingCalibration(id) == null) writeTiming(id, times)
-            true
-        }
+        if (!compatibleTiming(id, times, duration, offset)) return@withLock false
+        if (!restoreLyrics(id, document, offset)) return@withLock false
+        if (times != null && timingCalibration(id) == null) writeTiming(id, times)
+        true
     }
 
     private suspend fun restoreLyrics(id: String, document: String?, offset: Long): Boolean {
@@ -171,26 +167,49 @@ internal class LocalTrackLyrics(
 
     fun hasPrevious(id: String): Boolean = previousFile(id).baseFile.isFile
 
-    private suspend fun saveEdit(id: String, lyrics: EchoLyrics) {
+    private suspend fun saveEdit(id: String, lyrics: EchoLyrics, aligned: Boolean, onlyMissing: Boolean, expectedOffset: Long?) {
         val current = selections.readSaved(id, selected = true, reportReadFailure = true)
+        val binding = if (current == null) selections.lyricsUriForTrack(id) else null
+        val oldOffset = if (aligned || onlyMissing) selections.lyricsOffsetForTrack(id) else null
+        val oldTiming = timingCalibration(id)
+        if (onlyMissing && (current != null || binding != null || oldTiming != null || (oldOffset ?: 0L) != 0L) ||
+            expectedOffset != null && oldOffset != expectedOffset) {
+            throw LibraryFailure("lyricsChanged", "Lyrics changed after preview")
+        }
         val snapshot = JSONObject().apply {
             put("version", 1)
             if (current != null) put("lyrics", JSONObject(EchoLyricsJson.encode(current)))
-            else selections.lyricsUriForTrack(id)?.let { put("binding", it.toString()) }
-            timingCalibration(id)?.let { put("calibration", JSONObject(it)) }
+            else binding?.let { put("binding", it.toString()) }
+            oldTiming?.let { put("calibration", JSONObject(it)) }
+            oldOffset?.let { put("beforeAlignmentOffset", it) }
         }.toString().toByteArray()
         require(snapshot.size <= MAX_LYRICS_BYTES + 8192)
         val file = previousFile(id)
         file.baseFile.parentFile?.mkdirs()
         val output = file.startWrite()
+        var resetOffset = false
+        var resetTiming = false
         try {
             output.write(snapshot)
             // 新选用歌词写入失败时回滚暂存文件，仍可恢复上次成功编辑前的版本。
             output.fd.sync()
+            // Generated times already refer to the audio. Remove the old correction once.
+            if (oldOffset != null && oldOffset != 0L) {
+                selections.setLyricsOffsetIfUnchanged(id, oldOffset, 0L)
+                resetOffset = true
+            }
+            if (aligned && oldTiming != null) {
+                writeTiming(id, null)
+                resetTiming = true
+            }
             selections.save(id, lyrics, selected = true)
             file.finishWrite(output)
         } catch (error: Exception) {
             file.failWrite(output)
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (resetOffset) runCatching { selections.setLyricsOffsetIfUnchanged(id, 0L, requireNotNull(oldOffset)) }
+                if (resetTiming) writeTiming(id, oldTiming)
+            }
             throw error
         }
     }
@@ -211,7 +230,11 @@ internal class LocalTrackLyrics(
                 selections.unbindLyrics(id)
                 if (snapshot.has("binding")) selections.bindLyrics(id, Uri.parse(snapshot.getString("binding")))
             }
-            setTimingCalibration(id, calibration)
+            writeTiming(id, calibration)
+            // Respect a later manual correction or an offset synced from another device.
+            if (snapshot.has("beforeAlignmentOffset") && selections.lyricsOffsetForTrack(id) == 0L) {
+                selections.setLyricsOffsetIfUnchanged(id, 0L, snapshot.getLong("beforeAlignmentOffset"))
+            }
             file.delete()
         }
     }
@@ -222,7 +245,8 @@ internal class LocalTrackLyrics(
     }
 
     suspend fun saveSelection(row: LibraryTrackEntity, text: String, name: String?, edited: Boolean = false,
-        wholeFile: Boolean? = null) = withContext(Dispatchers.IO) {
+        wholeFile: Boolean? = null, aligned: Boolean = false, onlyMissing: Boolean = false,
+        expectedOffset: Long? = null) = withContext(Dispatchers.IO) {
         require(name == null || name.length <= 512)
         val trackId = row.id
         val parsed = parse(text, name)
@@ -234,7 +258,7 @@ internal class LocalTrackLyrics(
         }
         editLock.withLock {
             if (edited) {
-                saveEdit(trackId, lyrics)
+                saveEdit(trackId, lyrics, aligned, onlyMissing, expectedOffset)
             } else {
                 selections.save(trackId, lyrics, selected = true)
                 previousFile(trackId).delete()
@@ -244,7 +268,7 @@ internal class LocalTrackLyrics(
                     val anchor = calibration.getValue(key)
                     lyrics.lines.none { !it.isBackground && it.startMs in (anchor - 1)..(anchor + 1) }
                 }) {
-                setTimingCalibration(trackId, null)
+                writeTiming(trackId, null)
             }
         }
     }
@@ -252,14 +276,14 @@ internal class LocalTrackLyrics(
     suspend fun clearSelection(trackId: String) = withContext(Dispatchers.IO) {
         editLock.withLock {
             selections.unbindLyrics(trackId)
-            setTimingCalibration(trackId, null)
+            writeTiming(trackId, null)
             previousFile(trackId).delete()
         }
     }
 
     suspend fun setOffset(trackId: String, offsetMs: Long) {
         require(offsetMs in -30000L..30000L)
-        selections.setLyricsOffset(trackId, offsetMs)
+        editLock.withLock { selections.setLyricsOffset(trackId, offsetMs) }
     }
 
     suspend fun search(
@@ -356,6 +380,12 @@ internal class LocalTrackLyrics(
                 endMs = line.endMs?.let { time(it).coerceAtLeast(0) }, words = line.words.map(::word),
                 romanizationWords = line.romanizationWords.map(::word))
         })
+    }
+
+    suspend fun hasPersonalLyrics(id: String) = withContext(Dispatchers.IO) {
+        timingCalibration(id) != null || selections.lyricsOffsetForTrack(id) != 0L ||
+            selections.lyricsUriForTrack(id) != null ||
+            selections.readSaved(id, selected = true, touchLastAccess = false) != null
     }
 
     suspend fun resolvedForPlayback(row: LibraryTrackEntity): EchoLyrics? {

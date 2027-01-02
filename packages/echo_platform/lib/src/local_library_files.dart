@@ -13,6 +13,73 @@ final class LocalLibraryFiles {
 
   static const _channel = MethodChannel('app.echo.platform/library');
 
+  Future<Map<String, Object?>?> manageLyricModels(String action) =>
+      _channel.invokeMapMethod<String, Object?>('manageLyricModels', {
+        'action': action,
+      });
+
+  Future<List<Map<Object?, Object?>>> compareLyricTimings(
+    String trackId,
+    String requestId,
+    List<List<Map<String, Object>>> candidates, {
+    bool background = false,
+  }) async =>
+      (await _channel.invokeListMethod<Object?>('compareLyricTimings', {
+                'trackId': trackId,
+                'requestId': requestId,
+                'candidates': candidates,
+                'background': background,
+              }) ??
+              const [])
+          .cast<Map<Object?, Object?>>();
+
+  Future<bool> exportTrackLyrics(String fileName, String text) async =>
+      await _channel.invokeMethod<bool>('exportTrackLyrics', {
+        'fileName': fileName,
+        'text': text,
+      }) ==
+      true;
+
+  Future<Map<String, Object?>> inspectLibraryTrack(
+    String id, {
+    bool preview = false,
+  }) async => (await _channel.invokeMapMethod<String, Object?>(
+    'inspectLibraryTrack',
+    {'trackId': id, 'preview': preview},
+  ))!;
+
+  Future<bool> applyLibraryCare(
+    String id,
+    String revision,
+    Map<String, Object> patch,
+  ) async =>
+      await _channel.invokeMethod<bool>('applyLibraryCare', {
+        'trackId': id,
+        'revision': revision,
+        'patch': patch,
+      }) ==
+      true;
+
+  Future<String?> lyricAlignmentStatus() =>
+      _channel.invokeMethod<String>('lyricAlignmentStatus');
+
+  Future<List<Object?>> alignLyrics(
+    String trackId,
+    String requestId,
+    List<Map<String, Object>> lines, {
+    required bool download,
+  }) async =>
+      await _channel.invokeListMethod<Object?>('alignLyrics', {
+        'trackId': trackId,
+        'requestId': requestId,
+        'lines': lines,
+        'download': download,
+      }) ??
+      const [];
+
+  Future<void> cancelLyricAlignment(String requestId) => _channel
+      .invokeMethod<void>('cancelLyricAlignment', {'requestId': requestId});
+
   Future<bool> exportBackup(Map<String, Object> settings) async =>
       await _channel.invokeMethod<bool>('exportLibraryBackup', {
         'settings': settings,
@@ -132,11 +199,15 @@ final class LocalLibraryFiles {
     String trackId, {
     String? title,
     String? artist,
+    bool builtInOnly = false,
   }) async {
-    final rows = await _channel.invokeListMethod<Map<Object?, Object?>>(
-      'searchTrackLyrics',
-      {'trackId': trackId, 'title': ?title, 'artist': ?artist},
-    );
+    final rows = await _channel
+        .invokeListMethod<Map<Object?, Object?>>('searchTrackLyrics', {
+          'trackId': trackId,
+          'title': ?title,
+          'artist': ?artist,
+          if (builtInOnly) 'builtInOnly': true,
+        });
     return [
       for (final row in rows ?? const <Map<Object?, Object?>>[])
         LocalLyricsCandidate.fromMap(row),
@@ -205,12 +276,18 @@ final class LocalLibraryFiles {
     String text,
     String? fileName, {
     bool edited = false,
+    bool aligned = false,
+    bool onlyMissing = false,
+    int? expectedOffset,
     bool? wholeFile,
   }) => _channel.invokeMethod<void>('saveLyricsSelection', {
     'trackId': trackId,
     'text': text,
     'fileName': fileName,
-    if (edited) 'edited': true,
+    if (edited || aligned || onlyMissing) 'edited': true,
+    if (aligned) 'aligned': true,
+    if (onlyMissing) 'onlyMissing': true,
+    'expectedOffset': ?expectedOffset,
     'wholeFile': ?wholeFile,
   });
 

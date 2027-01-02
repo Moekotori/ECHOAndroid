@@ -108,7 +108,7 @@ class PlayerController extends ChangeNotifier {
   };
   bool get hasPrevious => switch ((isNative, _mode)) {
     (true, _) => _native.hasPrevious,
-    (false, PlayMode.shuffle) => _sampleHistory.isNotEmpty,
+    (false, PlayMode.shuffle) => _samplePrevious != null,
     _ => _queue.length > 1,
   };
   LocalAudioOutput get audioOutput => _native.output;
@@ -203,10 +203,17 @@ class PlayerController extends ChangeNotifier {
       return _native.nextTitle ?? _native.upcoming.firstOrNull?.title;
     }
     if (_mode == PlayMode.shuffle) {
-      return forward ? shuffledNext?.title : _sampleHistory.lastOrNull?.title;
+      return forward ? shuffledNext?.title : _samplePrevious?.title;
     }
     if (_queue.isEmpty) return null;
     return _queue[(_sampleIndex + (forward ? 1 : -1)) % _queue.length].title;
+  }
+
+  Track? get _samplePrevious {
+    final heard = _sampleHistory.reversed.where((t) => t != _track).firstOrNull;
+    if (heard != null) return heard;
+    final fallback = _samplePlannedNext ??= _pickSampleShuffle();
+    return fallback != _track ? fallback : null;
   }
 
   Track? get shuffledNext {
@@ -553,7 +560,9 @@ class PlayerController extends ChangeNotifier {
 
   void toggle({bool selectPhone = false}) {
     if (_playback case final playback?) {
-      final target = !playing;
+      // While buffering, the engine already intends to play. Resolve the
+      // action here so a late native state change cannot reverse a tap.
+      final target = !(_pendingPlaying ?? (_playing || _native.buffering));
       _pendingPlaying = target;
       _pendingPlayingTimer?.cancel();
       _pendingPlayingTimer = Timer(
@@ -564,7 +573,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(
         _run(() async {
           try {
-            await playback.toggle();
+            await playback.toggle(play: target);
           } catch (_) {
             if (_pendingPlaying == target) _settlePendingPlaying();
             rethrow;
@@ -671,8 +680,10 @@ class PlayerController extends ChangeNotifier {
     if (_mode == PlayMode.shuffle) {
       if (delta > 0) {
         if (shuffledNext case final next?) _startSample(next);
-      } else if (_sampleHistory.isNotEmpty) {
-        _startSample(_sampleHistory.removeLast(), rememberPrevious: false);
+      } else if (_samplePrevious case final previous?) {
+        final at = _sampleHistory.lastIndexOf(previous);
+        if (at >= 0) _sampleHistory.removeRange(at, _sampleHistory.length);
+        _startSample(previous, rememberPrevious: false);
       }
       return;
     }
@@ -687,7 +698,9 @@ class PlayerController extends ChangeNotifier {
     final current = _track;
     if (current == null) return null;
     final complete = _sampleRule.rule == LocalShuffleRule.complete;
-    final source = complete ? _sampleLibrary : _queue;
+    final source = complete && _sampleLibrary.isNotEmpty
+        ? _sampleLibrary
+        : _queue;
     final eligible = source.where((track) => track != current).toList();
     if (eligible.isEmpty) {
       return complete && source.contains(current) ? current : null;

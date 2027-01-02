@@ -91,8 +91,7 @@ class LinkDeviceActions {
   bool get canBrowse =>
       session != null && (remote.pcOutputOnly || services.phone != null);
   bool get canTransfer =>
-      session?.transfers.hasStorage == true &&
-      device?.canTransferSongs == true;
+      session?.transfers.hasStorage == true && device?.canTransferSongs == true;
 
   /// 收藏与歌单同步、听歌状态同步各按 PC 公告的能力显示。
   bool get canSync =>
@@ -108,7 +107,7 @@ class LinkDeviceActions {
   bool get syncNeedsPairing =>
       device?.authorization == LinkAuthorization.direct;
   bool get canPresence =>
-      services.library != null &&
+      (services.library != null || services.iosAudio != null && services.phone != null) &&
       canControl &&
       device?.capabilities['phonePresence'] == true;
   LinkPhoneLibrary? get sharing => canControl ? session?.phoneLibrary : null;
@@ -184,9 +183,12 @@ class LinkDeviceActions {
   }
 
   /// 从本机曲库挑一首投送到电脑播放。
-  void castPhoneSongs() {
+  Future<void> castPhoneSongs() async {
     final target = session;
     if (target == null) return;
+    final selection = remote.outputSelection;
+    bool current() =>
+        identical(target, session) && remote.outputSelection == selection;
     if (services.library case final library?) {
       _push(
         DeviceLibraryPage(
@@ -196,9 +198,32 @@ class LinkDeviceActions {
             remote,
             track.id,
             expectedSession: target,
+            isCurrent: current,
           ),
         ),
       );
+    } else if (services.iosAudio case final audio?) {
+      try {
+        final id = await pickIosLinkTrack(
+          context,
+          audio,
+          context.l10n.linkCastTrack,
+          current,
+        );
+        if (context.mounted && current() && id != null) {
+          await castLocalTrack(
+            context,
+            remote,
+            id,
+            expectedSession: target,
+            isCurrent: current,
+          );
+        }
+      } on Exception {
+        if (context.mounted && current()) {
+          showEchoToast(context, context.l10n.linkFailure);
+        }
+      }
     }
   }
 
@@ -220,7 +245,7 @@ class LinkDeviceActions {
     return services.phone != null &&
         canControl &&
         now != null &&
-        canContinuePcTrack(now);
+        canContinuePcTrack(now, session);
   }
 
   /// 手机正在播的是这台电脑的歌时，可以交回电脑接着播。
@@ -255,9 +280,16 @@ class LinkDeviceActions {
     remote.continuePlayback(
       (session, isCurrent) => !_queueHandoff
           ? continueOnPc(session, phone, isCurrent)
-          : handoffQueueToPc(session, phone, isCurrent, onPartial: () {
-              if (context.mounted) showEchoToast(context, context.l10n.linkQueuePartial);
-            }),
+          : handoffQueueToPc(
+              session,
+              phone,
+              isCurrent,
+              onPartial: () {
+                if (context.mounted) {
+                  showEchoToast(context, context.l10n.linkQueuePartial);
+                }
+              },
+            ),
       onPc: true,
     );
   }

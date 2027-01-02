@@ -35,6 +35,7 @@ import 'device_album_catalog.dart';
 import 'device_artist.dart';
 import 'device_library_page.dart';
 import 'device_track.dart';
+import 'library_page_window.dart';
 import 'track.dart';
 import 'track_search.dart';
 
@@ -433,25 +434,22 @@ class _SearchState extends State<UnifiedSearchPage> {
       final window = await section.load(cursor, limit);
       if (!mounted || !identical(_sections[section.key], section)) return;
       final next = window.next;
-      final before = section.rows.length;
+      final before = section.length;
       setState(() {
         // 追加的一页淡入，打开页面时恢复的行直接显示。
         if (more && before >= section.restoreCount) section.reveal.mark(before);
-        section.rows.addAll(
-          window.rows.where((row) => section.ids.add(row.id)),
-        );
         section.next = next != null && next > cursor ? next : null;
-        section.ends[section.rows.length] = section.next;
+        section.append(window.rows, cursor, limit);
         section.loading =
-            section.rows.length > before &&
-            section.rows.length < section.restoreCount &&
+            section.length > before &&
+            section.length < section.restoreCount &&
             section.next != null;
       });
       if (section.loading) {
         await _load(section, more: true);
       } else if (_sectionKey(section.key) case final memoryKey?
           when section.expanded) {
-        _memory?.write(memoryKey, section.rows.length);
+        _memory?.write(memoryKey, section.length);
       }
     } on Object {
       if (!mounted || !identical(_sections[section.key], section)) return;
@@ -462,9 +460,48 @@ class _SearchState extends State<UnifiedSearchPage> {
     }
   }
 
+  Widget _sectionTile(BuildContext context, _SearchSection section, int index) {
+    final l = context.l10n;
+    final _SearchRow row;
+    if (section.local) {
+      final range = section.ranges[section.rangeAt(index)];
+      final pages = section.pages;
+      final batch = pages[range.start];
+      if (batch == null) {
+        if (pages.failed(range.start)) {
+          return Center(
+            child: TextButton(
+              onPressed: () => setState(() => pages.retry(range.start)),
+              child: Text(l.retry),
+            ),
+          );
+        }
+        pages.request(
+          range.start,
+          active: () => mounted && identical(_sections[section.key], section),
+          changed: () => setState(() {}),
+          read: () async {
+            final result = await section.load(range.cursor, range.limit);
+            if (result.rows.length != range.length) {
+              if (mounted && identical(_sections[section.key], section)) {
+                setState(() => _sections.remove(section.key));
+              }
+            }
+            return result.rows;
+          },
+        );
+        return const SizedBox(height: 72);
+      }
+      row = batch[index - range.start];
+    } else {
+      row = section.rows[index];
+    }
+    return section.reveal.wrap(index, _resultTile(context, row));
+  }
+
   void _more(_SearchSection section) {
     if (section.loading || !identical(_sections[section.key], section)) return;
-    final reveal = !section.expanded && section.rows.length > _previewSize;
+    final reveal = !section.expanded && section.length > _previewSize;
     setState(() {
       if (reveal) section.reveal.mark(_previewSize);
       section.expanded = true;

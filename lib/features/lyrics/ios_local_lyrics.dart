@@ -11,6 +11,20 @@ class IosLocalLyrics {
 
   final Map _bundle;
 
+  int get offsetMs => (_bundle['offsetMs'] as int? ?? 0).clamp(-30000, 30000);
+
+  /// Apply the song offset after CUE slicing and companion alignment. Untimed
+  /// lyrics retain their negative time and the same offset applies to all words.
+  List<LyricLine> adjusted(List<LyricLine> lines) {
+    if (offsetMs == 0) return lines;
+    final delta = Duration(milliseconds: offsetMs);
+    Duration shift(Duration time) {
+      final adjusted = time + delta;
+      return adjusted.isNegative ? Duration.zero : adjusted;
+    }
+    return [for (final line in lines) line.retimed(shift)];
+  }
+
   List<LyricLine> _read(Map row) {
     final text = row['text'];
     if (text is! String) return const [];

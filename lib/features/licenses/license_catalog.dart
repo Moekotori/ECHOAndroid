@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+const echoMobileSourceUrl = 'https://github.com/Moekotori/ECHOAndroid';
+
 /// 随应用打包、需要单独列出声明的组件：原生音频库、数据和歌词引擎。
 ///
 /// 声明原文取自各自的来源目录（音频部分在 ECHOAndroid 子模块里），经 Flutter 资源打包，
@@ -31,6 +33,34 @@ const _audio = 'third_party/echoandroid/core/playback/third_party/licenses';
 const _autoEq = 'third_party/echoandroid/core/data/src/main/assets/autoeq';
 
 const bundledNotices = [
+  BundledNotice(
+    'ECHO Mobile',
+    'GPL-3.0-only',
+    ['LICENSE'],
+    androidOnly: false,
+    source: echoMobileSourceUrl,
+  ),
+  BundledNotice(
+    'ECHOAndroid',
+    'AGPL-3.0-only',
+    ['third_party/echoandroid/LICENSE'],
+    androidOnly: false,
+    source:
+        '$echoMobileSourceUrl/tree/2f3cdfcfa4cf021084112c8f1ce6195405cab340',
+  ),
+  BundledNotice('NeriPlayer / NeriPlayer-Core · cwuom', 'GPL-3.0', [
+    'third_party/neri/licenses/core-LICENSE',
+  ], source: 'https://github.com/cwuom/NeriPlayer'),
+  BundledNotice(
+    'NeriPlayer NLA v3 · cwuom',
+    'CC BY-NC-SA 4.0 / dictionaries',
+    ['third_party/neri/licenses/NOTICE'],
+    source:
+        'https://github.com/cwuom/NeriPlayer/releases/tag/lyric-alignment-v3',
+  ),
+  BundledNotice('ExecuTorch', 'BSD-3-Clause', [
+    'third_party/neri/licenses/ET-LICENSE',
+  ], source: 'https://github.com/pytorch/executorch/tree/v1.5.1'),
   BundledNotice('FFmpeg', 'LGPL-2.1-or-later', [
     '$_audio/FFmpeg-NOTICE.txt',
     '$_audio/FFmpeg-LGPL-2.1.txt',

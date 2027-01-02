@@ -196,13 +196,30 @@ void main() {
     },
   );
 
-  for (final output in ['phone', 'pc', 'legacy', 'legacyReadFailure']) {
+  for (final output in [
+    'phone',
+    'pc',
+    'legacy',
+    'legacyReadFailure',
+    'phoneFiltered',
+    'pcFiltered',
+    'oldFiltered',
+  ]) {
     test('PC catalog page boundary, duplicate and output $output', () async {
+      final filters = output.endsWith('Filtered')
+          ? encodeLinkFilters([
+              {'Year': 2020},
+              {'Genre': 'R&B'},
+            ])
+          : null;
       final writes = <Map<String, dynamic>>[];
       final reads = <int>[];
       final status = {
         'device': {'id': 'desktop', 'name': 'PC'},
-        'capabilities': {'catalogPlayback': !output.startsWith('legacy')},
+        'capabilities': {
+          'catalogPlayback': !output.startsWith('legacy'),
+          'catalogPlaybackFilters': output == 'pcFiltered',
+        },
         'playback': {'state': 'paused', 'positionMs': 0, 'durationMs': 8000},
       };
       final session = CompanionSession(
@@ -220,6 +237,7 @@ void main() {
             expect(uri.queryParameters['q'], 'Song');
             expect(uri.queryParameters['parentId'], '22');
             expect(uri.queryParameters['sort'], 'playlistOrder');
+            expect(uri.queryParameters['filters'], filters);
             reads.add(page);
             if (page == 2 && output == 'legacyReadFailure') {
               return http.Response('{"error":"library_busy"}', 503);
@@ -248,6 +266,7 @@ void main() {
       addTearDown(session.close);
       await session.connect();
       final first = await session.catalog.browse(
+        filters: filters,
         query: 'Song',
         parentId: '22',
         parentKind: LinkCatalogParent.playlist,
@@ -256,7 +275,8 @@ void main() {
       final backend = _Player();
       final player = PlayerController(playback: backend);
       addTearDown(player.dispose);
-      const scope = PcCatalogPlayback(
+      final scope = PcCatalogPlayback(
+        filters: filters,
         kind: LinkCatalogKind.songs,
         query: 'Song',
         sort: 'playlistOrder',
@@ -268,12 +288,13 @@ void main() {
         page: first,
         track: first.entries.last,
         current: () => true,
-        phone: output == 'phone' ? player : null,
+        phone: output.startsWith('phone') ? player : null,
       );
-      if (output == 'phone') {
+      if (output.startsWith('phone')) {
         expect(backend.ids, ['1']);
         final cursor = backend.cursor!;
         expect(cursor['page'], 2);
+        expect(cursor['filters'], filters);
         expect(cursor.containsKey('url'), isFalse);
         expect(writes, isEmpty);
         final page = await PcCatalogPlayback.load(
@@ -293,9 +314,10 @@ void main() {
           throwsA(isA<LinkException>()),
         );
         expect(reads, [1, 2]);
-      } else if (output == 'pc') {
+      } else if (output.startsWith('pc')) {
         expect(writes.single, {
           'command': 'playCatalog',
+          'filters': ?filters,
           'output': 'pc',
           'kind': 'songs',
           'q': 'Song',
@@ -314,7 +336,7 @@ void main() {
           'trackIds': [
             '1',
             '1',
-            if (output == 'legacy') ...['3', '4'],
+            if (output != 'legacyReadFailure') ...['3', '4'],
           ],
           'startIndex': 1,
         });

@@ -1,0 +1,215 @@
+NeriPlayer lyric alignment files, version 3
+
+nla-t-v3.pte
+  Lyric alignment model trained for NeriPlayer (1.84 million parameters, 8-bit, ExecuTorch).
+  The weights are the same as in nla-t-v2.pte; this file also outputs whether someone
+  is singing.
+  Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+  (CC BY-NC-SA 4.0): https://creativecommons.org/licenses/by-nc-sa/4.0/
+  It may not be used commercially.
+
+  Training data
+  - GTSinger, CC BY-NC-SA 4.0, https://github.com/AaronZ345/GTSinger
+  - M4Singer, CC BY-NC-SA 4.0, https://github.com/M4Singer/M4Singer
+  - 8,289 tracks from the Free Music Archive dataset
+    (https://github.com/mdeff/fma), all CC0, public domain or CC BY. Thirty-second
+    clips of all of them, and longer parts of some of them. No ShareAlike,
+    NonCommercial or NoDerivatives tracks were used. Artists and titles are in
+    nla-v3-training-data.csv.
+  - Training targets for the Free Music Archive tracks were generated with
+    ZIPA, CC BY 4.0, https://github.com/lingjzhu/zipa
+
+nla-c-v3.pte
+  Second model, used to check the first one. Same size and architecture, trained
+  further from the first model. Same licence: CC BY-NC-SA 4.0, no commercial use.
+
+  Training data: everything listed for nla-t-v3.pte, and
+  - RWC Music Database: Popular Music, CC BY-NC 4.0,
+    https://zenodo.org/records/18656623, with the RWC annotations, CC BY-NC 4.0,
+    https://github.com/rwc-music/rwc-annotations-archive
+    Masataka Goto, Hiroki Hashiguchi, Takuichi Nishimura, and Ryuichi Oka:
+    RWC Music Database: Popular, Classical, and Jazz Music Databases. ISMIR 2002.
+    Stefan Balke, Johannes Zeitler, Vlora Arifi-Mueller, Brian McFee, Tomoyasu
+    Nakano, Masataka Goto, and Meinard Mueller: RWC Revisited: Towards a
+    Community-Driven MIR Corpus. TISMIR 9(1), 2026.
+  - 御丹宮くるみ歌声データベース, under its own terms,
+    https://onikuru.info/db-download/
+  - DB制作:おふとんP, under its own terms,
+    https://sites.google.com/view/oftn-utagoedb/
+  - Common Voice, Cantonese, CC0 1.0, https://commonvoice.mozilla.org/
+    Ardila et al.: Common Voice: A Massively-Multilingual Speech Corpus. LREC 2020.
+  - The Zoeng Jyut Gaai Story-telling Speech Dataset (張悦楷講古語音數據集), CC0 1.0,
+    Cantonese Computational Linguistics Infrastructure Development Workgroup,
+    https://huggingface.co/datasets/CanCLID/zoengjyutgaai
+  - words.hk Cantonese speech, published by AlienKevin as CC BY 4.0,
+    https://huggingface.co/datasets/AlienKevin/wordshk_cantonese_speech
+    The Cantonese speech was changed in pitch and length to resemble singing.
+  - CSD: Children's Song Dataset for Singing Voice Research, CC BY-NC-SA 4.0, English
+    part only, converted to 16 kHz, https://doi.org/10.5281/zenodo.4916302
+    Choi, Kim, Park, Yong, Nam: Children's Song Dataset for Singing Voice Research.
+    ISMIR 2020.
+  - 722 songs generated for this purpose with ACE-Step 1.5, MIT,
+    Copyright (c) 2026 ACEStep, https://github.com/ace-step/ACE-Step-1.5
+    Their lyrics were written by a language model.
+  - 88 tracks from the training part of MUSDB18, for non-commercial, educational
+    use, https://sigsep.github.io/datasets/musdb.html
+    Rafii, Liutkus, Stoeter, Mimilakis, Bittner: The MUSDB18 corpus for music
+    separation. 2017. https://doi.org/10.5281/zenodo.1117372
+    Artists and titles are in nla-v3-training-data.csv.
+  - Lyrics for MUSDB18, CC BY-NC-SA 4.0, for research,
+    https://zenodo.org/records/3989267
+    Schulze-Forster, Doire, Richard, Badeau: Phoneme Level Lyrics Alignment and
+    Text-Informed Singing Voice Separation. IEEE/ACM TASLP, 2021.
+  - Lem the Shapeshifter - singing corpus by wik_wav, CC BY 4.0, English part only,
+    converted to 16 kHz,
+    https://huggingface.co/datasets/wik-wav/lem-singing-corpus
+    This model is not presented as, and has no connection with, the character Lem.
+  No audio from any of these sources is included in this release, and neither model
+  can produce speech or singing.
+
+nla-pron-v3.bin
+  Pronunciation table compiled from the sources below. Their licences follow.
+  - pypinyin and pinyin-data (MIT)
+  - CMUdict (BSD-style)
+  - UniDic, through unidic-lite (BSD-3-Clause)
+  - ToJyutping (BSD-2-Clause)
+  - Word list of rime-cantonese by the Cantonese Computational Linguistics
+    Infrastructure Development Workgroup, CC BY 4.0, shortened and converted,
+    https://github.com/rime/rime-cantonese
+    https://creativecommons.org/licenses/by/4.0/
+
+nla-offline-v3-arm64-v8a.zip
+  The manifest, both models, the pronunciation table and the arm64-v8a runtime in
+  one file.
+
+nvs-runtime-executorch-1.5.1-*.zip
+  Unmodified libraries from Maven Central: ExecuTorch 1.5.1 (BSD-3-Clause),
+  fbjni 0.7.0 (Apache-2.0), libc++ (Apache-2.0 WITH LLVM-exception).
+
+==============================================================================
+pypinyin, https://github.com/mozillazg/python-pinyin
+==============================================================================
+
+The MIT License (MIT)
+
+Copyright (c) 2016 mozillazg, 闲耘 <hotoo.cn@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+CMUdict, https://github.com/cmusphinx/cmudict
+==============================================================================
+
+Copyright (C) 1993-2015 Carnegie Mellon University. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+   The contents of this file are deemed to be source code.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the
+   distribution.
+
+This work was supported in part by funding from the Defense Advanced
+Research Projects Agency, the Office of Naval Research and the National
+Science Foundation of the United States of America, and by member
+companies of the Carnegie Mellon Sphinx Speech Consortium. We acknowledge
+the contributions of many volunteers to the expansion and improvement of
+this dictionary.
+
+THIS SOFTWARE IS PROVIDED BY CARNEGIE MELLON UNIVERSITY ``AS IS'' AND
+ANY EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL CARNEGIE MELLON UNIVERSITY
+NOR ITS EMPLOYEES BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+UniDic, https://clrd.ninjal.ac.jp/unidic/
+==============================================================================
+
+Copyright (c) 2011-2017, The UniDic Consortium
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+ * Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+ * Neither the name of the UniDic Consortium nor the names of its
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+ToJyutping, https://github.com/CanCLID/ToJyutping
+==============================================================================
+
+BSD 2-Clause License
+
+Copyright (c) 2024 Cantonese Computational Linguistics Infrastructure Development Workgroup
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

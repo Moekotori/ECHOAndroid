@@ -28,9 +28,9 @@ class Swap extends StatelessWidget {
   Widget build(BuildContext context) {
     final swap = _switcher(context);
     if (!resize) return swap;
-    return AnimatedSize(
-      duration: Motion.of(context, duration),
-      curve: Motion.emphasized,
+    return Motion.resize(
+      context,
+      duration: duration,
       alignment: Alignment.topCenter,
       child: swap,
     );

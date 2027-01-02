@@ -8,6 +8,39 @@ import EchoCueFFmpeg
 /// Import on LocalAudioFiles.imports. Each CUE movement gets its own playable
 /// file so the system player, file sharing and transfer agree on its boundaries.
 enum IosCueFiles {
+    static let extraAudio = ["tak", "ape", "wv", "tta", "bin"]
+
+    static func accepts(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ext == "cue" || IosLocalLyrics.extensions.contains(ext) ||
+            extraAudio.contains(ext) || UTType(filenameExtension: ext)?.conforms(to: .audio) == true
+    }
+
+    static func importFolder(_ folder: URL, into directory: URL, existing: [IosMusicTrack]) throws -> [IosMusicTrack] {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        let urls = try IosFolderImport.collect(folder, accept: accepts)
+        func key(_ track: IosMusicTrack) -> [String] {
+            [track.originalName ?? "", track.title, track.artist ?? "", track.album ?? "",
+             String(track.cueNumber ?? 0), String(track.sizeBytes ?? 0)]
+        }
+        var copies = IosFolderImport.CopyIndex()
+        for track in existing {
+            copies.remember(directory.appendingPathComponent(track.file), key: key(track))
+        }
+        var duplicates = 0
+        let rows = importAudio(urls, into: directory) { track in
+            // This is always an uncommitted UUID file inside EchoAudio.
+            let staged = directory.appendingPathComponent(track.file)
+            guard !copies.insertIfNew(staged, key: key(track)) else { return true }
+            duplicates += 1
+            try? FileManager.default.removeItem(at: staged)
+            return false
+        }
+        if rows.isEmpty && duplicates == 0 { throw IosFolderImport.Failure.unreadable }
+        return rows
+    }
+
     static func embedded(_ asset: AVURLAsset) -> String? {
         let metadata = asset.metadata
         for id in [AVMetadataIdentifier.id3MetadataUnsynchronizedLyric, .iTunesMetadataLyrics] {
@@ -17,10 +50,11 @@ enum IosCueFiles {
         return nil
     }
 
-    static func importAudio(_ urls: [URL], into directory: URL) -> [IosMusicTrack] {
+    static func importAudio(_ urls: [URL], into directory: URL,
+                            keep: (IosMusicTrack) -> Bool = { _ in true }) -> [IosMusicTrack] {
         let audio = urls.filter {
             let suffix = $0.pathExtension.lowercased()
-            return ["tak", "ape", "wv", "tta", "bin"].contains(suffix) ||
+            return extraAudio.contains(suffix) ||
                    UTType(filenameExtension: suffix)?.conforms(to: .audio) == true ||
                    (try? $0.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .audio) == true
         }
@@ -35,9 +69,11 @@ enum IosCueFiles {
         var rows = [IosMusicTrack]()
         for source in audio {
             let ext = source.pathExtension.lowercased()
-            let special = ["tak", "ape", "wv", "tta", "bin"].contains(ext)
+            let special = extraAudio.contains(ext)
             if external[source] == nil && !special {
-                if let track = IosMusicCatalog.copyAudio(source, into: directory, id: UUID().uuidString) {
+                if let track = autoreleasepool(invoking: {
+                    IosMusicCatalog.copyAudio(source, into: directory, id: UUID().uuidString)
+                }), keep(track) {
                     sidecars.attach(to: track, source: source, in: directory, embedded: nil)
                     rows.append(track)
                 }
@@ -70,7 +106,7 @@ enum IosCueFiles {
                 imported = [whole]
                 lyrics = nil
             }
-            for track in imported {
+            for track in imported where keep(track) {
                 sidecars.attach(to: track, source: source, in: directory, embedded: lyrics)
                 rows.append(track)
             }
@@ -107,6 +143,9 @@ enum IosCueFiles {
                 track.albumArtist = part.albumArtist.isEmpty ? album.albumArtist : part.albumArtist
                 track.genre = part.genre.isEmpty ? (tags["GENRE"] ?? album.genre) : part.genre
                 if isCue {
+                    track.trackNumber = part.number
+                    track.year = Int(part.year) ?? album.year
+                    track.discNumber = album.discNumber
                     track.cueStartUs = part.startUs
                     track.cueEndUs = part.endUs
                     track.cueBeforeMs = Int(part.before) * 1000 / 75

@@ -70,14 +70,15 @@ class GrooveLyricsStage extends StatelessWidget {
         child: disc,
         builder: (context, active, disc) {
           final line = clock.lines.elementAtOrNull(active);
-          final translation = showTranslation
-              ? line?.translationFor(translationLanguage)
-              : null;
-          final pronunciation = showPronunciation ? line?.pronunciation : null;
-          final caption = [
-            ?pronunciation,
-            ?translation,
-          ].where((value) => value.trim().isNotEmpty).join('\n');
+          final caption =
+              line
+                  ?.companions(
+                    showPronunciation: showPronunciation,
+                    showTranslation: showTranslation,
+                    language: translationLanguage,
+                  )
+                  .join('\n') ??
+              '';
           return Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [

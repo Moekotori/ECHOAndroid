@@ -21,17 +21,40 @@ class LyricsClock extends ValueNotifier<int> {
 
   final List<LyricLine> lines;
   final activeRows = ValueNotifier<Set<int>>(const {});
+  // 已经唱完的行不再逐帧读位置。复用换行采样，识别同一句内的回退。
+  final sampledPosition = ValueNotifier(Duration.zero);
   late final _anchors = <int>[
     for (var i = 0; i < lines.length; i++)
       if (!lines[i].background) i,
   ];
   late final _ends = _lineEnds();
   late final _latestEnd = _latestEnds();
-  late final _boundaries = <int>{
-    for (final line in lines) line.at.inMicroseconds,
-    for (final end in _ends)
-      if (end != null) end.inMicroseconds,
-  }.toList()..sort();
+  late final _boundaries = _sampleBoundaries();
+
+  List<int> _sampleBoundaries() {
+    final times = <int>{};
+    void addPauses(Duration start, List<LyricWord> words) {
+      Duration? previous = start;
+      for (final word in words) {
+        // An implicit end coincides with the next start. Only genuine gaps
+        // need to wake a sleeping sweep, never every adjacent syllable.
+        if (previous != null && word.start > previous) {
+          times.add(word.start.inMicroseconds);
+        }
+        previous = word.end;
+      }
+    }
+
+    for (final line in lines) {
+      times.add(line.at.inMicroseconds);
+      addPauses(line.at, line.words);
+      addPauses(line.at, line.romanizationWords);
+    }
+    for (final end in _ends) {
+      if (end != null) times.add(end.inMicroseconds);
+    }
+    return times.toList()..sort();
+  }
 
   /// 当前播放位置，读的是播放器按时间锚点推算的值，不触发通知。
   final Duration Function() position;
@@ -106,6 +129,7 @@ class LyricsClock extends ValueNotifier<int> {
     final playing = activeAt(position);
     if (!setEquals(activeRows.value, playing)) activeRows.value = playing;
     value = indexAt(position);
+    sampledPosition.value = position;
   }
 
   /// 原始行尾优先，没有行尾时才用逐字结束时间或下一句。
@@ -194,6 +218,7 @@ class LyricsClock extends ValueNotifier<int> {
     _lifecycle?.dispose();
     _timer?.cancel();
     activeRows.dispose();
+    sampledPosition.dispose();
     _timer = null;
     running.dispose();
     super.dispose();

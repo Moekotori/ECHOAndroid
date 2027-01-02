@@ -1,0 +1,38 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoLyricAudio.kt b/core/playback/src/main/java/app/echo/android/playback/EchoLyricAudio.kt
+new file mode 100644
+--- /dev/null
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoLyricAudio.kt
+@@ -0,0 +1,33 @@
++package app.echo.android.playback
++
++import android.content.Context
++import dev.t1m3.qplayer.audio.core.AudioBuf
++
++/** Decode independently of playback. Never share the player's decoder or audio output. */
++fun decodeLyricAudio(
++    context: Context,
++    uri: String,
++    checkBudget: () -> Unit,
++    start: (Int) -> Unit,
++    consume: (FloatArray, Int) -> Unit,
++) {
++    val decoder = EchoAutoMixDecoder(context, uri, checkBudget)
++    try {
++        val spec = decoder.spec()
++        start(spec.sampleRate)
++        val mono = FloatArray(8192)
++        val buffer = AudioBuf(spec.layout, mono.size)
++        while (!decoder.isDrained()) {
++            val count = decoder.decodeInto(buffer)
++            check(decoder.framesDecoded() <= 900L * spec.sampleRate)
++            if (count <= 0) break
++            val samples = buffer.backingArray()
++            val left = buffer.channelBase(0)
++            val right = buffer.channelBase(buffer.channels() - 1)
++            for (i in 0 until count) mono[i] = (samples[left + i] + samples[right + i]) * 0.5f
++            consume(mono, count)
++        }
++    } finally {
++        decoder.close()
++    }
++}

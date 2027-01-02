@@ -97,6 +97,27 @@ Track track(String id) => Track(
 );
 
 void main() {
+  test('Android 未标角色的日文三行词优先取中文译文，明确标记的格式保持原角色', () {
+    final data = preview([
+      {
+        ...line(1000, '赤い箱', translation: 'a ka i ha ko'),
+        'romanization': '红盒子',
+      },
+    ]);
+    final row = DeviceLyrics.displayLines(
+      LocalLyricsPreview.fromMap(data),
+    ).single;
+    expect(row.secondaryCaption(''), '红盒子');
+    expect(row.pronunciation, 'a ka i ha ko');
+    data['format'] = 'ttml';
+    expect(
+      DeviceLyrics.displayLines(
+        LocalLyricsPreview.fromMap(data),
+      ).single.translation,
+      'a ka i ha ko',
+    );
+  });
+
   final embedded = preview([line(1000, '内嵌')]);
   final timedFile = preview([
     line(2000, '风还在', words: [(2000, 2300, '风'), (2300, null, '还在')]),

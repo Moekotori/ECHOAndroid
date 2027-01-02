@@ -1,0 +1,44 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -955,6 +955,40 @@
+         rebuildSummariesIfNeeded(dao, prior.toSummaryKeySet() + next.toSummaryKeySet())
+         true
+     }
++
++    /** Catalog-only enrichment. Never open an audio file for writing. */
++    suspend fun fillMissingMetadata(expected: LibraryTrackEntity, update: EchoTrackMetadataUpdate): Boolean =
++        database.withTransaction {
++            val dao = database.trackDao()
++            val prior = dao.getTrackById(expected.id) ?: return@withTransaction false
++            if (prior != expected || prior.metadataEditedAtEpochMs != null ||
++                !LibraryScanPolicy.isLocalLibrarySource(prior.source) || update.trackId != prior.id
++            ) return@withTransaction false
++            val missingArtist = prior.artist.isBlank() || prior.artist.equals("<unknown>", true)
++            val selected = update.copy(
++                title = prior.title,
++                artist = if (missingArtist) update.artist else prior.artist,
++                album = prior.album?.takeUnless { it.isBlank() || it.equals("<unknown>", true) } ?: update.album,
++                albumArtist = prior.albumArtist?.takeIf { it.isNotBlank() } ?: update.albumArtist,
++                trackNumber = prior.trackNumber ?: update.trackNumber,
++                discNumber = prior.discNumber ?: update.discNumber,
++                year = prior.year ?: update.year,
++                composer = prior.composer,
++                genre = prior.genre?.takeIf { it.isNotBlank() } ?: update.genre,
++                artworkUri = prior.artworkUri?.takeIf { it.isNotBlank() } ?: update.artworkUri,
++                removeArtwork = false,
++            )
++            val next = prior.withUserMetadata(selected, System.currentTimeMillis())
++            if (prior.hasSameUserMetadata(next)) return@withTransaction false
++            dao.upsertBatchWithFts(listOf(next))
++            albumGroupingMaintenance.reconcileAlbums(
++                listOfNotNull(LibraryAlbumGrouping.albumNameForKey(prior.normalizedAlbum),
++                    LibraryAlbumGrouping.albumNameForKey(next.normalizedAlbum)).toSet(),
++                LibraryAlbumGrouping.groupingFolders(listOf(prior.relativePath, next.relativePath)),
++            )
++            rebuildSummariesIfNeeded(dao, prior.toSummaryKeySet() + next.toSummaryKeySet())
++            true
++        }
+ 
+     suspend fun updateTrackMetadata(update: EchoTrackMetadataUpdate): TrackMetadataUpdateResult {
+         val dao = database.trackDao()

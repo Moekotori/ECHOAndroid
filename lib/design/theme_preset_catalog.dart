@@ -6,6 +6,59 @@ import 'theme_decor.dart';
 import 'theme_presets.dart';
 
 const themePresets = <ThemePreset>[
+  // ECHO-GPUI extensions/spring-chime 1.7.2，theme.json 和 gpui-theme.json。
+  ThemePreset(
+    id: 'echo.spring-chime',
+    family: ThemeFamily.gradient,
+    light: ThemeTone(
+      background: 0xfff7f5,
+      surface: 0xfffaf8,
+      hover: 0xffeaeb,
+      border: 0xebcdd2,
+      text: 0x583449,
+      muted: 0x785165,
+      accent: 0xb32044,
+      selected: 0xffdce1,
+      heading: 0x472237,
+      wash: ThemeWash(
+        Color(0xfffffaf6),
+        Color(0xfffff1f1),
+        middle: Color(0xfffff5f3),
+        angle: 132,
+      ),
+      decor: ThemeDecor(
+        progress: (Color(0xfff57374), Color(0xffc82d52)),
+        selected: (Color(0xffffcfdb), Color(0xffffe5e4)),
+        like: Color(0xffd92a58),
+        mark: Color(0xffc22846),
+        shape: ThemeMark.springChime,
+      ),
+    ),
+    dark: ThemeTone(
+      background: 0x17162b,
+      surface: 0x211e37,
+      hover: 0x372944,
+      border: 0x54405f,
+      text: 0xf9e7f0,
+      muted: 0xcdbbd4,
+      accent: 0xffa1b5,
+      selected: 0x552943,
+      heading: 0xfff4eb,
+      wash: ThemeWash(
+        Color(0xff1b1932),
+        Color(0xff322039),
+        middle: Color(0xff1e1c36),
+        angle: 132,
+      ),
+      decor: ThemeDecor(
+        progress: (Color(0xffff81a5), Color(0xffffd393)),
+        selected: (Color(0xff5d284b), Color(0xff432d50)),
+        like: Color(0xffff88a7),
+        mark: Color(0xffffc487),
+        shape: ThemeMark.springChime,
+      ),
+    ),
+  ),
   ThemePreset(
     id: 'classic',
     family: ThemeFamily.clean,

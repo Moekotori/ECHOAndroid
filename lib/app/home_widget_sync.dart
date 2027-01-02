@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:echo_link/echo_link.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/widgets.dart';
 
@@ -33,7 +32,7 @@ class HomeWidgetSync with WidgetsBindingObserver {
   final HomeScreenWidgets widgets;
 
   String? _localKey;
-  (CompanionSession?, String, LyricsSource?)? _lyricsKey;
+  (Object?, String, LyricsSource?)? _lyricsKey;
   bool _lyricsPlaced = false;
   int _request = 0;
   HomeWidgetRemote? _sent;
@@ -110,16 +109,13 @@ class HomeWidgetSync with WidgetsBindingObserver {
       return;
     }
     final key = 'pc:${now.trackId ?? '${now.title}\u0000${now.artist}'}';
-    final elapsed = now.playing
-        ? DateTime.now().difference(remote.receivedAt).inMilliseconds
-        : 0;
     final next = HomeWidgetRemote(
       device: now.device,
       trackId: key,
       title: now.title,
       artist: _strings.pcArtist(now.artist),
       playing: now.playing,
-      positionMs: (now.positionMs + elapsed * now.playbackRate).round(),
+      positionMs: remote.position.inMilliseconds,
       durationMs: now.durationMs,
       playbackRate: now.playbackRate,
       hue: pcCover(now).hue,
@@ -143,7 +139,7 @@ class HomeWidgetSync with WidgetsBindingObserver {
     final id = pc == null ? player.nativeState.trackId : pc.trackId;
     final key = _lyricsPlaced && id != null
         ? (
-            pc == null ? null : remote.companion,
+            pc == null ? null : (remote.sessionKey, pc.epoch, pc.playbackId),
             pc == null ? id : 'pc:$id',
             pc == null && track != null
                 ? lyricsSource(track, player, settings)

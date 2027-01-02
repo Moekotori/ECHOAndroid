@@ -8,8 +8,11 @@ import 'collection_sync.dart';
 import 'connection.dart';
 import 'dsp.dart';
 import 'events.dart';
+import 'outputs.dart';
 import 'phone_library.dart';
 import 'playback.dart';
+import 'playing_media.dart';
+import 'plugins.dart';
 import 'song_files.dart';
 import 'transfers.dart';
 import 'transport.dart';
@@ -27,10 +30,27 @@ class LinkDevice {
   final Map<String, dynamic> capabilities;
 
   bool get canControlPlayback => role == LinkRole.player;
+  bool get canQueueTrack =>
+      canControlPlayback && capabilities['queueTrack'] == true;
+  bool get canRandomQueue =>
+      canControlPlayback && capabilities['randomQueue'] == true;
+  bool get canControlOutput =>
+      canControlPlayback &&
+      authorization == LinkAuthorization.paired &&
+      capabilities['outputControl'] == 1;
+  bool get canControlPlugins =>
+      canControlPlayback &&
+      authorization == LinkAuthorization.paired &&
+      capabilities['pluginControl'] == true;
 
   // Older v2 players omitted songTransfers even when the companion API was enabled.
   bool get canTransferSongs =>
       canControlPlayback && capabilities['songTransfers'] != false;
+  bool get canUploadLyrics =>
+      canControlPlayback &&
+      authorization == LinkAuthorization.paired &&
+      capabilities['lyricsUpload'] == true;
+
   int get activeZone => capabilities['activeZone'] == 2 ? 2 : 1;
   List<int> get playbackZones =>
       canControlPlayback &&
@@ -147,8 +167,20 @@ class CompanionSession implements RemoteSession {
   }
 
   late final catalog = LinkCatalog(_transport);
+  late final outputs = LinkOutputs(
+    _transport,
+    () => !_closed && _device?.canControlOutput == true,
+  );
+  late final plugins = LinkPlugins(
+    _transport,
+    () => !_closed && _device?.canControlPlugins == true,
+  );
   late final collectionSync = LinkCollectionSync(_transport);
-  late final transfers = LinkSongTransfers(_transport, _songStorage);
+  late final transfers = LinkSongTransfers(
+    _transport,
+    _songStorage,
+    () => !_closed && _device?.canUploadLyrics == true,
+  );
 
   Future<LinkDspState> readDsp({Future<void>? abort}) =>
       _requestDsp(abort: abort);
@@ -194,10 +226,23 @@ class CompanionSession implements RemoteSession {
       host,
       _player,
       _companionCommand,
+      captureHandoff: () {
+        if (_device?.capabilities['guardedPhoneHandoff'] != true) return null;
+        final from = _latest;
+        if (from == null) {
+          throw const LinkException(
+            'No playback snapshot',
+            code: 'stale_queue',
+          );
+        }
+        return _handoffSnapshot(from);
+      },
     );
   }
 
   RemotePlayback? _latest;
+  LinkPlayingMedia? _media;
+  LinkPlayingMedia? get playingMedia => _media;
   RemotePlayback? get currentPlayback => _latest;
   LinkDevice? get currentDevice => _device;
 
@@ -290,6 +335,23 @@ class CompanionSession implements RemoteSession {
         return current;
       }
     }
+    return _setPlayback(snapshot);
+  }
+
+  RemotePlayback _setPlayback(RemotePlayback snapshot) {
+    final device = _device!;
+    if (!_closed && !(_media?.matches(snapshot, device.activeZone) ?? false)) {
+      _media?.close();
+      _media = snapshot.trackId == null && snapshot.title.isEmpty
+          ? null
+          : LinkPlayingMedia(
+              _transport,
+              catalog,
+              snapshot,
+              device.activeZone,
+              paired: device.authorization == LinkAuthorization.paired,
+            );
+    }
     return _latest = snapshot;
   }
 
@@ -353,7 +415,7 @@ class CompanionSession implements RemoteSession {
     _transport.selectZone(zone);
     _retiredEpochs.clear();
     _device = next;
-    _latest = snapshot;
+    _setPlayback(snapshot);
     if (_events.hasListener) _startWatching();
     return snapshot;
   }
@@ -378,7 +440,11 @@ class CompanionSession implements RemoteSession {
   }
 
   Future<RemotePlayback> _companionCommand(Map<String, dynamic> command) async {
+    final zone = _transport.activeZone;
     final device = await _player();
+    if (zone != _transport.activeZone) {
+      throw const LinkException('Playback zone changed', code: 'zone_changed');
+    }
     final json = await _transport.json(
       'POST',
       '/echo-link/v1/playback/command',
@@ -493,6 +559,28 @@ class CompanionSession implements RemoteSession {
         values: {'queueId': occurrenceId, 'targetIndex': index},
       );
 
+  Future<RemotePlayback> queueTrack(
+    String trackId, {
+    required bool next,
+  }) async {
+    if (currentDevice?.canQueueTrack != true) {
+      throw const LinkException('此电脑未开放单曲入队');
+    }
+    return _companionCommand({
+      'command': 'queueTrack',
+      'output': 'pc',
+      'trackId': trackId,
+      'next': next,
+    });
+  }
+
+  Future<RemotePlayback> randomQueue() async {
+    if (currentDevice?.canRandomQueue != true) {
+      throw const LinkException('此电脑未开放随机队列');
+    }
+    return _companionCommand({'command': 'randomQueue', 'output': 'pc'});
+  }
+
   Future<RemotePlayback> playTrack(String trackId) => _companionCommand({
     'command': 'playTrack',
     'output': 'pc',
@@ -513,11 +601,14 @@ class CompanionSession implements RemoteSession {
     required LinkCatalogKind kind,
     required int page,
     String query = '',
+    String? filters,
     String? sort,
     LinkCatalogParent? parentKind,
     String? parentId,
   }) {
     if (currentDevice?.capabilities['catalogPlayback'] != true ||
+        filters != null &&
+            currentDevice?.capabilities['catalogPlaybackFilters'] != true ||
         currentDevice?.canControlPlayback != true) {
       throw const LinkException('Catalog playback is unavailable');
     }
@@ -527,6 +618,7 @@ class CompanionSession implements RemoteSession {
       'trackId': track.id,
       'playlistItemId': ?track.playlistItemId,
       'kind': kind.name,
+      'filters': ?filters,
       'page': page,
       if (query.isNotEmpty) 'q': query,
       'sort': ?sort,
@@ -675,6 +767,8 @@ class CompanionSession implements RemoteSession {
   void close() {
     if (_closed) return;
     _closed = true;
+    _media?.close();
+    _media = null;
     transfers.close();
     _stopWatching();
     unawaited(_events.close());

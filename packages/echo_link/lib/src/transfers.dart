@@ -33,11 +33,13 @@ class LinkTransferItem {
 }
 
 class LinkSongTransfers {
-  LinkSongTransfers(this._transport, [this._storage]);
+  LinkSongTransfers(this._transport, [this._storage, this._canSendLyrics]);
+  final bool Function()? _canSendLyrics;
 
   final LinkTransport _transport;
   final LinkSongStorage? _storage;
   final _cancel = Completer<void>();
+  bool _uploadingTrack = false;
 
   LinkSongStorage get _files => _requireStorage(_storage);
 
@@ -49,12 +51,18 @@ class LinkSongTransfers {
     if (!_cancel.isCompleted) _cancel.complete();
   }
 
-  Future<LinkDownloadGrant> grantDownload(String trackId) async {
+  Future<LinkDownloadGrant> grantDownload(
+    String trackId, {
+    Future<void>? cancel,
+  }) async {
     _ensureOpen();
     final json = await _transport.json(
       'POST',
       '$_transferPath/download',
       query: {'id': trackId},
+      abort: cancel == null
+          ? _cancel.future
+          : Future.any([_cancel.future, cancel]),
     );
     final name = json['name'] as String;
     _validateName(name);
@@ -94,7 +102,7 @@ class LinkSongTransfers {
     final files = _files;
     final cancellation = _TransferCancellation([_cancel.future, ?cancel]);
     try {
-      final grant = await grantDownload(trackId);
+      final grant = await grantDownload(trackId, cancel: cancellation.signal);
       cancellation.check();
       final request = http.AbortableRequest(
         'GET',
@@ -134,7 +142,14 @@ class LinkSongTransfers {
     LinkTransferSession? session,
     Future<void>? cancel,
   }) async {
-    final cancellation = _TransferCancellation([_cancel.future, ?cancel]);
+    _checkUploadSession(session);
+    if (_uploadingTrack) throw const LinkException('正在发送另一首歌曲');
+    _uploadingTrack = true;
+    final cancellation = _TransferCancellation([
+      _cancel.future,
+      ?session?._lifetime,
+      ?cancel,
+    ]);
     LinkSongSource? source;
     try {
       cancellation.check();
@@ -149,8 +164,20 @@ class LinkSongTransfers {
       );
     } finally {
       cancellation.finish();
-      await source?.close();
+      try {
+        await source?.close();
+      } finally {
+        _uploadingTrack = false;
+      }
     }
+  }
+
+  void _checkUploadSession(LinkTransferSession? session) {
+    _ensureOpen();
+    if (session != null && !identical(session._transport, _transport)) {
+      throw ArgumentError('传歌会话必须属于同一台电脑');
+    }
+    session?._ensureOpen();
   }
 
   Future<void> upload(
@@ -159,29 +186,80 @@ class LinkSongTransfers {
     Stream<List<int>> bytes, {
     LinkTransferSession? session,
     Future<void>? cancel,
+  }) => _upload(name, size, bytes, session: session, cancel: cancel);
+
+  Future<void> uploadLyrics(
+    String name,
+    String text, {
+    Future<void>? cancel,
+  }) async {
+    _ensureOpen();
+    if (_canSendLyrics?.call() != true) {
+      throw const LinkException('Lyrics upload unavailable');
+    }
+    if (name.startsWith('.') ||
+        !RegExp(
+          r'\.(lrc|ttml|lyrics\.json)$',
+          caseSensitive: false,
+        ).hasMatch(name) ||
+        text.trim().isEmpty ||
+        text.contains('\u0000')) {
+      throw const FormatException('Invalid lyrics document');
+    }
+    final data = utf8.encode(text);
+    if (data.length > 1024 * 1024) {
+      throw const FormatException('Lyrics document too large');
+    }
+    await _upload(
+      name,
+      data.length,
+      Stream.value(data),
+      cancel: cancel,
+      lyrics: true,
+    );
+  }
+
+  Future<void> _upload(
+    String name,
+    int size,
+    Stream<List<int>> bytes, {
+    LinkTransferSession? session,
+    Future<void>? cancel,
+    bool lyrics = false,
   }) async {
     _validateName(name);
     _validateSize(size);
-    _ensureOpen();
-    if (session != null && !identical(session._transport, _transport)) {
-      throw ArgumentError('传歌会话必须属于同一台电脑');
-    }
+    _checkUploadSession(session);
     await _transport.authorize();
+    _checkUploadSession(session);
     final abort = Completer<void>();
     final request = _Upload(
-      _transport.endpoint('$_transferPath/upload'),
+      _transport.endpoint(
+        lyrics ? '$_transferPath/lyrics' : '$_transferPath/upload',
+      ),
       _checkedBytes(bytes, size),
-      abortTrigger: Future.any([abort.future, _cancel.future, ?cancel]),
+      abortTrigger: Future.any([
+        abort.future,
+        _cancel.future,
+        ?session?._lifetime,
+        ?cancel,
+      ]),
     )..contentLength = size;
     _transport.prepare(request);
     request.headers.addAll({
-      'Content-Type': 'application/octet-stream',
+      'Content-Type': lyrics
+          ? 'text/plain; charset=utf-8'
+          : 'application/octet-stream',
       'X-ECHO-Link-File-Name': Uri.encodeComponent(name),
       if (session != null) ...session._header,
     });
     // Allow time for PC confirmation plus the size-dependent transfer budget.
     final timer = Timer(
-      Duration(seconds: 135 + (size ~/ (1024 * 1024)).clamp(1800, 24 * 3600)),
+      Duration(
+        seconds: lyrics
+            ? 160
+            : 135 + (size ~/ (1024 * 1024)).clamp(1800, 24 * 3600),
+      ),
       abort.complete,
     );
     try {
@@ -291,13 +369,13 @@ class LinkTransferSession {
     Timer? heartbeat;
     try {
       saving.check();
-      await _keepReceiveLease(saving);
+      await _keepReceiveLease(saving, item, opening: true);
       saving.check();
       heartbeat = Timer.periodic(const Duration(seconds: 2), (_) async {
         if (polling || saving.isAborted) return;
         polling = true;
         try {
-          await _keepReceiveLease(saving);
+          await _keepReceiveLease(saving, item);
         } catch (error) {
           leaseFailure = error;
           saving.abort();
@@ -312,15 +390,9 @@ class LinkTransferSession {
         receive(item, cancel: saving.signal),
         cancelled: () => saving.isAborted,
       );
-      try {
-        await acknowledge(item.id, success: true);
-        return LinkReceivedSong(saved, acknowledged: true);
-      } on LinkException {
-        // A saved song remains usable even when the acknowledgement is lost.
-        return LinkReceivedSong(saved, acknowledged: false);
-      } on FormatException {
-        return LinkReceivedSong(saved, acknowledged: false);
-      }
+      reading = false;
+      heartbeat.cancel();
+      return LinkReceivedSong(saved, acknowledged: await _confirmSaved(item));
     } catch (_) {
       if (reading && !_ended.isCompleted && _savingId == item.id) {
         try {
@@ -339,17 +411,64 @@ class LinkTransferSession {
     }
   }
 
-  Future<void> _keepReceiveLease(_TransferCancellation saving) async {
-    const timeout = Duration(seconds: 3);
+  bool _matches(LinkTransferItem row, LinkTransferItem item) =>
+      row.id == item.id &&
+      row.direction == 'to-phone' &&
+      row.name == item.name &&
+      row.size == item.size;
+
+  Future<bool> _confirmSaved(LinkTransferItem item) async {
     try {
-      await _poll(receiveReady: true, cancel: saving.signal, timeout: timeout);
+      await acknowledge(item.id, success: true);
+      return true;
+    } on LinkException catch (error) {
+      if (const {401, 403, 410}.contains(error.status)) return false;
+    } on Exception {
+      // The PC may already have committed the acknowledgement.
+    }
+    // Never replay a one-shot download or send a second acknowledgement.
+    try {
+      final rows = await _poll(
+        receiveReady: true,
+        timeout: const Duration(seconds: 3),
+      );
+      return rows.any((row) => _matches(row, item) && row.state == 'completed');
+    } on Exception {
+      return false;
+    }
+  }
+
+  Future<void> _keepReceiveLease(
+    _TransferCancellation saving,
+    LinkTransferItem item, {
+    bool opening = false,
+  }) async {
+    const timeout = Duration(seconds: 3);
+    List<LinkTransferItem> rows;
+    try {
+      rows = await _poll(
+        receiveReady: true,
+        cancel: saving.signal,
+        timeout: timeout,
+      );
     } on LinkException catch (error) {
       final status = error.status;
       if (status != null && status != 408 && status != 429 && status < 500) {
         rethrow;
       }
       saving.check();
-      await _poll(receiveReady: true, cancel: saving.signal, timeout: timeout);
+      rows = await _poll(
+        receiveReady: true,
+        cancel: saving.signal,
+        timeout: timeout,
+      );
+    }
+    if (!rows.any(
+      (row) =>
+          _matches(row, item) &&
+          (row.state == 'queued' || !opening && row.state == 'transferring'),
+    )) {
+      throw const LinkException('电脑上的传歌条目已变更或取消', code: 'transferChanged');
     }
   }
 

@@ -7,6 +7,7 @@ import '../../design/pressable.dart';
 import '../../l10n/localization.dart';
 import '../lyrics/lyric_line.dart';
 import '../lyrics/lyrics_clock.dart';
+import 'cover_lyric_caption.dart';
 import 'hold_scrub.dart';
 import 'player_controller.dart';
 import 'player_glyphs.dart';
@@ -49,35 +50,15 @@ class PosterCoverLyrics extends StatelessWidget {
           child: ValueListenableBuilder<int>(
             valueListenable: clock,
             builder: (context, current, _) {
-              final now = current >= 0 && current < lines.length
-                  ? lines[current].text
-                  : '';
+              final line = current < 0 ? null : lines.elementAtOrNull(current);
+              final now = line?.text ?? '';
               final next = current + 1 < lines.length
                   ? lines[current + 1].text
                   : '';
-              return Column(
+              final preview = Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 7),
-                    child: Row(
-                      children: [
-                        Text(
-                          'LYRIC · L.${(current + 1).toString().padLeft(2, '0')}'
-                          ' / ${lines.length}',
-                          textScaler: TextScaler.noScaling,
-                          style: _mono(c.fg2),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '↳ ${context.l10n.lyrics}',
-                          textScaler: TextScaler.noScaling,
-                          style: _mono(c.fg2, spacing: 1),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 6),
                   AnimatedSwitcher(
                     duration: Motion.of(
                       context,
@@ -134,6 +115,47 @@ class PosterCoverLyrics extends StatelessWidget {
                         color: c.fg.withValues(alpha: .45),
                       ),
                     ),
+                  ),
+                ],
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 7),
+                    child: Row(
+                      children: [
+                        Text(
+                          'LYRIC · L.${(current + 1).toString().padLeft(2, '0')}'
+                          ' / ${lines.length}',
+                          textScaler: TextScaler.noScaling,
+                          style: _mono(c.fg2),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '↳ ${context.l10n.lyrics}',
+                          textScaler: TextScaler.noScaling,
+                          style: _mono(c.fg2, spacing: 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: line == null
+                        ? preview
+                        : CoverLyricCaption(
+                            line: line,
+                            clock: clock,
+                            compact: preview,
+                            previewRows: 2,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 22,
+                              height: 1.2,
+                              color: c.fg,
+                            ),
+                          ),
                   ),
                 ],
               );

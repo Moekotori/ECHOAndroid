@@ -1,0 +1,102 @@
+diff --git a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryDatabase.kt
+@@ -36,9 +36,12 @@
+         MobilePlaylistLayout::class,
+         MobilePlaylistChange::class,
+         MobilePlaylistItem::class,
++        MobileSubscription::class,
++        MobileSubscriptionSong::class,
++        MobileSubscriptionMember::class,
+     ],
+     views = [VisibleLibraryTrackView::class],
+-    version = 37,
++    version = 38,
+     exportSchema = true,
+ )
+ abstract class EchoLibraryDatabase : RoomDatabase() {
+@@ -103,9 +106,53 @@
+                         Migration34To35,
+                         Migration35To36,
+                         Migration36To37,
+-                    )
++                        Migration37To38,
++                    )
++                    .addCallback(SubscriptionTriggers)
+                     .build()
+                     .also { instance = it }
++            }
++        }
++
++        val Migration37To38: Migration = object : Migration(37, 38) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("""CREATE TABLE IF NOT EXISTS mobile_subscriptions (
++                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, playlistId TEXT NOT NULL, kind TEXT NOT NULL,
++                    account TEXT NOT NULL, sourceId TEXT NOT NULL, label TEXT NOT NULL, automatic INTEGER NOT NULL,
++                    version INTEGER NOT NULL, lastRun INTEGER NOT NULL, status TEXT NOT NULL, added INTEGER NOT NULL,
++                    removed INTEGER NOT NULL, missed INTEGER NOT NULL, kept INTEGER NOT NULL)""")
++                db.execSQL("""CREATE TABLE IF NOT EXISTS mobile_subscription_songs (
++                    subscription INTEGER NOT NULL, trackId TEXT NOT NULL, PRIMARY KEY(subscription,trackId))""")
++                db.execSQL("""CREATE TABLE IF NOT EXISTS mobile_subscription_members (
++                    playlistId TEXT NOT NULL, trackId TEXT NOT NULL, member INTEGER NOT NULL,
++                    PRIMARY KEY(playlistId,trackId))""")
++            }
++        }
++
++        // SQLite can reuse a deleted rowid before the next sync. Record deletion
++        // in the same transaction even if the user immediately adds it back.
++        val SubscriptionTriggers: RoomDatabase.Callback = object : RoomDatabase.Callback() {
++            override fun onOpen(db: SupportSQLiteDatabase) {
++                db.execSQL("""CREATE TRIGGER IF NOT EXISTS subscription_manual_remove
++                    AFTER DELETE ON library_playlist_tracks
++                    WHEN EXISTS(SELECT 1 FROM mobile_subscription_members
++                        WHERE playlistId=OLD.playlistId AND trackId=OLD.trackId)
++                    BEGIN
++                        UPDATE mobile_subscription_members
++                        SET member=CASE
++                            WHEN NOT EXISTS(SELECT 1 FROM library_playlist_tracks
++                                WHERE playlistId=OLD.playlistId AND trackId=OLD.trackId) THEN -1
++                            WHEN member=OLD.rowid THEN 0 ELSE member END
++                        WHERE playlistId=OLD.playlistId AND trackId=OLD.trackId;
++                    END""")
++                db.execSQL("""CREATE TRIGGER IF NOT EXISTS subscription_playlist_remove
++                    AFTER DELETE ON library_playlists
++                    BEGIN
++                        DELETE FROM mobile_subscription_songs WHERE subscription IN
++                            (SELECT id FROM mobile_subscriptions WHERE playlistId=OLD.id);
++                        DELETE FROM mobile_subscriptions WHERE playlistId=OLD.id;
++                        DELETE FROM mobile_subscription_members WHERE playlistId=OLD.id;
++                    END""")
+             }
+         }
+ 
+@@ -874,3 +921,17 @@
+ internal data class MobilePlaylistItem(
+     val event: Long, val position: Int, val trackId: String, val uriKey: String?, val duration: Long?, val document: String?,
+ )
++
++@androidx.room.Entity(tableName = "mobile_subscriptions")
++internal data class MobileSubscription(
++    @androidx.room.PrimaryKey(autoGenerate = true) val id: Long,
++    val playlistId: String, val kind: String, val account: String, val sourceId: String, val label: String,
++    val automatic: Boolean, val version: Long, val lastRun: Long, val status: String,
++    val added: Int, val removed: Int, val missed: Int, val kept: Int,
++)
++
++@androidx.room.Entity(tableName = "mobile_subscription_songs", primaryKeys = ["subscription", "trackId"])
++internal data class MobileSubscriptionSong(val subscription: Long, val trackId: String)
++
++@androidx.room.Entity(tableName = "mobile_subscription_members", primaryKeys = ["playlistId", "trackId"])
++internal data class MobileSubscriptionMember(val playlistId: String, val trackId: String, val member: Long)
+diff --git a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+--- a/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibrarySyncRepository.kt
+@@ -81,7 +81,7 @@
+ }
+ 
+ /** Indexed candidate lookup; incomplete or ambiguous results never pick an arbitrary edition. */
+-internal suspend fun EchoLibraryRepository.uniqueSyncMatch(ref: EchoSyncTrackRef): LibraryTrackEntity? =
++suspend fun EchoLibraryRepository.uniqueSyncMatch(ref: EchoSyncTrackRef): LibraryTrackEntity? =
+     syncMatches(ref).singleOrNull()
+ 
+ /** Only absent tracks can be downloaded. Ambiguous matches already have a local candidate. */

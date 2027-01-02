@@ -219,8 +219,9 @@ void main() {
     await tester.pump();
     await tester.tap(pro);
     await settle(tester);
-    expect(find.text('ECHO Pro 是 ECHO 移动端的独立付费升级。'), findsOneWidget);
-    expect(statusIn('购买渠道', '待定'), findsOneWidget);
+    expect(find.textContaining('纯属自愿赞助。不付费也能使用'), findsOneWidget);
+    expect(find.textContaining('自行构建'), findsOneWidget);
+    expect(find.text('github.com/Moekotori/ECHOAndroid'), findsOneWidget);
 
     await tester.tap(find.bySemanticsLabel('返回'));
     await settle(tester);
@@ -234,7 +235,22 @@ void main() {
     await settle(tester);
     await tester.tap(pro.first);
     await settle(tester);
-    expect(statusIn('购买渠道', '待定'), findsOneWidget);
+    expect(find.text('源代码'), findsOneWidget);
+  });
+
+  testWidgets('关于页提供问题反馈入口和礼貌交流提示', (tester) async {
+    await openSettings(tester);
+    final about = find.text('关于');
+    await Scrollable.ensureVisible(tester.element(about), alignment: .5);
+    await tester.pump();
+    await tester.tap(about);
+    await settle(tester);
+    expect(find.text('反馈问题'), findsOneWidget);
+    expect(
+      find.text('github.com/Moekotori/ECHOAndroid/issues'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('大家互不相欠，请文明礼貌地交流'), findsOneWidget);
   });
 
   testWidgets('搜索「深色」跳到外观，切换深色后整个应用变暗', (tester) async {

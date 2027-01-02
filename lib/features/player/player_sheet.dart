@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
@@ -150,7 +152,9 @@ class _Frame extends StatelessWidget {
               ? 6
               : 10,
         ),
-        if (!side)
+        if (!side && c.springChime)
+          const Center(child: SpringArt('knot', width: 36, height: 19))
+        else if (!side)
           Center(
             child: Container(
               width: 36,
@@ -204,7 +208,9 @@ class _Frame extends StatelessWidget {
         Flexible(child: tall ? child : SingleChildScrollView(child: child)),
       ],
     );
-    final surface = c.isDark
+    final surface = c.springChime
+        ? c.surface
+        : c.isDark
         ? const Color(0xFF1D1D23)
         : const Color(0xFFFFFFFF);
     if (side) {

@@ -33,6 +33,7 @@ import '../features/library/device_album_catalog.dart';
 import '../features/library/device_library_page.dart';
 import '../features/library/device_library_sources.dart';
 import '../features/library/ios_library_sources.dart';
+import '../features/library/ios_library_model.dart';
 import '../features/library/library_page.dart';
 import '../features/library/track.dart';
 import '../features/player/mini_player.dart';
@@ -307,6 +308,10 @@ class _AppShellState extends State<AppShell> {
 
   /// 侧边菜单顶部的本机曲目数：真实曲库查一次分页总数，样例读样例曲库。
   Future<int?> _trackCount() async {
+    if (context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier
+        case final ios?) {
+      return ios.index.playable.length;
+    }
     if (widget.deviceLibrary case final library?) {
       try {
         return (await library.tracks(limit: 1)).totalCount;
@@ -379,7 +384,8 @@ class _AppShellState extends State<AppShell> {
     super.initState();
     FocusManager.instance.addLateKeyEventHandler(_handleKeyboardShortcut);
     widget.openLink?.addListener(_openLink);
-    if (widget.deviceLibrary != null &&
+    if ((widget.deviceLibrary != null ||
+            widget.iosAudioFiles != null && !widget.remote.pcOutputOnly) &&
         context.getInheritedWidgetOfExactType<SettingsScope>()?.notifier?.flag(
               'openSongsOnLaunch',
             ) ==
@@ -387,8 +393,13 @@ class _AppShellState extends State<AppShell> {
       _tab = 1;
       _memory?.write('player/open', null);
       _memory?.write('library/routes', null);
-      _memory?.write('android-library/pc', null);
-      _memory?.write('local/main/kind', 'songs');
+      if (widget.iosAudioFiles != null) {
+        _memory?.write('ios-library/source', 0);
+        _memory?.write('ios-library/view', 'songs');
+      } else {
+        _memory?.write('android-library/pc', null);
+        _memory?.write('local/main/kind', 'songs');
+      }
     }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       final player = PlayerScope.read(context);
@@ -622,6 +633,8 @@ class _AppShellState extends State<AppShell> {
         history: widget.history,
         onOpenLibrary: () => _select(1),
         onOpenRemote: _showDevices,
+        onOpenPlayer: () => unawaited(_openPlayer(context)),
+        lanCast: widget.lanCast,
         onOpenSearch: _openSearch,
         menu: SideMenuServices(
           playerOptions: () => _playerOptions,
@@ -632,7 +645,8 @@ class _AppShellState extends State<AppShell> {
           onOpenLink: () => _select(2),
           onOpenSettings: () => _select(3),
           onSearch: _openSearch,
-          searchIncludesMusic: widget.deviceLibrary != null,
+          searchIncludesMusic: widget.deviceLibrary != null ||
+              widget.iosAudioFiles != null && !widget.remote.pcOutputOnly,
           progress: _menuProgress,
         ),
       ),
@@ -690,9 +704,11 @@ class _AppShellState extends State<AppShell> {
       },
     ),
     2 => PageSurface(child: Builder(builder: widget.linkPage)),
-    _ => SettingsTab(
-      initialPage: widget.initialSettingsPage,
-      libraryTrackCount: _libraryTrackCount,
+    _ => Builder(
+      builder: (context) => SettingsTab(
+        initialPage: widget.initialSettingsPage,
+        libraryTrackCount: IosLibraryScope.maybeOf(context)?.index.playable.length ?? _libraryTrackCount,
+      ),
     ),
   };
 

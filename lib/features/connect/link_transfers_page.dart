@@ -11,7 +11,6 @@ import '../../l10n/localization.dart';
 import '../library/device_library_page.dart';
 import 'link_song_actions.dart';
 import 'remote_controller.dart';
-import '../../design/echo_dialog.dart';
 
 class LinkTransfersPage extends StatefulWidget {
   const LinkTransfersPage({
@@ -34,7 +33,9 @@ class _LinkTransfersPageState extends State<LinkTransfersPage> {
   List<LinkTransferItem> _items = [];
   int _generation = 0;
   bool _opening = false, _saving = false, _failed = false, _polling = false;
-  bool get _current => identical(widget.remote.companion, widget.session);
+  bool get _current =>
+      identical(widget.remote.companion, widget.session) &&
+      widget.remote.connectedDevice?.canTransferSongs == true;
 
   @override
   void initState() {
@@ -80,11 +81,13 @@ class _LinkTransfersPageState extends State<LinkTransfersPage> {
     _polling = true;
     try {
       final rows = await receiver.poll(receiveReady: true);
-      if (mounted && identical(receiver, _receiver)) {
+      if (mounted && !_saving && identical(receiver, _receiver)) {
         setState(() {
           _items = rows
               .where(
-                (row) => row.direction == 'to-phone' && row.state == 'queued',
+                (row) =>
+                    row.direction == 'to-phone' &&
+                    (row.state == 'queued' || row.state == 'transferring'),
               )
               .toList();
           _failed = false;
@@ -106,14 +109,28 @@ class _LinkTransfersPageState extends State<LinkTransfersPage> {
     }
   }
 
-  Future<void> _receive(LinkTransferItem item) async {
+  Future<void> _receive(LinkTransferItem item, {bool cancel = false}) async {
     final receiver = _receiver;
-    if (receiver == null || _saving) return;
-    setState(() => _saving = true);
+    if (receiver == null || _saving || !_current || !_items.contains(item)) {
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _items = [];
+    });
     try {
-      await receiver.receiveToPhone(item);
+      if (cancel) {
+        await receiver.cancel(item.id);
+        return;
+      }
+      final result = await receiver.receiveToPhone(item);
       if (mounted && identical(receiver, _receiver)) {
-        showEchoToast(context, context.l10n.linkTrackSaved);
+        showEchoToast(
+          context,
+          result.acknowledged
+              ? context.l10n.linkTrackSaved
+              : context.l10n.linkSavedNoAck,
+        );
         if (widget.library case final library?) {
           unawaited(refreshAfterLinkDownload(library));
         }
@@ -179,26 +196,11 @@ class _LinkTransfersPageState extends State<LinkTransfersPage> {
       return;
     }
     try {
-      final catalog = await const IosAudioFiles().catalog();
-      if (!mounted || !_current) return;
-      final tracks = (catalog['tracks'] as List? ?? const []).cast<Map>();
-      final id = await showEchoDialog<String>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: Text(context.l10n.linkSendTrack),
-          children: [
-            if (tracks.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(context.l10n.iosNoAudioFiles),
-              ),
-            for (final track in tracks)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, track['id']),
-                child: Text(track['title'] as String),
-              ),
-          ],
-        ),
+      final id = await pickIosLinkTrack(
+        context,
+        const IosAudioFiles(),
+        context.l10n.linkSendTrack,
+        () => _current,
       );
       if (!mounted || !_current || id == null) return;
       await sendLocalTrack(
@@ -267,13 +269,28 @@ class _LinkTransfersPageState extends State<LinkTransfersPage> {
                                 subtitle: Text(
                                   '${(item.size / 1048576).toStringAsFixed(1)} MB',
                                 ),
-                                onTap: _saving ? null : () => _receive(item),
-                                trailing: IconButton(
-                                  tooltip: l10n.linkDownloadTrack,
-                                  icon: const Icon(Icons.download),
-                                  onPressed: _saving
-                                      ? null
-                                      : () => _receive(item),
+                                onTap: _saving || item.state != 'queued'
+                                    ? null
+                                    : () => _receive(item),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: l10n.linkCancelTransfer,
+                                      icon: const Icon(Icons.close),
+                                      onPressed: _saving
+                                          ? null
+                                          : () => _receive(item, cancel: true),
+                                    ),
+                                    if (item.state == 'queued')
+                                      IconButton(
+                                        tooltip: l10n.linkDownloadTrack,
+                                        icon: const Icon(Icons.download),
+                                        onPressed: _saving
+                                            ? null
+                                            : () => _receive(item),
+                                      ),
+                                  ],
                                 ),
                               ),
                           ],

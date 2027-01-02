@@ -190,7 +190,15 @@ class LyricLine {
   );
 
   String? translationFor(String language) {
-    final translations = alternates.where((row) => row.role == 'translation');
+    bool usable(String? value) =>
+        value != null && value.trim().isNotEmpty && value.trim() != text.trim();
+    final reading = pronunciation?.trim();
+    final translations = alternates.where(
+      (row) =>
+          row.role == 'translation' &&
+          usable(row.text) &&
+          row.text.trim() != reading,
+    );
     final requested = language.trim().replaceAll('_', '-').toLowerCase();
     if (requested.isNotEmpty) {
       String key(LyricAlternate row) =>
@@ -205,8 +213,70 @@ class LyricLine {
           .firstOrNull;
       if (exact != null || base != null) return (exact ?? base)!.text;
     }
-    return translation ?? translations.firstOrNull?.text;
+    if (usable(translation) && translation!.trim() != reading) {
+      return translation;
+    }
+    // A sidecar may supply a real translation after a source duplicated
+    // the reading in both fields. Prefer it to repeating the pronunciation.
+    return translations.firstOrNull?.text ??
+        (usable(translation) ? translation : null);
   }
+
+  static final _kana = RegExp(r'[ぁ-ヿ]');
+  static final _han = RegExp(r'[一-鿿]');
+  static final _latin = RegExp(r'[a-zA-Z]');
+  static final _readingPunctuation = RegExp(
+    r'^[，。！、？；：,.!?:;「」“”()（）]+|[，。！、？；：,.!?:;「」“”()（）]+$',
+  );
+  static final _tone = RegExp(r'[1-9]$');
+  static final _syllable = RegExp(
+    r'^(?:(?:gw|kw|ng|[bpmfdtnlgkhwzcsjy])?(?:aa?|e|i|o|u|oe|eo|yu)(?:i|u|ng|[mnptk])?|ng|m)[1-9]?$',
+    caseSensitive: false,
+  );
+
+  // Untagged two-row Cantonese LRC often puts the reading in the translation
+  // slot. Require a syllable per Han character before animating that row.
+  bool get translationIsReading {
+    final value = translation;
+    if (value == null ||
+        pronunciation != null ||
+        alternates.isNotEmpty ||
+        _kana.hasMatch(text) ||
+        _latin.hasMatch(text)) {
+      return false;
+    }
+    final count = _han.allMatches(text).length;
+    if (count == 0) return false;
+    final syllables = LyricWord._visibleText
+        .allMatches(value)
+        .map((m) => m[0]!.replaceAll(_readingPunctuation, ''))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return syllables.length == count &&
+        (count >= 3 || syllables.every(_tone.hasMatch)) &&
+        syllables.every(_syllable.hasMatch);
+  }
+
+  // Same-time LRC rows have no role labels. Some Japanese files put romaji
+  // before the Chinese translation. Never infer roles on tagged documents.
+  static bool readingFirst(
+    String lead,
+    String? second,
+    String? third, {
+    bool sameOrderInJapaneseRows = false,
+  }) =>
+      second != null &&
+      third != null &&
+      (_kana.hasMatch(lead) ||
+          sameOrderInJapaneseRows && _han.hasMatch(lead)) &&
+      _latin.hasMatch(second) &&
+      !_han.hasMatch(second) &&
+      !_kana.hasMatch(second) &&
+      _han.hasMatch(third) &&
+      !_kana.hasMatch(third);
+
+  bool get latinLead =>
+      _latin.hasMatch(text) && !_han.hasMatch(text) && !_kana.hasMatch(text);
 
   /// 双行显示时优先使用所选语言的译文，缺失或与原文重复时再用注音。
   String? secondaryCaption(String language) {
@@ -220,17 +290,42 @@ class LyricLine {
     return null;
   }
 
-  String? get pronunciation =>
-      romanization ??
-      alternates
-          .where((row) => row.role == 'romanization' || row.role == 'kana')
-          .firstOrNull
-          ?.text;
+  String? get pronunciation {
+    bool usable(String? value) =>
+        value != null && value.trim().isNotEmpty && value.trim() != text.trim();
+    if (usable(romanization)) return romanization;
+    for (final row in alternates) {
+      if ((row.role == 'romanization' || row.role == 'kana') &&
+          usable(row.text)) {
+        return row.text;
+      }
+    }
+    return null;
+  }
+
+  String? get displayReading =>
+      pronunciation ?? (translationIsReading ? translation : null);
+
+  /// Show an inferred two-row reading under either applicable switch. Keep
+  /// tagged translations separate and preserve offsets in the supplied text.
+  List<String> companions({
+    required bool showPronunciation,
+    required bool showTranslation,
+    String language = '',
+  }) {
+    final reading = showPronunciation ? displayReading : null;
+    final translated = showTranslation ? translationFor(language) : null;
+    return [
+      ?reading,
+      if (translated != null && translated.trim() != reading?.trim())
+        translated,
+    ];
+  }
 
   /// Map the lead's UTF-16 offsets to pronunciation syllables once per line.
   /// With no reliable correspondence, keep proportional progress.
   List<double>? pronunciationOffsets() {
-    final reading = pronunciation;
+    final reading = displayReading;
     if (reading == null || text.isEmpty || reading.isEmpty) return null;
     final syllables = LyricWord._visibleText.allMatches(reading).toList();
     if (syllables.length < 2) return null;
@@ -271,34 +366,58 @@ class LyricLine {
 
   static final _pronouncedUnits = RegExp(r'[\p{L}\p{N}]\p{M}*', unicode: true);
 
+  /// Interpolate between cached syllable boundaries without tokenizing the
+  /// reading on every frame. Use proportional progress for unmatched rows.
+  double readingProgress(double sung, int length, List<double>? offsets) {
+    if (text.isEmpty || length == 0) return 0;
+    final chars = sung.clamp(0.0, text.length.toDouble());
+    if (offsets == null ||
+        offsets.length != text.length + 1 ||
+        offsets.last != length) {
+      return chars * length / text.length;
+    }
+    final at = chars.floor();
+    if (at == text.length) return offsets.last;
+    return offsets[at] + (offsets[at + 1] - offsets[at]) * (chars - at);
+  }
+
   /// 位置 [p] 时已唱到 [text] 的第几个字符（可带小数，表示当前字唱到一半）。
   ///
   /// [lineEnd] 是下一行的开始时间，用来补最后一个词缺省的结束时间。
   /// 按 UTF-16 下标计，与 `TextPainter` 的光标位置一致。
   double sungChars(Duration p, {Duration? lineEnd}) =>
-      _progress(words, p, lineEnd);
+      wordProgress(p, lineEnd: lineEnd).chars;
   double pronouncedChars(Duration p, {Duration? lineEnd}) =>
-      _progress(romanizationWords, p, lineEnd);
+      wordProgress(p, lineEnd: lineEnd, pronunciation: true).chars;
 
-  double _progress(List<LyricWord> words, Duration p, Duration? lineEnd) {
+  /// A word may end well before the next word starts. Report that boundary
+  /// during the same pass that computes the UTF-16 highlight position.
+  ({double chars, bool moving, Duration? resumeAt}) wordProgress(
+    Duration p, {
+    Duration? lineEnd,
+    bool pronunciation = false,
+  }) {
+    final words = pronunciation ? romanizationWords : this.words;
     var done = 0;
     for (var i = 0; i < words.length; i++) {
       final w = words[i];
-      if (p < w.start) return done.toDouble();
+      if (p < w.start) {
+        return (chars: done.toDouble(), moving: false, resumeAt: w.start);
+      }
       final end =
           w.end ??
           (i + 1 < words.length ? words[i + 1].start : null) ??
           lineEnd ??
           this.end ??
           w.start + const Duration(milliseconds: 600);
-      final span = (end - w.start).inMicroseconds;
-      if (span > 0 && p < end) {
-        final t = (p - w.start).inMicroseconds / span;
-        return done + w.text.length * t;
+      if (p < end) {
+        final start = w.start.inMicroseconds;
+        final t = (p.inMicroseconds - start) / (end.inMicroseconds - start);
+        return (chars: done + w.text.length * t, moving: true, resumeAt: null);
       }
       done += w.text.length;
     }
-    return done.toDouble();
+    return (chars: done.toDouble(), moving: false, resumeAt: null);
   }
 
   /// 拖长的尾音：平均每个字唱满 [atLeast] 的词，返回其中各字的 UTF-16 下标。

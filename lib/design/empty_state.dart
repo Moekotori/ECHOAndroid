@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'colors.dart';
+import 'spring_chime/art.dart';
 import 'motion.dart';
 import 'pressable.dart';
 import 'stagger.dart';
@@ -62,7 +63,15 @@ class EchoEmptyState extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (glyph != null) ...[
-                  Icon(glyph, size: 30, color: c.fg3),
+                  if (c.springChime &&
+                      (glyph == Icons.history_rounded ||
+                          glyph == Icons.library_music_outlined))
+                    SpringArt(
+                      glyph == Icons.history_rounded ? 'nap' : 'waiting',
+                      width: 168,
+                    )
+                  else
+                    Icon(glyph, size: 30, color: c.fg3),
                   const SizedBox(height: 14),
                 ],
                 Text(

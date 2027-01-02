@@ -121,12 +121,25 @@ abstract final class LrcParser {
     parsed.sort(
       (a, b) => a.at != b.at ? a.at.compareTo(b.at) : a.order - b.order,
     );
+    var romajiFirst = false;
+    for (var i = 0; i + 2 < parsed.length; i++) {
+      if ((i == 0 || parsed[i - 1].at != parsed[i].at) &&
+          parsed[i].at == parsed[i + 2].at &&
+          LyricLine.readingFirst(
+            parsed[i].text,
+            parsed[i + 1].text,
+            parsed[i + 2].text,
+          )) {
+        romajiFirst = true;
+        break;
+      }
+    }
     final lines = <LyricLine>[];
     final originalStarts = <int>[];
     for (var i = 0; i < parsed.length;) {
       final start = parsed[i].at;
       final extra = <String>[];
-      List<LyricWord> reading = const [];
+      final extraWords = <List<LyricWord>>[];
       _Parsed? main;
       var j = i;
       for (; j < parsed.length && parsed[j].at == start; j++) {
@@ -136,7 +149,7 @@ abstract final class LrcParser {
           main = row;
         } else if (extra.length < 10) {
           extra.add(row.text);
-          if (extra.length == 2) reading = row.words;
+          extraWords.add(row.words);
         }
       }
       final alternates = [
@@ -149,8 +162,16 @@ abstract final class LrcParser {
       ];
       final primary = main ?? parsed[i];
       final at = Duration(milliseconds: _clamp(start + offsetMs));
-      final translation = extra.isNotEmpty ? extra[0] : null;
-      final romanization = extra.length > 1 ? extra[1] : null;
+      final swap = LyricLine.readingFirst(
+        primary.text,
+        extra.firstOrNull,
+        extra.elementAtOrNull(1),
+        sameOrderInJapaneseRows: romajiFirst,
+      );
+      final translation = extra.elementAtOrNull(swap ? 1 : 0);
+      final romanization = extra.elementAtOrNull(swap ? 0 : 1);
+      final reading =
+          extraWords.elementAtOrNull(swap ? 0 : 1) ?? const <LyricWord>[];
       lines.add(
         primary.words.isNotEmpty
             ? LyricLine.timed(

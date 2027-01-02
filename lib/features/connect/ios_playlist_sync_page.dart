@@ -8,6 +8,7 @@ import '../../design/toast.dart';
 import '../../design/presence.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
+import 'collection_receipt.dart';
 import 'remote_controller.dart';
 import '../../design/echo_dialog.dart';
 
@@ -264,7 +265,7 @@ class _IosPlaylistSyncPageState extends State<IosPlaylistSyncPage> {
       return;
     }
     if (choice != 'pc') {
-      final report = await _pc.replace(pc['revision'] as String, {
+      final planned = <String, dynamic>{
         'key': key,
         'name': _bounded(
           choice == 'merge' ? pc['name'] : phone!['name'],
@@ -272,7 +273,17 @@ class _IosPlaylistSyncPageState extends State<IosPlaylistSyncPage> {
         ),
         'exists': true,
         'tracks': desired,
-      });
+      };
+      final report = await _pc.replace(pc['revision'] as String, planned);
+      if (!_current) return;
+      final saved = await _pc.snapshot(key);
+      if (!_current) return;
+      if (!confirmedCollectionState(pc, saved, planned, report)) {
+        throw const LinkException(
+          'PC collection changed during sync',
+          status: 409,
+        );
+      }
       matched += report['matched'] as int;
       missing += report['missing'] as int;
       kept = report['keptExisting'] == true;

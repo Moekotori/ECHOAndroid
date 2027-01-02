@@ -1,4 +1,6 @@
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/share_card.dart';
@@ -9,9 +11,14 @@ import '../player/player_sheet.dart';
 import 'lyric_line.dart';
 import 'lyric_calibration.dart';
 import 'lyrics_edit.dart';
+import 'lyrics_alignment_dialog.dart';
 import 'lyrics_offset.dart';
+import 'lyrics_export.dart';
+import 'lyrics_export_dialog.dart';
 import '../tag_editor/discard_sheet.dart';
 import 'lyrics_calibration_dialog.dart';
+import '../library/ios_library_model.dart';
+import 'ios_lyrics_management.dart';
 import 'track_lyrics_search.dart';
 import '../../design/echo_dialog.dart';
 
@@ -25,6 +32,12 @@ Future<bool> manageTrackLyrics(
   Duration displayDelay = Duration.zero,
   Listenable? trackChanges,
 }) async {
+  if (context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier
+      case final ios?) {
+    return manageIosLyrics(context, library: ios, trackId: trackId,
+        title: title, artist: artist, current: current, position: position,
+        displayDelay: displayDelay, trackChanges: trackChanges);
+  }
   final library = LocalMusicLibrary.device;
   if (library == null) return false;
   final offset = TrackLyricsOffset(trackId);
@@ -279,6 +292,7 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     final candidate = await showEchoDialog<LocalLyricsCandidate>(
       context: context,
       builder: (context) => TrackLyricsSearch(
+        trackId: widget.trackId,
         title: widget.title,
         artist: widget.artist,
         search: (title, artist) => _files.searchTrackLyrics(
@@ -290,6 +304,19 @@ class _LyricsManagementState extends State<_LyricsManagement> {
     );
     if (candidate == null || !mounted) return false;
     return _confirm(candidate.lyrics, candidate.title);
+  }
+
+  bool get _canAlign {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _readFailed ||
+        widget.trackId.contains('#cue:')) {
+      return false;
+    }
+    final leads = widget.current.where(
+      (line) => !line.background && line.text.trim().isNotEmpty,
+    );
+    return leads.take(2).length == 2;
   }
 
   Future<bool> _edit() async {
@@ -464,6 +491,53 @@ class _LyricsManagementState extends State<_LyricsManagement> {
           ListTile(
             title: Text(l.editTrackLyrics),
             onTap: _busy ? null : () => _run(_edit),
+          ),
+        if (_canAlign)
+          ListTile(
+            title: Text(
+              widget.current.any((line) => !line.background && !line.hasWords)
+                  ? l.alignWords
+                  : l.aiCalibrate,
+            ),
+            onTap: _busy || _trackChanged
+                ? null
+                : () => _run(
+                    () => showLyricsAlignment(
+                      context,
+                      trackId: widget.trackId,
+                      title: widget.title,
+                      current: () => mounted && widget.position() != null,
+                      changes: widget.trackChanges,
+                      expectedOffset: _offset,
+                      draft: LyricsEdit(
+                        selected: _selection?.preview,
+                        current: widget.current,
+                        originalTime: _originalTime,
+                        calibration: _calibration,
+                      ),
+                    ),
+                  ),
+          ),
+        if (!kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            widget.current.any((line) => line.text.trim().isNotEmpty))
+          ListTile(
+            title: Text(l.lyricsExportTitle),
+            onTap: _busy
+                ? null
+                : () => _run(
+                    () => showLyricsExport(
+                      context,
+                      id: widget.trackId,
+                      title: widget.title,
+                      library: widget.library,
+                      document: LyricsExport(
+                        widget.current,
+                        delta: widget.offset.delta,
+                        selection: _selection?.preview,
+                      ),
+                    ),
+                  ),
           ),
         if (widget.current.any((line) => line.text.trim().isNotEmpty))
           ListTile(

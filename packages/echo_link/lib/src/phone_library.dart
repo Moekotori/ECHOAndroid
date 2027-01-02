@@ -90,8 +90,11 @@ class LinkPhoneLibrary {
     this._transport,
     this._host,
     this._ensurePlayer,
-    this._command,
-  );
+    this._command, {
+    this.captureHandoff,
+  });
+
+  final Map<String, Object?>? Function()? captureHandoff;
 
   final LinkTransport _transport;
   final PhoneLibraryHost _host;
@@ -101,6 +104,57 @@ class LinkPhoneLibrary {
   final _leaseAge = Stopwatch();
   final _random = Random.secure();
   PhoneLibraryPublication? _publication;
+  // Only retain local IDs, scoped to the current publication and PC queue.
+  final _casts = <int, ({String prefix, List<String> ids})>{};
+
+  ({List<String> ids, int index})? localQueueFor(RemotePlayback state) {
+    final cast = _casts[_transport.activeZone];
+    final occurrence = state.currentQueueId;
+    if (_publication == null ||
+        cast == null ||
+        occurrence == null ||
+        state.state == 'stopped' ||
+        state.queueTotal != cast.ids.length ||
+        cast.prefix !=
+            "${state.epoch?.replaceAll('-', '')}.${state.queueRevision}:" ||
+        !occurrence.startsWith(cast.prefix)) {
+      return null;
+    }
+    final ordinal = int.tryParse(occurrence.substring(cast.prefix.length));
+    if (ordinal == null || ordinal < 1 || ordinal > cast.ids.length) {
+      return null;
+    }
+    return (ids: cast.ids, index: ordinal - 1);
+  }
+
+  Future<RemotePlayback> _cast(
+    PhoneLibraryPublication publication,
+    int zone,
+    List<PhoneLibraryTrack> tracks,
+    int index,
+    Map<String, dynamic> command,
+  ) async {
+    final result = await _command(command);
+    if (!identical(_publication, publication) ||
+        zone != _transport.activeZone) {
+      throw const LinkException('Cast target changed', code: 'stale_queue');
+    }
+    final epoch = result.epoch?.replaceAll('-', '');
+    final prefix = '$epoch.${result.queueRevision}:';
+    if (epoch != null &&
+        result.queueRevision != null &&
+        result.queueTotal == tracks.length &&
+        result.currentQueueId == '$prefix${index + 1}' &&
+        (command.containsKey('handoffFrom') ||
+            result.title == tracks[index].title)) {
+      _casts[zone] = (
+        prefix: prefix,
+        ids: List<String>.unmodifiable(tracks.map((t) => t.id)),
+      );
+    }
+    return result;
+  }
+
   Timer? _lease;
   Future<void>? _starting, _renewing, _stopping;
   StreamSubscription<String>? _revocations;
@@ -127,6 +181,7 @@ class LinkPhoneLibrary {
     if (listenPort != 0 && (listenPort < 1024 || listenPort > 65535)) {
       throw ArgumentError('无效的手机共享端口');
     }
+    _casts.clear();
     return _starting = _start(
       ++_generation,
       label,
@@ -279,16 +334,25 @@ class LinkPhoneLibrary {
   }) async {
     if (positionMs < 0) throw ArgumentError('无效的投送起播位置');
     final publication = _shared();
+    final expected = captureHandoff?.call();
+    final zone = _transport.activeZone;
     final track = (await _tracks(publication, [trackId])).single;
     final item = _item(publication, track, track.id);
-    final position = _castPosition(positionMs, positionBeforeSend);
-    return _command({
-      'command': 'playRemoteStream',
-      'target': 'pc',
-      'positionMs': position,
-      'streamUrl': item['streamUrl'],
-      'track': item,
-    });
+    final position = _castPosition(positionMs, positionBeforeSend, zone);
+    return _cast(
+      publication,
+      zone,
+      [track],
+      0,
+      {
+        'command': 'playRemoteStream',
+        'handoffFrom': ?expected,
+        'target': 'pc',
+        'positionMs': position,
+        'streamUrl': item['streamUrl'],
+        'track': item,
+      },
+    );
   }
 
   /// Start at the selected occurrence and pass the current track position.
@@ -307,6 +371,8 @@ class LinkPhoneLibrary {
         positionMs < 0) {
       throw ArgumentError('Echo Link 投送队列支持 1 至 50 个条目，起播条目须在队列内');
     }
+    final expected = captureHandoff?.call();
+    final zone = _transport.activeZone;
     final tracks = await _tracks(publication, ids);
     final batch = List.generate(
       16,
@@ -316,17 +382,25 @@ class LinkPhoneLibrary {
       for (final (index, track) in tracks.indexed)
         _item(publication, track, '$batch:$index'),
     ];
-    final position = _castPosition(positionMs, positionBeforeSend);
-    return _command({
+    final position = _castPosition(positionMs, positionBeforeSend, zone);
+    return _cast(publication, zone, tracks, startIndex, {
       'command': 'queueReplaceRemote',
+      'handoffFrom': ?expected,
       'target': 'pc',
       'startTrackId': items[startIndex]['id'],
-      if (position != 0) 'positionMs': position,
+      if (position != 0 || expected != null) 'positionMs': position,
       'items': items,
     });
   }
 
-  int _castPosition(int positionMs, int Function()? positionBeforeSend) {
+  int _castPosition(
+    int positionMs,
+    int Function()? positionBeforeSend,
+    int zone,
+  ) {
+    if (zone != _transport.activeZone) {
+      throw const LinkException('Playback zone changed', code: 'zone_changed');
+    }
     final position = positionBeforeSend?.call() ?? positionMs;
     if (position < 0) throw ArgumentError('无效的投送起播位置');
     return position;
@@ -386,6 +460,7 @@ class LinkPhoneLibrary {
     _generation++;
     _lease?.cancel();
     _leaseAge.stop();
+    _casts.clear();
     final publication = _publication;
     _publication = null;
     final operations = [_starting, _renewing].nonNulls.toList();

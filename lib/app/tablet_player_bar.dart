@@ -4,6 +4,8 @@ import 'package:echo_platform/echo_platform.dart' show LocalCollections;
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
+import '../design/spring_chime/art.dart';
+import '../design/spring_chime/companion.dart';
 import '../design/cover_art.dart';
 import '../design/cover_tint.dart';
 import '../design/echo_haptics.dart';
@@ -37,6 +39,14 @@ class TabletBarSurface extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: color,
+        image: c.springChime
+            ? DecorationImage(
+                image: AssetImage(
+                  springAsset(c.isDark ? 'night-brocade' : 'brocade'),
+                ),
+                fit: BoxFit.fill,
+              )
+            : null,
         border: Border(top: BorderSide(color: c.line)),
         boxShadow: [
           BoxShadow(
@@ -555,6 +565,15 @@ class _Aside extends StatelessWidget {
         player.errorLabel(context.l10n) == null;
     return Row(
       children: [
+        if (c.springChime && MediaQuery.sizeOf(context).width >= 1000)
+          SpringCompanion(
+            response: SpringResponse.wave,
+            child: SpringArt(
+              player.playing ? 'singing' : 'asleep',
+              width: 64,
+              height: 50,
+            ),
+          ),
         Expanded(
           child: showLyric
               ? GestureDetector(

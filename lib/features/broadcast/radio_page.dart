@@ -7,6 +7,8 @@ import '../../design/page_memory.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/action_sheet.dart';
 import '../../design/colors.dart';
 import '../../design/presence.dart';
@@ -421,6 +423,7 @@ class RadioPageState extends State<RadioPage> {
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(0, 4, 0, dock + 24),
       children: [
+        if (EchoColors.of(context).springChime) const SpringRule('on-air'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: EchoSearchField(

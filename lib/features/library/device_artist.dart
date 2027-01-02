@@ -16,12 +16,13 @@ import '../player/player_controller.dart';
 import 'artist_page.dart';
 import 'artist_wall.dart';
 import 'device_album_catalog.dart';
+import 'device_library_page.dart';
 import 'device_track.dart';
 import 'library_browse.dart';
 import 'track.dart';
 import 'track_search_page.dart';
 
-/// 本机艺人页读取的曲目上限，超出部分不进艺人页。
+/// 大型艺人只读概览，全部曲目和搜索按需查询。乐队匹配仍沿用别名查询。
 const _trackLimit = 2000;
 
 Future<void> openDeviceArtistNamed(
@@ -201,6 +202,10 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
   }
 
   void _search() {
+    if (_pages.hasFullList) {
+      _showTracks(search: true);
+      return;
+    }
     if (!_finished) {
       setState(() => _searchPending = true);
       if (_failed) _retry();
@@ -215,6 +220,19 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
     );
   }
 
+  void _showTracks({bool search = false}) {
+    Navigator.of(context).push(
+      CupertinoPageRoute<void>(
+        builder: (_) => DeviceLibraryPage(
+          library: widget.library,
+          parent: LocalCollectionParent.artist,
+          entry: widget.entry,
+          focusSearch: search,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final artist = _artist;
@@ -225,6 +243,7 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
         source: DeviceAlbumCatalog.source,
         artist: artist,
         fromBand: widget.bandNames != null,
+        onAllTracks: _pages.hasFullList ? _showTracks : null,
         totalTracks: _pages.total,
         onPlayTrack: (index) =>
             _pages.play(PlayerScope.read(context), artist.tracks, index),
@@ -267,12 +286,14 @@ class _DeviceArtistLoaderState extends State<DeviceArtistLoader>
 
 /// 只提交连续的完整批次。失败后沿用已读页和游标，避免重复或乱序。
 class _ArtistPages {
-  _ArtistPages(this.entry, [this.bandNames]);
+  _ArtistPages(this.entry, [this.bandNames, this.overview = true]);
+  final bool overview;
   final LocalCollectionEntry entry;
   final List<String>? bandNames;
   final tracks = <Track>[];
   final _ends = <(int, int)>[];
   int total = 0;
+  bool get hasFullList => overview && bandNames == null && total > 300;
   int _next = 1, _last = 1;
   bool get more => _next <= _last && tracks.length < _trackLimit;
 
@@ -295,6 +316,8 @@ class _ArtistPages {
         total = page.total;
         _last = size == 0
             ? 0
+            : hasFullList
+            ? 1
             : (math.min(total, _trackLimit) + size - 1) ~/ size;
       }
       if (size == 0) {
@@ -348,7 +371,7 @@ Future<ArtistSummary?> loadDeviceArtist(
   LocalMusicLibrary library,
   LocalCollectionEntry entry,
 ) async {
-  final pages = _ArtistPages(entry);
+  final pages = _ArtistPages(entry, null, false);
   while (pages.more) {
     await pages.readBatch();
   }

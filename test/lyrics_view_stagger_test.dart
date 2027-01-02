@@ -5,12 +5,334 @@ import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_surface.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_view.dart';
 import 'package:echo_mobile/features/lyrics/styles/aurora_style.dart';
+import 'package:echo_mobile/features/player/cover_lyric_caption.dart';
+import 'package:echo_mobile/features/player/full_cover_chrome.dart';
+import 'package:echo_mobile/features/player/poster_controls.dart';
+import 'package:echo_mobile/features/player/scrapbook_cover_lyrics.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('注音、译文重复时只显示一次，空白罗马音回退到有效假名', () {
+    const line = LyricLine(
+      Duration.zero,
+      '青い箱',
+      translation: 'aoi hako',
+      romanization: '   ',
+      alternates: [
+        LyricAlternate('romanization', 'aoi hako'),
+        LyricAlternate('translation', 'aoi hako', language: 'zh'),
+        LyricAlternate('translation', '蓝盒子', language: 'zh-Hans'),
+      ],
+    );
+    expect(line.secondaryCaption('zh'), '蓝盒子');
+    expect(line.companions(showPronunciation: true, showTranslation: true), [
+      'aoi hako',
+      '蓝盒子',
+    ]);
+    const fallback = LyricLine(
+      Duration.zero,
+      '青い箱',
+      romanization: '  ',
+      alternates: [LyricAlternate('kana', 'あおいはこ')],
+    );
+    expect(fallback.secondaryCaption(''), 'あおいはこ');
+    const toned = LyricLine(Duration.zero, '紅、藍', translation: 'hung4, laam4!');
+    expect(toned.translationIsReading, isTrue);
+    for (final showTranslation in [true, false]) {
+      expect(
+        toned.companions(
+          showPronunciation: true,
+          showTranslation: showTranslation,
+        ),
+        ['hung4, laam4!'],
+      );
+    }
+    expect(
+      const LyricLine(
+        Duration.zero,
+        '紅藍',
+        translation: 'go on',
+      ).translationIsReading,
+      isFalse,
+    );
+  });
+
+  testWidgets('窄屏大字歌词翻到最后一字，暂停和回拖时与歌曲时钟一致', (tester) async {
+    const line = LyricLine(
+      Duration.zero,
+      '一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥',
+      translation: 'red blue green yellow white black orange pink violet',
+      end: Duration(seconds: 8),
+    );
+    var now = Duration.zero;
+    final clock = LyricsClock(lines: const [line], position: () => now);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.4)),
+            child: SizedBox(
+              width: 136,
+              height: 68,
+              child: CoverLyricCaption(
+                line: line,
+                clock: clock,
+                style: const TextStyle(fontSize: 18),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    List<String> visible() => tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byType(CoverLyricCaption),
+            matching: find.byType(Text),
+          ),
+        )
+        .map((t) => t.data!)
+        .toList();
+    final start = visible();
+    expect(start[0], startsWith('一'));
+    expect(start[1], startsWith('red'));
+    await tester.pump(const Duration(seconds: 4));
+    expect(visible(), start);
+    final mainPages = <String>[];
+    final translatedPages = <String>[];
+    for (var i = 0; i < 32; i++) {
+      now = Duration(milliseconds: i * 250);
+      clock.sync();
+      await tester.pump();
+      final v = visible();
+      if (mainPages.lastOrNull != v[0]) mainPages.add(v[0]);
+      if (translatedPages.lastOrNull != v[1]) translatedPages.add(v[1]);
+    }
+    expect(mainPages.length, greaterThan(1));
+    expect(mainPages.join(), line.text);
+    expect(
+      translatedPages.join().replaceAll(' ', ''),
+      line.translation!.replaceAll(' ', ''),
+    );
+    now = Duration.zero;
+    clock.sync();
+    await tester.pump();
+    expect(visible(), start);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [214.0, 280.0, 300.0]) {
+    testWidgets('粤语长注音在 ${width}px 下随原文翻页，不留单个音节', (tester) async {
+      const line = LyricLine(
+        Duration.zero,
+        '一二三四五六七八九十甲乙丙丁戊己庚辛壬癸',
+        translation:
+            'jat1 ji6 saam1 sei3 ng5 luk6 cat1 baat3 gau2 sap6 '
+            'gaap3 jyut6 bing2 ding1 mou6 gei2 gang1 san1 jam4 gwai3',
+        end: Duration(seconds: 6),
+      );
+      var now = Duration.zero;
+      final clock = LyricsClock(lines: const [line], position: () => now);
+      addTearDown(clock.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: width,
+              height: 68,
+              child: CoverLyricCaption(
+                line: line,
+                clock: clock,
+                style: const TextStyle(fontSize: 18),
+              ),
+            ),
+          ),
+        ),
+      );
+      final pages = <String>[];
+      final readings = <String>[];
+      for (var i = 0; i < 24; i++) {
+        now = Duration(milliseconds: i * 250);
+        clock.sync();
+        await tester.pump();
+        final visible = tester
+            .widgetList<Text>(
+              find.descendant(
+                of: find.byType(CoverLyricCaption),
+                matching: find.byType(Text),
+              ),
+            )
+            .map((t) => t.data!)
+            .toList();
+        expect(visible, hasLength(2));
+        expect(visible.first.length, greaterThan(1));
+        expect(visible.last.split(' '), hasLength(visible.first.length));
+        if (pages.lastOrNull != visible.first) {
+          pages.add(visible.first);
+          readings.add(visible.last);
+        }
+      }
+      expect(pages.length, greaterThan(1));
+      expect(pages.join(), line.text);
+      expect(readings.join(' '), line.translation);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('海报和手帐封面同样显示所选第二行', (tester) async {
+    const line = LyricLine(
+      Duration.zero,
+      'Blue',
+      translation: '蓝色',
+      romanization: 'bu ru',
+    );
+    final settings = SettingsController();
+    final clock = LyricsClock(
+      lines: const [line],
+      position: () => Duration.zero,
+    );
+    addTearDown(settings.dispose);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScope(
+          settings: settings,
+          child: Scaffold(
+            body: SizedBox(
+              width: 300,
+              child: Column(
+                children: [
+                  PosterCoverLyrics(
+                    lines: const [line],
+                    clock: clock,
+                    onTap: () {},
+                  ),
+                  ScrapbookCoverLyrics(
+                    lines: const [line],
+                    clock: clock,
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('蓝色'), findsNWidgets(2));
+    settings.set('lyricsPronunciation', true);
+    await tester.pump();
+    expect(find.text('蓝色'), findsNWidgets(2));
+    settings.set('translation', false);
+    await tester.pump();
+    expect(find.text('bu ru'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('封面长句换行，流光和全屏封面遵守译文、注音开关', (tester) async {
+    const line = LyricLine(
+      Duration.zero,
+      '青い箱の中に赤い箱',
+      translation: '蓝盒子里有红盒子',
+      romanization: 'aoi hako no naka ni akai hako',
+    );
+    final settings = SettingsController();
+    final clock = LyricsClock(
+      lines: const [line],
+      position: () => Duration.zero,
+    );
+    addTearDown(settings.dispose);
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScope(
+          settings: settings,
+          child: Scaffold(
+            body: SizedBox(
+              width: 130,
+              child: Column(
+                children: [
+                  const SizedBox(
+                    height: 68,
+                    child: CoverLyricCaption(
+                      line: line,
+                      style: TextStyle(fontSize: 18),
+                    ),
+                  ),
+                  FullCoverLyricsPreview(
+                    lines: const [line],
+                    clock: clock,
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text(line.translation!), findsNWidgets(2));
+    for (final text in tester.widgetList<Text>(find.text(line.text))) {
+      expect(text.maxLines, 2);
+    }
+    settings.set('lyricsPronunciation', true);
+    await tester.pump();
+    expect(find.text(line.romanization!), findsNWidgets(2));
+    settings.setAll({'lyricsPronunciation': false, 'translation': false});
+    await tester.pump();
+    expect(find.text(line.translation!), findsNothing);
+    expect(find.text(line.romanization!), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('双行粤语音节跟随原文扫色，普通英语译文不扫色', (tester) async {
+    const row = LyricLine(
+      Duration.zero,
+      '红蓝白',
+      translation: 'hung laam baak',
+      end: Duration(seconds: 3),
+    );
+    const english = LyricLine(
+      Duration.zero,
+      '红蓝白',
+      translation: 'red blue white',
+    );
+    expect(english.translationIsReading, isFalse);
+    final clock = LyricsClock(
+      lines: const [row],
+      position: () => const Duration(seconds: 1),
+    );
+    addTearDown(clock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LyricsView(
+            lines: const [row],
+            clock: clock,
+            style: const AuroraLyrics(),
+            surface: const LyricsSurface(
+              ink: Colors.white,
+              dim: Colors.grey,
+              accent: Colors.pink,
+            ),
+            fontSize: 18,
+            showTranslation: true,
+            showPronunciation: false,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    final reading = tester
+        .widgetList<LyricText>(find.byType(LyricText))
+        .singleWhere((w) => w.line.text == row.translation);
+    expect(reading.line.sweep?.value, 5);
+  });
+
   testWidgets('封面共用时钟时隐藏的歌词列表合并换行，翻开立即对齐', (tester) async {
     var now = Duration.zero;
     final lines = List.generate(

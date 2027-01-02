@@ -255,6 +255,7 @@ void main() {
       waiting.complete(_json(_snapshot()));
       await expectLater(stale, throwsA(isA<LinkException>()));
       expect(session.currentPlayback?.epoch, 'zone2');
+      await session.collectionSync.personal();
       await session.queue();
       await session.setVolume(.3);
       fail = true;

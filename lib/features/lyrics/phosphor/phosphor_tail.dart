@@ -334,10 +334,14 @@ List<Widget> _companions(
   required bool translation,
   required bool pronunciation,
 }) => [
-  if (pronunciation && line.pronunciation != null)
-    Text('# ${line.pronunciation}', style: terminalText(em * .74, color)),
-  if (translation && line.translation != null)
-    Text('# ${line.translation}', style: terminalText(em * .8, color)),
+  for (final text in line.companions(
+    showPronunciation: pronunciation,
+    showTranslation: translation,
+  ))
+    Text(
+      '# $text',
+      style: terminalText(em * (text == line.displayReading ? .74 : .8), color),
+    ),
 ];
 
 String _shown(String text) => text.trim().isEmpty ? '♪' : text;

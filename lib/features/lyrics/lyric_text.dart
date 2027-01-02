@@ -153,11 +153,6 @@ class _Glyph {
   final TextPainter lit, rest;
 
   Size get size => lit.size;
-
-  void dispose() {
-    lit.dispose();
-    rest.dispose();
-  }
 }
 
 /// 按段落换行，将逐字效果绘制在各自的视觉行上。
@@ -188,7 +183,12 @@ class RenderLyricGlyphs extends RenderBox {
        _accent = accent;
 
   final _lit = TextPainter();
-  final _rest = TextPainter();
+  TextPainter? _rest;
+  // Baselines and positions belong to occurrences. Identical glyphs in this
+  // paragraph share the shaped text, including across width-only reflows.
+  final _painters = <(String, Color), TextPainter>{};
+  @visibleForTesting
+  int get debugGlyphPainterCount => _painters.length;
   List<List<_Glyph>>? _glyphRows;
   bool _dirty = true;
   double? _glyphWidth;
@@ -238,9 +238,14 @@ class RenderLyricGlyphs extends RenderBox {
   WordEffect _effect;
   set effect(WordEffect v) {
     if (v == _effect) return;
+    final recolor = _effect == WordEffect.aurora || v == WordEffect.aurora;
     _effect = v;
     // 只有晕彩的点亮色与其他效果不同。
-    _invalidate();
+    if (recolor) {
+      _invalidate();
+    } else {
+      markNeedsPaint();
+    }
   }
 
   Set<int> _holds;
@@ -285,17 +290,24 @@ class RenderLyricGlyphs extends RenderBox {
 
   void _prepare(double maxWidth) {
     if (_dirty) {
-      final style = _effectiveStyle;
-      _configurePainter(_lit, style);
-      _configurePainter(_rest, _restStyle(style));
+      _disposeGlyphs();
+      _configurePainter(_lit, _effectiveStyle);
     }
     final minWidth = _textAlign == TextAlign.center && maxWidth.isFinite
         ? maxWidth
         : 0.0;
     _lit.layout(minWidth: minWidth, maxWidth: maxWidth);
-    _rest.layout(minWidth: minWidth, maxWidth: maxWidth);
     if (_dirty || _glyphWidth != maxWidth) {
-      _buildGlyphs();
+      if (_lit.didExceedMaxLines) {
+        _disposeGlyphs();
+        final rest = _rest ??= TextPainter();
+        _configurePainter(rest, _restStyle(_effectiveStyle));
+        rest.layout(minWidth: minWidth, maxWidth: maxWidth);
+      } else {
+        _rest?.dispose();
+        _rest = null;
+        _buildGlyphs();
+      }
       _glyphWidth = maxWidth;
     }
     _dirty = false;
@@ -314,49 +326,55 @@ class RenderLyricGlyphs extends RenderBox {
   }
 
   void _buildGlyphs() {
-    _disposeGlyphs();
-    if (_lit.didExceedMaxLines) return;
     final metrics = _lit.computeLineMetrics();
-    final chars = _text.characters.toList();
+    final chars = _text.characters;
     final style = _effectiveStyle;
-    final rest = _restStyle(style);
-    final (from, to) = _auroraColors();
+    final resting = _color.withValues(alpha: _color.a * _restOpacity);
+    final gradient = _effect == WordEffect.aurora ? _auroraColors() : null;
+    final steps = gradient == null ? 0 : chars.length - 1;
+    TextPainter single(String c, Color color) => _painters.putIfAbsent(
+      (c, color),
+      () => TextPainter(
+        text: TextSpan(
+          text: c,
+          style: style.copyWith(color: color),
+        ),
+        textDirection: _textLayout.direction,
+        textScaler: _textLayout.scaler,
+        locale: _textLayout.locale,
+        textHeightBehavior: _textLayout.heightBehavior,
+      )..layout(),
+    );
     final rows = List.generate(metrics.length, (_) => <_Glyph>[]);
     var row = 0;
     var start = 0;
-    for (var i = 0; i < chars.length; i++) {
-      final c = chars[i];
-      final boxes = _lit.getBoxesForSelection(
-        TextSelection(baseOffset: start, extentOffset: start + c.length),
-      );
-      if (boxes.isNotEmpty && c.trim().isNotEmpty) {
+    var i = 0;
+    for (final c in chars) {
+      final boxes = c.trim().isEmpty
+          ? null
+          : _lit.getBoxesForSelection(
+              TextSelection(baseOffset: start, extentOffset: start + c.length),
+            );
+      if (boxes != null && boxes.isNotEmpty) {
         final box = boxes.first;
         final middle = (box.top + box.bottom) / 2;
         while (row + 1 < metrics.length &&
             middle >= metrics[row].baseline + metrics[row].descent) {
           row++;
         }
-        final litColor = _effect == WordEffect.aurora
-            ? Color.lerp(
-                from,
-                to,
-                chars.length > 1 ? i / (chars.length - 1) : 0,
-              )!
+        final litColor = gradient != null
+            ? Color.lerp(gradient.$1, gradient.$2, steps > 0 ? i / steps : 0)!
             : _color;
-        TextPainter single(TextStyle s) => TextPainter(
-          text: TextSpan(text: c, style: s),
-          textDirection: _textLayout.direction,
-          textScaler: _textLayout.scaler,
-          locale: _textLayout.locale,
-          textHeightBehavior: _textLayout.heightBehavior,
-        )..layout();
-        final lit = single(style.copyWith(color: litColor));
+        final lit = single(c, litColor);
         final dy =
             metrics[row].baseline -
             lit.computeDistanceToActualBaseline(TextBaseline.alphabetic);
-        rows[row].add(_Glyph(start, c.length, box.left, dy, lit, single(rest)));
+        rows[row].add(
+          _Glyph(start, c.length, box.left, dy, lit, single(c, resting)),
+        );
       }
       start += c.length;
+      i++;
     }
     _glyphRows = rows;
   }
@@ -372,11 +390,10 @@ class RenderLyricGlyphs extends RenderBox {
   }
 
   void _disposeGlyphs() {
-    for (final row in _glyphRows ?? const <List<_Glyph>>[]) {
-      for (final glyph in row) {
-        glyph.dispose();
-      }
+    for (final painter in _painters.values) {
+      painter.dispose();
     }
+    _painters.clear();
     _glyphRows = null;
   }
 
@@ -713,7 +730,7 @@ class RenderLyricGlyphs extends RenderBox {
 
   /// 被省略的长行：整行柔边扫光，不做逐字动作。
   void _paintWholeLine(Canvas canvas, Offset offset) {
-    _rest.paint(canvas, offset);
+    _rest!.paint(canvas, offset);
     final chars = _sung.value;
     if (chars <= 0) return;
     if (chars >= _text.length) {
@@ -760,7 +777,7 @@ class RenderLyricGlyphs extends RenderBox {
   void dispose() {
     _disposeGlyphs();
     _lit.dispose();
-    _rest.dispose();
+    _rest?.dispose();
     super.dispose();
   }
 }

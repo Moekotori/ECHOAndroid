@@ -374,9 +374,19 @@ class DeviceLyrics {
   /// 将原生时间轴转成播放页用的行。纯文本由 [displayLines] 处理。
   @visibleForTesting
   static List<LyricLine> toLines(LocalLyricsPreview preview) {
+    final lrc = preview.format == 'lrc' || preview.format == 'enhancedLrc';
+    final romajiFirst =
+        lrc &&
+        preview.lines.any(
+          (row) => LyricLine.readingFirst(
+            row.text,
+            row.translation,
+            row.romanization,
+          ),
+        );
     final lines = <LyricLine>[
       for (final l in preview.lines)
-        if (l.startMs != null) _line(l),
+        if (l.startMs != null) _line(l, romajiFirst: romajiFirst),
     ];
     // 原生层已按时间排好；这里再稳定排序一次，防止个别格式乱序。
     mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
@@ -389,7 +399,15 @@ class DeviceLyrics {
     if (l.kana case final kana? when kana.isNotEmpty)
       LyricAlternate('kana', kana),
   ];
-  static LyricLine _line(LocalLyricsLine l) {
+  static LyricLine _line(LocalLyricsLine l, {required bool romajiFirst}) {
+    final swap =
+        romajiFirst &&
+        LyricLine.readingFirst(
+          l.text,
+          l.translation,
+          l.romanization,
+          sameOrderInJapaneseRows: true,
+        );
     final alternates = _alternates(l);
     final at = Duration(milliseconds: l.startMs!);
     final end = l.endMs == null ? null : Duration(milliseconds: l.endMs!);
@@ -406,20 +424,21 @@ class DeviceLyrics {
       at,
       l.text,
       words: LyricWord.alignToText(l.text, words),
-      romanizationWords: LyricWord.alignToText(l.romanization ?? '', [
-        for (final w in l.romanizationWords)
-          LyricWord(
-            Duration(milliseconds: w.startMs),
-            w.text,
-            end: w.endMs == null ? null : Duration(milliseconds: w.endMs!),
-          ),
-      ]),
+      romanizationWords:
+          LyricWord.alignToText((swap ? l.translation : l.romanization) ?? '', [
+            for (final w in l.romanizationWords)
+              LyricWord(
+                Duration(milliseconds: w.startMs),
+                w.text,
+                end: w.endMs == null ? null : Duration(milliseconds: w.endMs!),
+              ),
+          ]),
       end: end,
       speaker: l.speakerId ?? l.speaker,
       background: l.background,
       alternates: alternates,
-      translation: l.translation,
-      romanization: l.romanization,
+      translation: swap ? l.romanization : l.translation,
+      romanization: swap ? l.translation : l.romanization,
     );
   }
 }

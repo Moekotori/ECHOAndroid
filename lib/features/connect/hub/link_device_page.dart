@@ -19,6 +19,9 @@ import '../../../l10n/localization.dart';
 import '../../settings/settings_catalog.dart';
 import '../../settings/settings_scaffold.dart';
 import '../remote_controller.dart';
+import '../pc_playing_lyrics.dart';
+import '../pc_output_sheet.dart';
+import '../pc_plugins_page.dart';
 import '../remote_mini_player.dart';
 import '../dsp/pc_dsp_page.dart';
 import 'hub_models.dart';
@@ -81,6 +84,17 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
   bool get _real => !_remote.preview;
   bool get _activePeer =>
       _remote.companion?.target.origin.toString() == widget.peer.id;
+
+  @override
+  void initState() {
+    super.initState();
+    // The desktop plugin host can attach to Core after pairing. Playback
+    // events alone do not carry capability changes.
+    if (_activePeer &&
+        _remote.connectedDevice?.authorization == LinkAuthorization.paired) {
+      _remote.refresh();
+    }
+  }
 
   double _volumeOf(RemotePlayback? now) => _real ? now?.volume ?? 0 : _volume;
 
@@ -203,7 +217,9 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
       final actions = LinkDeviceActions(context, _remote, widget.services);
       final device = _remote.connectedDevice;
       final session = _remote.companion;
+      final canOutput = device?.canControlOutput == true && session != null;
       final canDsp = device?.canControlDsp == true && session != null;
+      final canPlugins = device?.canControlPlugins == true && session != null;
       final pairDsp = device?.dspNeedsPairing == true;
       final readOnly = _real ? device?.canControlPlayback == false : false;
       final controllable = !_real || actions.canControl;
@@ -288,7 +304,7 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
                         ],
                       ),
                     ),
-                if (canDsp || pairDsp)
+                if (canOutput || canDsp || pairDsp || canPlugins)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
                     child: Column(
@@ -296,26 +312,47 @@ class _LinkDevicePageState extends State<LinkDevicePage> {
                       children: [
                         HubCard(
                           children: [
-                            _NavRow(
-                              icon: Icons.graphic_eq_rounded,
-                              title: l10n.pcDspTitle,
-                              detail: pairDsp ? l10n.pair : '',
-                              onTap: canDsp
-                                  ? () => Navigator.of(context).push(
-                                      CupertinoPageRoute<void>(
-                                        builder: (_) => PcDspPage.live(
-                                          deviceName: device!.name,
-                                          remote: _remote,
-                                          session: session,
+                            if (canOutput)
+                              PcOutputRow(
+                                remote: _remote,
+                                session: session,
+                                now: now,
+                              ),
+                            if (canDsp || pairDsp)
+                              _NavRow(
+                                icon: Icons.graphic_eq_rounded,
+                                title: l10n.pcDspTitle,
+                                detail: pairDsp ? l10n.pair : '',
+                                onTap: canDsp
+                                    ? () => Navigator.of(context).push(
+                                        CupertinoPageRoute<void>(
+                                          builder: (_) => PcDspPage.live(
+                                            deviceName: device!.name,
+                                            remote: _remote,
+                                            session: session,
+                                          ),
                                         ),
+                                      )
+                                    : () => showPairingSheet(
+                                        context,
+                                        peer,
+                                        widget.directory,
                                       ),
-                                    )
-                                  : () => showPairingSheet(
-                                      context,
-                                      peer,
-                                      widget.directory,
+                              ),
+                            if (canPlugins)
+                              _NavRow(
+                                icon: Icons.extension_outlined,
+                                title: l10n.pcPlugins,
+                                detail: '',
+                                onTap: () => Navigator.of(context).push(
+                                  CupertinoPageRoute<void>(
+                                    builder: (_) => PcPluginsPage(
+                                      remote: _remote,
+                                      session: session,
                                     ),
-                            ),
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                         if (pairDsp)
@@ -690,10 +727,19 @@ class _NowPlayingCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     final now = this.now;
-    final cover = now == null ? const CoverArt(7) : pcCover(now);
+    final cover = now == null ? const CoverArt(7) : pcCover(now, remote);
     final ink = c.tintInk(cover.hue);
     final playing = now?.playing ?? false;
     final enabled = now != null;
+    final spec = [
+      if (now?.codec case final codec? when codec.isNotEmpty)
+        codec.toUpperCase(),
+      if (now?.bitDepth case final depth? when depth > 0) '$depth bit',
+      if (now?.sampleRate case final rate? when rate > 0)
+        '${rate % 1000 == 0 ? rate ~/ 1000 : rate / 1000} kHz',
+      if (now?.bitrate case final rate? when rate > 0)
+        '${rate >= 10000 ? (rate / 1000).round() : rate} kbps',
+    ].join(' · ');
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
       radius: 22,
@@ -723,11 +769,22 @@ class _NowPlayingCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      context.l10n.pcArtist(now?.artist ?? ''),
+                      [
+                        context.l10n.pcArtist(now?.artist ?? ''),
+                        if (now?.album case final album? when album.isNotEmpty)
+                          album,
+                      ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 13, color: c.fg2),
                     ),
+                    if (spec.isNotEmpty)
+                      Text(
+                        spec,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: c.fg2),
+                      ),
                   ],
                 ),
               ),
@@ -763,6 +820,29 @@ class _NowPlayingCard extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           LinkPlaybackProgress(remote: remote, now: now, ink: ink),
+          if (now != null &&
+              (now.nextTrack != null ||
+                  remote.playingMedia?.canReadLyrics == true))
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    now.nextTrack == null
+                        ? ''
+                        : '${context.l10n.upNext} · ${now.nextTrack}',
+                    style: TextStyle(fontSize: 12, color: c.fg2),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (remote.playingMedia?.canReadLyrics == true)
+                  TextButton.icon(
+                    onPressed: () => showPcPlayingLyrics(context, remote),
+                    icon: const Icon(Icons.lyrics_outlined, size: 17),
+                    label: Text(context.l10n.lyrics),
+                  ),
+              ],
+            ),
           const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,

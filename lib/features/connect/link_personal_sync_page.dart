@@ -31,16 +31,19 @@ class _LinkPersonalSyncPageState extends State<LinkPersonalSyncPage> {
   _Json? _pc, _phone;
   Object? _error;
   bool _busy = false;
+  late final Object _target;
 
   LinkCollectionSync get _sync => widget.session.collectionSync;
   bool get _current =>
       mounted &&
+      widget.remote.sessionKey == _target &&
       identical(widget.session, widget.remote.companion) &&
       widget.remote.connectedDevice != null;
 
   @override
   void initState() {
     super.initState();
+    _target = widget.remote.sessionKey;
     _reload();
   }
 
@@ -128,22 +131,25 @@ class _LinkPersonalSyncPageState extends State<LinkPersonalSyncPage> {
   Future<void> _resume() => _run(() async {
     final reviewed = _pc?['resume'] as _Json?;
     if (reviewed == null) return;
-    final latest = (await _sync.personal())['resume'] as _Json?;
+    final instance = widget.remote.connectedPlayback?.playbackId;
     final track = reviewed['track'] as _Json;
-    final latestTrack = latest?['track'] as _Json?;
-    if (latestTrack == null ||
-        track.entries.any((entry) => latestTrack[entry.key] != entry.value)) {
-      throw const LinkException('PC track changed', code: 'stale_playback');
-    }
-    if (!_current) return;
     final match = await _local.call('matchPersonal', {'track': track});
     if (!_current) return;
     final id = match['id'] as String?;
     if (id == null) throw const LinkException('No local match', status: 422);
+    final latest = (await _sync.personal())['resume'] as _Json?;
+    if (!_current) return;
+    final latestTrack = latest?['track'] as _Json?;
+    if (latestTrack == null ||
+        (instance != null &&
+            instance != widget.remote.connectedPlayback?.playbackId) ||
+        track.entries.any((entry) => latestTrack[entry.key] != entry.value)) {
+      throw const LinkException('PC track changed', code: 'stale_playback');
+    }
     final duration = match['durationMs'] as int;
     final position = (latest!['positionMs'] as int).clamp(
       0,
-      duration > 0 ? duration : 86400000,
+      duration > 0 ? duration - 1 : 86400000,
     );
     await LocalPlayback.device!.play(
       id,

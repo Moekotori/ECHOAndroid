@@ -369,7 +369,7 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
             }
             "playlistAlbumTracks" -> reply(result) { library.albums.playlistTrackIds(requireNotNull(call.argument("albumId"))) }
             "collection", "homeFeed", "pinnedPlaylists", "collectionChange", "artwork", "isFavorite",
-            "playlistTargets", "playlistContains", "playlistQueueTracks", "playlistFolders", "trackPlaylists", "playlistHistory", "playlistSelection",
+            "playlistTargets", "playlistContains", "playlistQueueTracks", "playlistSubscriptions", "playlistFolders", "trackPlaylists", "playlistHistory", "playlistSelection",
             "listeningEvents", "deleteListeningEvent", "clearListeningEvents", "pruneListeningEvents", "listeningEventTrack",
             "listeningReport", "listeningRanking", "monthlyListeningRecap" -> reply(result) {
                 library.collections.call(call)
@@ -576,7 +576,8 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                             title = call.argument<String>("title")?.trim()?.take(512) ?: row.title,
                             artist = call.argument<String>("artist")?.trim()?.take(512) ?: row.artist,
                         )
-                        library.trackLyrics.search(request, plugins::searchLyrics)
+                        if (call.argument<Boolean>("builtInOnly") == true) library.trackLyrics.search(request) { emptyList() }
+                        else library.trackLyrics.search(request, plugins::searchLyrics)
                     }
                     "previewDiscLyrics" -> library.trackLyrics.previewDisc(row,
                         requireNotNull(call.argument<String>("text")), call.argument("fileName"))
@@ -584,6 +585,9 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                         library.trackLyrics.saveSelection(
                             row, requireNotNull(call.argument<String>("text")), call.argument("fileName"),
                             edited = call.argument<Boolean>("edited") == true, wholeFile = call.argument<Boolean>("wholeFile"),
+                            aligned = call.argument<Boolean>("aligned") == true,
+                            onlyMissing = call.argument<Boolean>("onlyMissing") == true,
+                            expectedOffset = call.argument<Number>("expectedOffset")?.toLong(),
                         )
                         null
                     }
@@ -593,6 +597,70 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                         null
                     }
                 }
+            }
+            "manageLyricModels" -> {
+                val action = requireNotNull(call.argument<String>("action"))
+                if (action == "import") pickDocument(result, "application/zip", null) { uri ->
+                    LyricAlignmentEngine.manage(appContext, action, uri)
+                } else reply(result) { LyricAlignmentEngine.manage(appContext, action) }
+            }
+            "compareLyricTimings" -> reply(result) {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                val row = if (id.startsWith(INCOMING_AUDIO_ID_PREFIX)) {
+                    // Only a currently playing, previously granted file. No arbitrary URI from Flutter.
+                    val item = playback.openedAudio(id) ?: throw LibraryFailure("trackMissing", "Playback changed")
+                    val uri = Uri.parse(item.uri)
+                    require(uri.scheme == "content" || uri.scheme == "file")
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val size = appContext.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+                        val modified = if (uri.scheme == "file") java.io.File(requireNotNull(uri.path)).lastModified()
+                            else android.provider.DocumentsContract.isDocumentUri(appContext, uri).takeIf { it }?.let {
+                                runCatching { android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED.let { column ->
+                                    appContext.contentResolver.query(uri, arrayOf(column), null, null, null)
+                                        ?.use { if (it.moveToFirst()) it.getLong(0) else null }
+                                } }.getOrNull()
+                            }
+                        app.echo.android.data.LibraryTrackEntity(id, item.uri, item.title, item.artist, item.album,
+                            item.albumArtist, null, item.durationMs, item.trackNumber, item.discNumber, null, null, size,
+                            dateModifiedSeconds = modified?.takeIf { it > 0L }?.div(1000) ?: -1L, source = "incoming")
+                    }
+                } else library.trackForLyrics(id)
+                LyricAlignmentEngine.compare(appContext, row,
+                    requireNotNull(call.argument<List<List<Map<String, Any?>>>>("candidates")),
+                    requireNotNull(call.argument<String>("requestId")), false, call.argument<Boolean>("background") == true,
+                ).map { it.toChannel() }
+            }
+            "exportTrackLyrics" -> {
+                val fileName = call.argument<String>("fileName").orEmpty()
+                val text = call.argument<String>("text").orEmpty()
+                val mime = when (fileName.substringAfterLast('.')) {
+                    "ttml" -> "application/ttml+xml"
+                    "json" -> "application/json"
+                    else -> "text/plain"
+                }
+                pickDocument(result, mime, fileName) { uri ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val bytes = text.toByteArray()
+                        require(bytes.size in 1..4 * 1024 * 1024)
+                        requireNotNull(appContext.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                        true
+                    }
+                }
+            }
+            "lyricAlignmentStatus" -> reply(result) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    LyricAlignmentModels.status(appContext)
+                }
+            }
+            "alignLyrics" -> reply(result) {
+                val row = library.trackForLyrics(requireNotNull(call.argument<String>("trackId")))
+                LyricAlignmentEngine.generate(appContext, row,
+                    requireNotNull(call.argument<List<Map<String, Any?>>>("lines")),
+                    requireNotNull(call.argument<String>("requestId")), call.argument<Boolean>("download") == true)
+            }
+            "cancelLyricAlignment" -> {
+                call.argument<String>("requestId")?.let(LyricAlignmentEngine::cancel)
+                result.success(null)
             }
             "onlineTrackLyrics" -> reply(result) {
                 library.trackLyrics.online(
@@ -729,6 +797,20 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                 library.readTrackDetails(requireNotNull(call.argument<String>("trackId")))
             }
             "readTrackTags" -> reply(result) { library.readTrackTags(requireNotNull(call.argument<String>("trackId"))) }
+            "inspectLibraryTrack" -> reply(result) {
+                val row = library.trackForLyrics(requireNotNull(call.argument<String>("trackId")))
+                library.care.inspect(row, call.argument<Boolean>("preview") == true)
+            }
+            "applyLibraryCare" -> reply(result) {
+                val id = requireNotNull(call.argument<String>("trackId"))
+                val patch = requireNotNull(call.argument<Map<String, Any?>>("patch"))
+                val saved = library.applyCare(id, requireNotNull(call.argument("revision")), patch)
+                if (saved && patch["lyrics"] == null) {
+                    // A track may disappear after commit. Do not ask the UI to repeat a completed write.
+                    runCatching { EchoPlaybackProcessRuntime.updateTrackTags(library.trackForLyrics(id).toEchoTrack()) }
+                }
+                saved
+            }
             "saveTrackTags" -> reply(result) {
                 saveTrackTags(requireNotNull(call.argument<String>("trackId")), requireNotNull(call.argument("patch")))
                 null
@@ -784,7 +866,9 @@ class EchoLibraryPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCall
                         val offset = call.argument<Int>("offset") ?: 0
                         val limit = call.argument<Int>("limit") ?: 50
                         require(query.length <= 256 && offset >= 0 && limit in 1..200)
-                        library.tracks(query, offset, limit, call.argument<Map<String, Any?>>("browse")?.let(::localBrowseOptions))
+                        library.tracks(query, offset, limit,
+                            call.argument<Map<String, Any?>>("browse")?.let(::localBrowseOptions),
+                            knownCount = call.argument<Int>("knownCount"))
                     }
                 }
             }

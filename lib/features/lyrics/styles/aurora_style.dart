@@ -105,13 +105,13 @@ class AuroraLyrics extends LyricsStyle {
         line,
         DefaultTextStyle.merge(
           style: lineTextStyle(line.fontSize, current: line.current).copyWith(
-            color: s.ink,
+            color: line.current ? s.ink : s.dim,
             // 逐字本身有尾音光晕，整行的阴影不必在每个字的画布上重复模糊。
             shadows: line.current && line.sweep == null
                 ? [Shadow(color: s.ink.withValues(alpha: .28), blurRadius: 22)]
                 : null,
           ),
-          child: LyricText(line, restOpacity: .38),
+          child: LyricText(line, restOpacity: s.ink == s.dim ? .38 : .62),
         ),
       ),
     );

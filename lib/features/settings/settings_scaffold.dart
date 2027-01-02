@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/remembered_scroll.dart';
 
 import '../../design/adaptive_layout.dart';
@@ -22,6 +24,7 @@ class LargeTitleScaffold extends StatefulWidget {
     this.trailing,
     this.largeTitle = true,
     this.scrollMemoryKey,
+    this.settingsSection,
     this.readableWidth = true,
   });
 
@@ -30,6 +33,7 @@ class LargeTitleScaffold extends StatefulWidget {
   final VoidCallback? onBack;
   final Widget? trailing;
   final String? scrollMemoryKey;
+  final String? settingsSection;
 
   /// 页面自带头图时不画大标题，小标题等头图滚出顶栏后再淡入。
   final bool largeTitle;
@@ -156,9 +160,27 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: LargeTitle(key: _titleKey, text: widget.title),
+                    child: LayoutBuilder(
+                      builder: (context, box) => Row(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: box.maxWidth),
+                            child: LargeTitle(
+                              key: _titleKey,
+                              text: widget.title,
+                            ),
+                          ),
+                          if (EchoColors.of(context).springChime)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsetsDirectional.only(
+                                  start: 12,
+                                ),
+                                child: _SpringHeading(widget.settingsSection),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -168,6 +190,48 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
         ),
         SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 16)),
       ],
+    );
+  }
+}
+
+/// PC 设置页的六行插画。优先给标题分配空间，只裁掉左侧空白。
+class _SpringHeading extends StatelessWidget {
+  const _SpringHeading(this.section);
+  final String? section;
+
+  @override
+  Widget build(BuildContext context) {
+    final row = switch (section) {
+      null => null,
+      'sound' || 'effects' || 'playback' => 1,
+      'lyrics' || 'appearance' => 2,
+      'library' => 3,
+      'link' || 'scrobble' || 'echoPro' => 4,
+      'backup' || 'plugins' || 'shortcuts' => 5,
+      _ => 0,
+    };
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 108) return const SizedBox.shrink();
+        const height = 41.0;
+        return SizedBox(
+          height: height,
+          child: Stack(
+            children: [
+              Positioned(
+                right: 0,
+                top: -height * (row ?? 0),
+                width: height * 6,
+                height: row == null ? height : height * 6,
+                child: SpringArt(
+                  row == null ? 'festoon' : 'panels',
+                  decodeWidth: 768,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

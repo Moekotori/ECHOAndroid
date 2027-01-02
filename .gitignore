@@ -44,6 +44,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+/packages/echo_platform/android/.cxx/
 
 # Widget Preview related
 .widget_preview/

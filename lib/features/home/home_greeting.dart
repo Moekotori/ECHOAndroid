@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
+import '../../design/spring_chime/art.dart';
 import '../../l10n/localization.dart';
 import 'home_feed.dart';
 
@@ -26,21 +27,44 @@ class HomeGreeting extends StatelessWidget {
     final l10n = context.l10n;
     final at = now ?? DateTime.now();
     final total = week?.total ?? 0;
+    final greeting = Text(
+      greetingFor(at.hour, l10n),
+      style: TextStyle(
+        fontSize: c.springChime ? 23 : 28,
+        height: 34 / 28,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -.6,
+        color: c.fg,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            greetingFor(at.hour, l10n),
-            style: TextStyle(
-              fontSize: 28,
-              height: 34 / 28,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -.6,
-              color: c.fg,
-            ),
-          ),
+          if (c.springChime)
+            LayoutBuilder(
+              builder: (context, box) => Row(
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: box.maxWidth * .68),
+                    child: greeting,
+                  ),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: SpringArt(
+                      'blossom-trail',
+                      height: 30,
+                      fit: BoxFit.contain,
+                      alignment: Alignment.centerRight,
+                      decodeWidth: 864,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            greeting,
           if (total > 0)
             Padding(
               padding: const EdgeInsets.only(top: 4),

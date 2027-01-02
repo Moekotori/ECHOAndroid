@@ -9,6 +9,7 @@ import '../lyrics/lyric_line.dart';
 import '../lyrics/lyrics_clock.dart';
 import '../settings/output_info.dart';
 import 'player_options.dart';
+import 'cover_lyric_caption.dart';
 import 'signal_path.dart';
 import 'signal_path_sheet.dart';
 
@@ -105,6 +106,34 @@ class _FullCoverLyricsPreviewState extends State<FullCoverLyricsPreview>
       shadows: fullCoverShadow,
     );
     final singing = _text(_slot) != null;
+    final preview = ClipRect(
+      child: AnimatedBuilder(
+        animation: _travel,
+        builder: (context, _) => Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (singing)
+              const PositionedDirectional(
+                start: 0,
+                top: row * 1.5 - 5,
+                child: SizedBox(
+                  width: 2,
+                  height: 10,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.all(Radius.circular(1)),
+                    ),
+                  ),
+                ),
+              ),
+            for (var i = _slot - 2; i <= _slot + 2; i++)
+              if (_text(i) case final text?)
+                _row(text, i - _slot - _travel.value, singing, style),
+          ],
+        ),
+      ),
+    );
     return Pressable(
       scale: .98,
       semanticLabel: context.l10n.lyrics,
@@ -114,34 +143,15 @@ class _FullCoverLyricsPreviewState extends State<FullCoverLyricsPreview>
         child: SizedBox(
           height: row * 3,
           width: double.infinity,
-          child: ClipRect(
-            child: AnimatedBuilder(
-              animation: _travel,
-              builder: (context, _) => Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  if (singing)
-                    const PositionedDirectional(
-                      start: 0,
-                      top: row * 1.5 - 5,
-                      child: SizedBox(
-                        width: 2,
-                        height: 10,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.all(Radius.circular(1)),
-                          ),
-                        ),
-                      ),
-                    ),
-                  for (var i = _slot - 2; i <= _slot + 2; i++)
-                    if (_text(i) case final text?)
-                      _row(text, i - _slot - _travel.value, singing, style),
-                ],
-              ),
-            ),
-          ),
+          child: singing
+              ? CoverLyricCaption(
+                  line: widget.lines[_slot],
+                  clock: widget.clock,
+                  inset: 10,
+                  style: style,
+                  compact: preview,
+                )
+              : preview,
         ),
       ),
     );

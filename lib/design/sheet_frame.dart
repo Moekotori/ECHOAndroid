@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'adaptive_layout.dart';
 import 'colors.dart';
+import 'spring_chime/art.dart';
 import 'glass.dart';
 import 'motion.dart';
 import 'rise_swap.dart';
@@ -93,7 +94,11 @@ class SheetFrame extends StatelessWidget {
         // 处在自定义背景里时弹层是磨砂面，透出下面的壁纸。
         child: GlassCard(
           radius: _radius,
-          color: c.isDark ? const Color(0xFF1D1D23) : const Color(0xFFFFFFFF),
+          color: c.springChime
+              ? c.surface
+              : c.isDark
+              ? const Color(0xFF1D1D23)
+              : const Color(0xFFFFFFFF),
           clip: true,
           child: Padding(
             padding: EdgeInsets.only(
@@ -104,16 +109,21 @@ class SheetFrame extends StatelessWidget {
               footer: footer,
               children: [
                 if (!compact) ...[
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: c.hair,
-                        borderRadius: BorderRadius.circular(3),
+                  if (c.springChime)
+                    const Center(
+                      child: SpringArt('paper-knot', width: 84, height: 18),
+                    )
+                  else
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: c.hair,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
                       ),
                     ),
-                  ),
                   const SizedBox(height: 14),
                   if (leading case final leading?) ...[
                     Padding(

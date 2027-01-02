@@ -5,6 +5,7 @@ import '../../l10n/localization.dart';
 import '../lyrics/lyrics_clock.dart';
 import '../lyrics/lyric_line.dart';
 import '../lyrics/styles/scrapbook_ink.dart';
+import 'cover_lyric_caption.dart';
 
 /// 「手帐拼贴」封面页的歌词条：从横线本撕下的一条，写着上一句、当前句和下一句。
 class ScrapbookCoverLyrics extends StatelessWidget {
@@ -34,28 +35,46 @@ class ScrapbookCoverLyrics extends StatelessWidget {
           padding: const EdgeInsetsDirectional.fromSTEB(30, 4, 6, 4),
           child: ValueListenableBuilder<int>(
             valueListenable: clock,
-            builder: (context, current, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = current - 1; i <= current + 1; i++)
-                  SizedBox(
-                    height: _row,
-                    child: i < 0 || i >= lines.length
-                        ? null
-                        : Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: i == current
-                                ? ScrapbookMarker(
-                                    key: ValueKey(i),
-                                    on: true,
-                                    bottom: 5,
-                                    child: _text(lines[i].text, current: true),
-                                  )
-                                : _text(lines[i].text, current: false),
-                          ),
-                  ),
-              ],
-            ),
+            builder: (context, current, _) {
+              final preview = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = current - 1; i <= current + 1; i++)
+                    SizedBox(
+                      height: _row,
+                      child: i < 0 || i >= lines.length
+                          ? null
+                          : Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: i == current
+                                  ? ScrapbookMarker(
+                                      key: ValueKey(i),
+                                      on: true,
+                                      bottom: 5,
+                                      child: _text(
+                                        lines[i].text,
+                                        current: true,
+                                      ),
+                                    )
+                                  : _text(lines[i].text, current: false),
+                            ),
+                    ),
+                ],
+              );
+              final line = current < 0 ? null : lines.elementAtOrNull(current);
+              return line == null
+                  ? preview
+                  : CoverLyricCaption(
+                      line: line,
+                      clock: clock,
+                      compact: preview,
+                      style: const TextStyle(
+                        fontSize: 19,
+                        height: 1.2,
+                        color: ScrapbookInk.ink,
+                      ),
+                    );
+            },
           ),
         ),
       ),

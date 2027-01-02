@@ -24,6 +24,7 @@ export 'src/echo_song_storage.dart';
 export 'src/broadcast_library.dart';
 export 'src/plugin_runtime.dart';
 export 'src/local_collections.dart';
+export 'src/playlist_subscriptions.dart';
 export 'src/scrobble_accounts.dart';
 export 'src/wifi_transfer.dart';
 export 'src/offline_audio.dart';

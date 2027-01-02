@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/design/press_highlight.dart';
+import 'package:echo_mobile/features/library/track.dart';
+import 'package:echo_mobile/features/player/metro_route.dart';
 import 'package:echo_mobile/features/player/native_queue_list.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/features/player/player_options.dart';
@@ -15,6 +18,93 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('四种随机规则在没有历史时都能回到预告的另一首样例歌', () {
+    Track song(String id) => Track(
+      id: id,
+      title: id,
+      artist: 'Artist',
+      album: 'Album',
+      duration: const Duration(seconds: 60),
+      quality: const AudioQuality.lossless('FLAC'),
+      cover: const CoverArt(1),
+      indexKey: 'A',
+    );
+    final songs = [song('A'), song('A'), song('B'), song('C')];
+    for (final rule in LocalShuffleRule.values) {
+      final player = PlayerController(sampleLibrary: songs)
+        ..setSampleShuffleRule(rule, rule.recentCount ?? 25)
+        ..play(songs.first, queue: songs)
+        ..playMode = PlayMode.shuffle;
+      try {
+        final expected = player.previewTitle(forward: false);
+        expect(player.hasPrevious, isTrue);
+        expect(expected, isNot('A'));
+        player.previous();
+        expect(player.track?.title, expected);
+        player.next();
+        player.previous();
+        expect(player.track?.title, expected);
+      } finally {
+        player.dispose();
+      }
+    }
+  });
+
+  testWidgets('冷启动连续点按发送明确的播放意图，缓冲时可暂停', (tester) async {
+    const methods = MethodChannel('app.echo.platform/playback');
+    const events = EventChannel('app.echo.platform/playback/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final intents = <bool>[];
+    late MockStreamHandlerEventSink sink;
+    void publish({bool buffering = false}) => sink.success({
+      'trackId': 'a',
+      'title': 'Song',
+      'queueIndex': 0,
+      'queueRevision': 1,
+      'playing': false,
+      'buffering': buffering,
+      'positionMs': 0,
+      'durationMs': 1000,
+      'speed': 1.0,
+      'hasNext': false,
+      'hasPrevious': false,
+      'exclusive': false,
+      'output': 'system',
+    });
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+          publish();
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method == 'toggle') intents.add(call.arguments['play'] as bool);
+      return null;
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    addTearDown(() {
+      player.dispose();
+      messenger.setMockStreamHandler(events, null);
+      messenger.setMockMethodCallHandler(methods, null);
+    });
+    await tester.pump();
+    player.toggle();
+    player.toggle();
+    await tester.pump();
+    expect(intents, [true, false]);
+    publish(buffering: true);
+    await tester.pump();
+    expect(player.buffering, isTrue);
+    player.toggle();
+    await tester.pump();
+    expect(intents, [true, false, false]);
+    expect(player.buffering, isFalse);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
   testWidgets('playback buttons cycle through smart radio and ordinary modes', (
     tester,
   ) async {
@@ -340,15 +430,20 @@ void main() {
     late MockStreamHandlerEventSink sink;
     var revision = 1;
     final replacement = Completer<void>();
+    var readInterrupted = false;
+    var removes = 0;
+    var orderReady = true;
     final ids = List.generate(60, (i) => i);
+    var active = 40;
+    var next = 41;
     void publish() {
       sink.success({
-        'trackId': '40',
-        'queueIndex': ids.indexOf(40),
+        'trackId': '$active',
+        'queueIndex': ids.indexOf(active),
         'queueRevision': revision,
         'shuffle': true,
         'shuffleRevision': revision,
-        'shuffledNextIndex': ids.indexOf(40) + 1,
+        'shuffledNextIndex': ids.indexOf(next),
         'repeat': 'all',
         'playing': false,
         'buffering': false,
@@ -374,19 +469,31 @@ void main() {
     messenger.setMockMethodCallHandler(methods, (call) async {
       if (call.method == 'editQueue') {
         expect(call.arguments['index'], 41);
+        removes++;
         ids.removeAt(41);
+        next = 42;
+        orderReady = false;
         revision++;
         publish();
       }
       if (call.method != 'queueSnapshot') return null;
       if (revision > 1) await replacement.future;
+      if (revision == 2 && !readInterrupted) {
+        readInterrupted = true;
+        throw PlatformException(code: 'queueChanged');
+      }
       return {
         'revision': revision,
         'shuffleRevision': revision,
-        'shuffleOrder': List.generate(ids.length, (i) => i),
+        if (orderReady) 'shuffleOrder': List.generate(ids.length, (i) => i),
         'items': [
           for (final i in ids)
-            {'id': '$i', 'title': 'Song $i', 'durationMs': 1000},
+            {
+              'id': '$i',
+              'entryId': 'row-$i',
+              'title': 'Song $i',
+              'durationMs': 1000,
+            },
         ],
       };
     });
@@ -411,8 +518,102 @@ void main() {
     expect(tester.getCenter(current).dy, closeTo(y, 1));
     replacement.complete();
     await tester.pumpAndSettle();
+    expect(readInterrupted, isTrue);
+    expect(removes, 1);
+    // The playlist edit is acknowledged before the replacement permutation.
+    expect(tester.getCenter(current).dy, closeTo(y, 1));
+    expect(find.text('Song 41'), findsNothing);
+    expect(find.text('Song 42').hitTestable(), findsOneWidget);
+    ids.insert(41, 100);
+    next = 100;
+    revision++;
+    publish();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(current).dy, closeTo(y, 1));
+    expect(
+      tester.getTopLeft(find.text('Song 100')).dy,
+      lessThan(tester.getTopLeft(find.text('Song 42')).dy),
+    );
+    // The track changes before the replacement order is published.
+    active = 100;
+    next = 57;
+    publish();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('Song 100')).dy, closeTo(y, 1));
+    expect(
+      tester
+          .widgetList<QueueRow>(find.byType(QueueRow))
+          .take(2)
+          .map((row) => row.title),
+      ['Song 100', 'Song 57'],
+    );
+    active = 40;
+    next = 100;
+    orderReady = true;
+    revision++;
+    publish();
+    await tester.pumpAndSettle();
     expect(tester.getCenter(current).dy, closeTo(y, 1));
     expect(find.text('Song 42').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('地铁下一站跟随同一队列版本的随机补歌，不重读全表', (tester) async {
+    const methods = MethodChannel('app.echo.platform/playback');
+    const events = EventChannel('app.echo.platform/playback/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late MockStreamHandlerEventSink sink;
+    var reads = 0;
+    messenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(
+        onListen: (_, listener) {
+          sink = listener;
+        },
+      ),
+    );
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method != 'queueSnapshot') return null;
+      reads++;
+      return {
+        'revision': 7,
+        'items': [
+          {'id': 'a', 'title': 'A', 'durationMs': 1000},
+        ],
+      };
+    });
+    final player = PlayerController(playback: LocalPlayback.device!);
+    final route = MetroRouteSource(player);
+    addTearDown(() {
+      route.dispose();
+      player.dispose();
+      messenger.setMockStreamHandler(events, null);
+      messenger.setMockMethodCallHandler(methods, null);
+    });
+    await tester.pump();
+    for (final next in ['b', null, 'c']) {
+      sink.success({
+        'trackId': 'a',
+        'title': 'A',
+        'queueIndex': 0,
+        'queueRevision': 7,
+        'repeat': 'all',
+        'shuffle': true,
+        if (next != null)
+          'shuffledNext': {'id': next, 'title': next, 'durationMs': 1000},
+        'playing': false,
+        'buffering': false,
+        'positionMs': 0,
+        'durationMs': 1000,
+        'speed': 1.0,
+        'hasNext': true,
+        'hasPrevious': true,
+        'exclusive': false,
+        'output': 'system',
+      });
+      await tester.pumpAndSettle();
+      expect(route.trip?.next?.id, next);
+    }
+    expect(reads, 1);
   });
 
   testWidgets('随机顺序跟随原生下一首，重复曲目按原队列下标点播和移除', (tester) async {

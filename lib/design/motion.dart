@@ -24,6 +24,28 @@ abstract final class Motion {
   static bool reduced(BuildContext context) =>
       MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
+  /// A zero-duration AnimatedSize can invalidate layout synchronously when a
+  /// library update or a change in screen size changes the child's dimensions.
+  static Widget resize(
+    BuildContext context, {
+    Key? key,
+    Duration duration = medium,
+    AlignmentGeometry alignment = Alignment.center,
+    required Widget child,
+  }) {
+    final time = of(context, duration);
+    if (time == Duration.zero) {
+      return key == null ? child : KeyedSubtree(key: key, child: child);
+    }
+    return AnimatedSize(
+      key: key,
+      duration: time,
+      curve: emphasized,
+      alignment: alignment,
+      child: child,
+    );
+  }
+
   /// 「减弱」时不要回弹，用平滑减速代替。
   static Curve springOf(BuildContext context) =>
       MotionPreference.calmOf(context) ? emphasized : spring;

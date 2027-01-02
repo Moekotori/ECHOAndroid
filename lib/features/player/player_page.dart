@@ -10,6 +10,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show Drag;
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+import '../../design/spring_chime/companion.dart';
+import '../../design/spring_chime/jacket.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/toast.dart';
 import '../connect/connected_device.dart';
@@ -26,6 +30,7 @@ import '../../design/single_pointer_guard.dart';
 import '../duo/duo_display.dart';
 import '../library/track.dart';
 import '../lyrics/backdrops/ambient_backdrop.dart';
+import '../lyrics/backdrops/spring_chime_backdrop.dart';
 import '../lyrics/backdrops/poster_palette.dart';
 import '../lyrics/backdrops/retro_player_backdrop.dart';
 import '../lyrics/lyric_line.dart';
@@ -58,6 +63,7 @@ import 'poster_controls.dart';
 import 'scrapbook_artwork.dart';
 import 'scrapbook_controls.dart';
 import 'scrapbook_cover_lyrics.dart';
+import 'cover_lyric_caption.dart';
 import 'play_mode_sheet.dart';
 import 'lyrics_source.dart';
 import 'player_controller.dart';
@@ -782,9 +788,11 @@ class _PlayerPageState extends State<PlayerPage>
     final coverHue = poster
         ? PosterPalette.hueOf(track.cover)
         : track.cover.hue;
-    final surface = look.backdrop.surface(c, coverHue);
+    final spring = c.springChime && look.style is AuroraLyrics;
+    final backdrop = spring ? const SpringChimeBackdrop() : look.backdrop;
+    final surface = backdrop.surface(c, coverHue);
     Color accentOf(BuildContext context) =>
-        look.backdrop.surface(c, CoverTint.of(context)).accent;
+        backdrop.surface(c, CoverTint.of(context)).accent;
     final titleKey = _titleKey;
     final title = track.title.isEmpty ? context.l10n.unknownTrack : track.title;
     final canFavorite =
@@ -909,7 +917,7 @@ class _PlayerPageState extends State<PlayerPage>
                   when language.isNotEmpty)
                 language,
       }.toList()..sort(),
-      hasPronunciation: _lines.any((line) => line.pronunciation != null),
+      hasPronunciation: _lines.any((line) => line.displayReading != null),
     );
 
     Widget lyrics([LyricsSurface? stageSurface]) {
@@ -966,6 +974,33 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     Widget? lyricsHeader() {
+      if (spring) {
+        final screen = MediaQuery.sizeOf(context);
+        final height = split
+            ? (screen.height * .16).clamp(62.0, 112.0)
+            : (screen.height * .135).clamp(76.0, 122.0);
+        return Row(
+          children: [
+            Expanded(
+              child: _MiniHeader(
+                cover: track.cover,
+                title: title,
+                artist: track.artist,
+                spring: true,
+              ),
+            ),
+            SpringCompanion(
+              child: SpringArt(
+                'solo',
+                width: height * .60,
+                height: height,
+                decodeWidth: 288,
+              ),
+            ),
+            const SizedBox(width: 18),
+          ],
+        );
+      }
       if (legacy == LegacyLyricsLook.scrapbook) {
         return ScrapbookLyricHeading(
           title: title,
@@ -1003,96 +1038,94 @@ class _PlayerPageState extends State<PlayerPage>
     }
 
     // 进度条和音质标签与翻页进度无关：在翻页的逐帧重建之外建一次，自己跟随输出设置。
-    Widget progress({
-      bool sleeveCover = false,
-      LinearGradient? gradient,
-    }) => ListenableBuilder(
-      listenable: options,
-      builder: (context, _) => player.isRadio
-          ? Text(
-              player.errorLabel(context.l10n) ??
-                  (player.buffering
-                      ? context.l10n.connectingToStation
-                      : player.playing
-                      ? context.l10n.live
-                      : context.l10n.livePaused),
-              style: Theme.of(context).textTheme.labelLarge,
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (sleeveCover) ...[
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: SignalTag(
-                      options: options,
-                      track: track,
-                      sleeve: true,
-                      onTap: () => showSignalPath(context, options),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                ],
-                SeekLine(
-                  player: player,
-                  legacy: legacy,
-                  gradient: gradient,
-                  sleeve: sleeveCover,
-                  sleeveLyrics: sleeve && !sleeveCover,
-                  color: legacy == LegacyLyricsLook.grooveSpiral
-                      ? surface.accent
-                      : retro == null
-                      ? EchoColors.of(context).fg
-                      : accentOf(context),
-                  center: sleeve
-                      ? null
-                      : fullCover
-                      // 只在封面页显示，翻到歌词页淡出。
-                      ? AnimatedBuilder(
-                          animation: _pages,
-                          child: Builder(
-                            builder: (context) => Text(
-                              fullCoverFormat(
-                                    signalInputsOf(context, options, track),
-                                  ) ??
-                                  '',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              // 压在封面上，和时间、标题一样用白字加阴影。
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Color(0xD1FFFFFF),
-                                shadows: fullCoverShadow,
-                              ),
-                            ),
-                          ),
-                          builder: (context, child) => Opacity(
-                            opacity: split ? 1 : 1 - _lyricsT,
-                            child: child,
-                          ),
-                        )
-                      : SignalTag(
+    Widget progress({bool sleeveCover = false, LinearGradient? gradient}) =>
+        ListenableBuilder(
+          listenable: options,
+          builder: (context, _) => player.isRadio
+              ? Text(
+                  player.errorLabel(context.l10n) ??
+                      (player.buffering
+                          ? context.l10n.connectingToStation
+                          : player.playing
+                          ? context.l10n.live
+                          : context.l10n.livePaused),
+                  style: Theme.of(context).textTheme.labelLarge,
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (sleeveCover) ...[
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SignalTag(
                           options: options,
                           track: track,
-                          ticket: scrapbook,
+                          sleeve: true,
                           onTap: () => showSignalPath(context, options),
                         ),
-                ),
-                if (player.canRetryCloud)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(player.errorLabel(context.l10n) ?? ''),
                       ),
-                      TextButton(
-                        onPressed: player.retryCloudPlayback,
-                        child: Text(context.l10n.retry),
-                      ),
+                      const SizedBox(height: 6),
                     ],
-                  ),
-              ],
-            ),
-    );
+                    SeekLine(
+                      player: player,
+                      legacy: legacy,
+                      gradient: gradient,
+                      sleeve: sleeveCover,
+                      sleeveLyrics: sleeve && !sleeveCover,
+                      color: legacy == LegacyLyricsLook.grooveSpiral
+                          ? surface.accent
+                          : retro == null
+                          ? EchoColors.of(context).fg
+                          : accentOf(context),
+                      center: sleeve
+                          ? null
+                          : fullCover
+                          // 只在封面页显示，翻到歌词页淡出。
+                          ? AnimatedBuilder(
+                              animation: _pages,
+                              child: Builder(
+                                builder: (context) => Text(
+                                  fullCoverFormat(
+                                        signalInputsOf(context, options, track),
+                                      ) ??
+                                      '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  // 压在封面上，和时间、标题一样用白字加阴影。
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xD1FFFFFF),
+                                    shadows: fullCoverShadow,
+                                  ),
+                                ),
+                              ),
+                              builder: (context, child) => Opacity(
+                                opacity: split ? 1 : 1 - _lyricsT,
+                                child: child,
+                              ),
+                            )
+                          : SignalTag(
+                              options: options,
+                              track: track,
+                              ticket: scrapbook,
+                              onTap: () => showSignalPath(context, options),
+                            ),
+                    ),
+                    if (player.canRetryCloud)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(player.errorLabel(context.l10n) ?? ''),
+                          ),
+                          TextButton(
+                            onPressed: player.retryCloudPlayback,
+                            child: Text(context.l10n.retry),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+        );
     // 翻到歌词页时顶部展开的标题条，同样只建一次。
     final Widget pageHeader =
         lyricsHeader() ??
@@ -1406,9 +1439,9 @@ class _PlayerPageState extends State<PlayerPage>
                       children: [
                         // 铺满整页的背景（流光）封面页和歌词页共用；其余背景只属于歌词页，
                         // 翻页时盖在封面氛围上淡入，和封面氛围相同时不重复画。
-                        if (look.backdrop.coversPlayer)
+                        if (backdrop.coversPlayer)
                           Builder(
-                            builder: (context) => look.backdrop.build(
+                            builder: (context) => backdrop.build(
                               context,
                               legacy == null
                                   ? tintedScene(context)
@@ -1421,19 +1454,19 @@ class _PlayerPageState extends State<PlayerPage>
                             context,
                             sceneAt(track.cover.hue),
                           ),
-                        if (!look.backdrop.coversPlayer &&
-                            look.backdrop is! AmbientBackdrop)
+                        if (!backdrop.coversPlayer &&
+                            backdrop is! AmbientBackdrop)
                           AnimatedBuilder(
                             animation: _pages,
                             builder: (context, _) => LyricsBackdropLayer(
-                              backdrop: look.backdrop,
+                              backdrop: backdrop,
                               scene: tintedScene(context),
                               reveal: split ? 1 : _lyricsT,
                             ),
                           ),
                         _ChromeFollow(
                           pages: _pages,
-                          reveal: split || look.backdrop.coversPlayer
+                          reveal: split || backdrop.coversPlayer
                               ? () => 1
                               : () => _lyricsT,
                           chrome: surface.chrome,
@@ -1448,6 +1481,7 @@ class _PlayerPageState extends State<PlayerPage>
                                     onVerticalDragEnd: _dragEnd,
                                     onVerticalDragCancel: _dragCancel,
                                     child: _TopBar(
+                                      spring: spring,
                                       source:
                                           _hint ??
                                           (player.isRadio
@@ -1845,6 +1879,7 @@ class _TopBar extends StatelessWidget {
     required this.source,
     required this.onClose,
     required this.onSettings,
+    this.spring = false,
     this.wordmark = false,
     this.trailing,
     this.pages,
@@ -1856,7 +1891,7 @@ class _TopBar extends StatelessWidget {
   final VoidCallback onClose, onSettings;
 
   /// 「全屏封面」和「唱片内页」用字距拉开的 ECHO。
-  final bool wordmark, sleeve;
+  final bool wordmark, sleeve, spring;
 
   /// 翻页时 ECHO 跟着淡出：歌词页只留两侧按钮。
   final Listenable? pages;
@@ -1879,17 +1914,38 @@ class _TopBar extends StatelessWidget {
     final edge = sleeve
         ? 30.0
         : _gutter - PlayerGlyphSize.inset(44, PlayerGlyphSize.secondary);
+    Widget backed(Widget button) {
+      if (!spring) return button;
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: c.surface.withValues(alpha: .83),
+              shape: BoxShape.circle,
+              border: Border.all(color: c.hair),
+            ),
+          ),
+          button,
+        ],
+      );
+    }
+
     return Padding(
       padding: EdgeInsets.fromLTRB(edge, sleeve ? 0 : 6, edge, 0),
       child: SizedBox(
         height: sleeve ? 48 : 52,
         child: Row(
           children: [
-            _GlyphButton(
-              kind: PlayerGlyphKind.close,
-              label: context.l10n.closePlayer,
-              color: ink,
-              onTap: onClose,
+            backed(
+              _GlyphButton(
+                kind: PlayerGlyphKind.close,
+                label: context.l10n.closePlayer,
+                color: ink,
+                onTap: onClose,
+              ),
             ),
             Expanded(
               child: AnimatedSwitcher(
@@ -1976,11 +2032,13 @@ class _TopBar extends StatelessWidget {
             ),
             ...?trailing,
             if (trailing == null)
-              _GlyphButton(
-                kind: PlayerGlyphKind.more,
-                label: context.l10n.playbackSettings,
-                color: c.fg,
-                onTap: onSettings,
+              backed(
+                _GlyphButton(
+                  kind: PlayerGlyphKind.more,
+                  label: context.l10n.playbackSettings,
+                  color: c.fg,
+                  onTap: onSettings,
+                ),
               ),
           ],
         ),
@@ -2165,43 +2223,51 @@ class _Artwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final up = playing || sleeve;
-    final dark = EchoColors.of(context).isDark;
+    final c = EchoColors.of(context);
+    final dark = c.isDark;
+    final framed = !sleeve && c.springChime;
     final duration = Motion.of(context, const Duration(milliseconds: 620));
     final radius = sleeve ? 0.0 : 12.0;
+    final image = CoverCrossfade(
+      cover: cover,
+      duration: const Duration(milliseconds: 420),
+      builder: (context, cover) => CoverImage(
+        cover,
+        radius: framed ? 8 : radius,
+        border: !sleeve && !framed,
+      ),
+    );
     return AspectRatio(
       aspectRatio: 1,
       child: AnimatedScale(
         scale: up ? 1 : .9,
         duration: duration,
         curve: Motion.springOf(context),
-        child: AnimatedContainer(
-          duration: duration,
-          curve: Motion.emphasized,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            boxShadow: sleeve
-                ? null
-                : [
-                    BoxShadow(
-                      color: Color.fromRGBO(
-                        0,
-                        0,
-                        0,
-                        (dark ? .42 : .16) * (up ? 1 : .55),
-                      ),
-                      blurRadius: up ? 44 : 22,
-                      spreadRadius: -8,
-                      offset: Offset(0, up ? 22 : 10),
-                    ),
-                  ],
-          ),
-          child: CoverCrossfade(
-            cover: cover,
-            duration: const Duration(milliseconds: 420),
-            builder: (context, cover) =>
-                CoverImage(cover, radius: radius, border: !sleeve),
-          ),
-        ),
+        child: framed
+            ? SpringJacket(child: image)
+            : AnimatedContainer(
+                duration: duration,
+                curve: Motion.emphasized,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(radius),
+                  boxShadow: sleeve
+                      ? null
+                      : [
+                          BoxShadow(
+                            color: Color.fromRGBO(
+                              0,
+                              0,
+                              0,
+                              (dark ? .42 : .16) * (up ? 1 : .55),
+                            ),
+                            blurRadius: up ? 44 : 22,
+                            spreadRadius: -8,
+                            offset: Offset(0, up ? 22 : 10),
+                          ),
+                        ],
+                ),
+                child: image,
+              ),
       ),
     );
   }
@@ -2229,31 +2295,46 @@ class _RetroCoverLyrics extends StatelessWidget {
         height: height,
         child: ValueListenableBuilder<int>(
           valueListenable: clock,
-          builder: (context, current, _) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = current - 1; i <= current + 1; i++)
-                Expanded(
-                  child: i < 0 || i >= lines.length
-                      ? const SizedBox.shrink()
-                      : Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: Text(
-                            lines[i].text,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: i == current ? 14 : 12,
-                              color: i == current ? c.fg : c.fg3,
-                              fontWeight: i == current
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
+          builder: (context, current, _) {
+            final preview = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = current - 1; i <= current + 1; i++)
+                  Expanded(
+                    child: i < 0 || i >= lines.length
+                        ? const SizedBox.shrink()
+                        : Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              lines[i].text,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: i == current ? 14 : 12,
+                                color: i == current ? c.fg : c.fg3,
+                                fontWeight: i == current
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
                             ),
                           ),
-                        ),
-                ),
-            ],
-          ),
+                  ),
+              ],
+            );
+            final line = current < 0 ? null : lines.elementAtOrNull(current);
+            return line == null
+                ? preview
+                : CoverLyricCaption(
+                    line: line,
+                    clock: clock,
+                    compact: preview,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: c.fg,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  );
+          },
         ),
       ),
     );
@@ -2328,7 +2409,7 @@ class _DoubleTapLikeState extends State<_DoubleTapLike>
   );
 }
 
-/// 封面下方的当前歌词：一行粗体左对齐，换句时上浮淡入；点它翻到歌词页。
+/// 封面下方的当前歌词，换句时上浮淡入，点它翻到歌词页。
 class _CoverLine extends StatelessWidget {
   const _CoverLine({
     required this.lines,
@@ -2339,7 +2420,7 @@ class _CoverLine extends StatelessWidget {
   final LyricsClock clock;
   final VoidCallback onTap;
 
-  static const height = 26.0;
+  static const height = 68.0;
 
   @override
   Widget build(BuildContext context) {
@@ -2354,7 +2435,7 @@ class _CoverLine extends StatelessWidget {
         child: ValueListenableBuilder<int>(
           valueListenable: clock,
           builder: (context, i, _) {
-            final text = i < lines.length ? lines[i].text.trim() : '';
+            final line = i < 0 ? null : lines.elementAtOrNull(i);
             return AnimatedSwitcher(
               duration: duration,
               switchInCurve: Motion.emphasized,
@@ -2373,19 +2454,20 @@ class _CoverLine extends StatelessWidget {
                   child: child,
                 ),
               ),
-              child: Text(
-                text,
-                // 换歌后新歌词从第 0 行开始，行号相同也要换一次。
-                key: ValueKey((lines, i)),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 18,
-                  height: 1.3,
-                  fontWeight: FontWeight.w700,
-                  color: c.fg,
-                ),
-              ),
+              child: line == null
+                  ? null
+                  : CoverLyricCaption(
+                      line: line,
+                      clock: clock,
+                      // 换歌后新歌词从第 0 行开始，行号相同也要换一次。
+                      key: ValueKey((lines, i)),
+                      style: TextStyle(
+                        fontSize: 18,
+                        height: 1.3,
+                        fontWeight: FontWeight.w700,
+                        color: c.fg,
+                      ),
+                    ),
             );
           },
         ),
@@ -2909,7 +2991,26 @@ class _Transport extends StatelessWidget {
           child: SizedBox.square(
             dimension: playBox,
             child: Center(
-              child: litPlayButton
+              child: c.springChime && retro == null && !litPlayButton
+                  ? Container(
+                      width: playBox - 6,
+                      height: playBox - 6,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.accent,
+                        border: Border.all(color: c.bg, width: 3),
+                        boxShadow: [
+                          BoxShadow(color: c.decor!.mark, spreadRadius: 1),
+                        ],
+                      ),
+                      child: PlayPauseGlyph(
+                        playing: playing,
+                        color: c.bg,
+                        size: 32,
+                      ),
+                    )
+                  : litPlayButton
                   ? Container(
                       width: 52,
                       height: 52,
@@ -3040,25 +3141,36 @@ class _MiniHeader extends StatelessWidget {
     required this.title,
     required this.artist,
     this.sleeve = false,
+    this.spring = false,
   });
   final CoverArt cover;
   final String title, artist;
-  final bool sleeve;
+  final bool sleeve, spring;
 
   @override
   Widget build(BuildContext context) {
     final c = EchoColors.of(context);
     return Padding(
-      padding: sleeve
+      padding: spring
+          ? const EdgeInsets.fromLTRB(16, 0, 4, 0)
+          : sleeve
           ? const EdgeInsets.only(top: 4, bottom: 5)
           : const EdgeInsets.fromLTRB(24, 6, 24, 6),
       child: Row(
         children: [
           SizedBox.square(
-            dimension: sleeve ? 36 : 48,
-            child: CoverImage(cover, radius: 8),
+            dimension: spring
+                ? 68
+                : sleeve
+                ? 36
+                : 48,
+            child: spring
+                ? SpringJacket(
+                    child: CoverImage(cover, radius: 3, border: false),
+                  )
+                : CoverImage(cover, radius: 8),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: spring ? 6 : 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

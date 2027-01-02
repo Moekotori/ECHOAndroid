@@ -44,6 +44,8 @@ import app.echo.android.playback.radioNowPlaying
 import app.echo.android.playback.toEchoTrackRef
 import app.echo.android.playback.toMediaItem
 import app.echo.android.playback.toPlaybackControlsState
+import app.echo.android.playback.awaitingShuffleConfirmation
+import app.echo.android.playback.shufflePreviousIndex
 import app.echo.android.plugin.PluginSourceStream
 import app.echo.android.plugin.PluginSourceTrack
 import io.flutter.plugin.common.BinaryMessenger
@@ -98,7 +100,8 @@ internal class EchoPlaybackChannel(
     private val orderListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (player === observedEngine && (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
-                (player.shuffleModeEnabled && events.contains(Player.EVENT_TIMELINE_CHANGED)))) {
+                (player.shuffleModeEnabled && events.containsAny(Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY)))) {
                 publish()
             }
         }
@@ -360,12 +363,24 @@ internal class EchoPlaybackChannel(
                     return@launch
                 }
                 if (call.method == "queueSnapshot") {
-                    result.success(commands.withLock {
-                        localQueue.snapshot(
-                            player(), EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer(),
-                            call.argument<Number>("knownRevision")?.toLong(),
+                    val player = commands.withLock { player() }
+                    val page = if (call.argument<Boolean>("window") == true) {
+                        localQueue.window(
+                            player, requireNotNull(call.argument<Int>("offset")),
+                            requireNotNull(call.argument<Int>("limit")),
+                            call.argument<Number>("expectedRevision")?.toLong(),
+                            call.argument<Boolean>("includeNextUp") == true,
                         )
-                    })
+                    } else {
+                        localQueue.snapshot(
+                            player, EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer(),
+                            call.argument<Number>("knownRevision")?.toLong(),
+                            offset = call.argument<Int>("offset") ?: 0,
+                            limit = call.argument<Int>("limit"),
+                            expectedRevision = call.argument<Number>("expectedRevision")?.toLong(),
+                        )
+                    }
+                    result.success(page)
                     return@launch
                 }
                 if (call.method == "saveNavidromeQueue") {
@@ -569,12 +584,16 @@ internal class EchoPlaybackChannel(
             putBundle("item", item.toBundleIncludeLocalConfiguration())
             putBoolean("first", true)
         })
-        val result = suspendCancellableCoroutine<SessionResult> { continuation ->
-            command.addListener({
-                if (continuation.isActive) continuation.resumeWith(runCatching { command.get() })
-            }, { task -> mainHandler.post(task) })
-        }
-        check(result.resultCode == SessionResult.RESULT_SUCCESS)
+        check(awaitCommand(command).resultCode == SessionResult.RESULT_SUCCESS)
+    }
+
+    private suspend fun awaitCommand(
+        command: com.google.common.util.concurrent.ListenableFuture<SessionResult>,
+    ): SessionResult = suspendCancellableCoroutine { continuation ->
+        command.addListener({
+            if (continuation.isActive) continuation.resumeWith(runCatching { command.get() })
+        }, { task -> mainHandler.post(task) })
+        continuation.invokeOnCancellation { command.cancel(false) }
     }
 
     private suspend fun playSavedRange(query: String, id: String) {
@@ -617,12 +636,7 @@ internal class EchoPlaybackChannel(
             putLong("endMs", end)
             putBoolean(EchoPlaybackSessionCommands.AB_LOOP_PLAY_NOW, play)
         })
-        val result = suspendCancellableCoroutine<SessionResult> { continuation ->
-            command.addListener({
-                if (continuation.isActive) continuation.resumeWith(runCatching { command.get() })
-            }, { task -> mainHandler.post(task) })
-            continuation.invokeOnCancellation { command.cancel(false) }
-        }
+        val result = awaitCommand(command)
         if (result.resultCode != SessionResult.RESULT_SUCCESS) {
             throw LibraryFailure("abLoopInvalid", "The track or loop range is unavailable")
         }
@@ -630,7 +644,16 @@ internal class EchoPlaybackChannel(
 
     private suspend fun runTransport(player: MediaController, call: MethodCall) {
         when (call.method) {
-            "editQueue" -> localQueue.edit(player, call) {
+            "editQueue" -> localQueue.edit(player, call, removeEntry = { entry, expectedCurrent ->
+                val command = player.sendCustomCommand(EchoPlaybackSessionCommands.editQueue, Bundle().apply {
+                    putString("action", "remove")
+                    putString("entry", entry)
+                    putString("expectedCurrent", expectedCurrent)
+                })
+                if (awaitCommand(command).resultCode != SessionResult.RESULT_SUCCESS) {
+                    throw LibraryFailure("queueChanged", "The playback queue has changed")
+                }
+            }) {
                 library.smartRadio.clearUpcoming()
                 EchoPlaybackProcessRuntime.enginePolicyOrNull()?.cancelLibraryQueueContinuation()
             }
@@ -833,7 +856,10 @@ internal class EchoPlaybackChannel(
             }
             "toggle" -> if (player.currentMediaItem != null) {
                 val cloud = cloudKey(player)
-                if (player.playWhenReady && player.playerError == null && player.playbackState != Player.STATE_ENDED) {
+                val alreadyRequested = player.playWhenReady && player.playerError == null &&
+                    (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+                val play = call.argument<Boolean>("play") ?: !alreadyRequested
+                if (!play) {
                     player.pause()
                 } else if (cloud != null && player.playerError != null) {
                     retryCloudPlayback(player, cloud)
@@ -992,8 +1018,18 @@ internal class EchoPlaybackChannel(
 
     private suspend fun player(): MediaController = connection.withLock {
         controller?.takeIf { it.isConnected }?.let { return@withLock it }
+        val player = kotlinx.coroutines.withTimeoutOrNull(15_000L) { connectController() }
+            ?: throw LibraryFailure("playbackUnavailable", "Native media session connection timed out")
+        controller = player
+        localQueue.changed()
+        player.addListener(listener)
+        output.enforceDirectSpeed(player)
+        player
+    }
+
+    private suspend fun connectController(): MediaController {
         val token = SessionToken(context, ComponentName(context, EchoPlaybackService::class.java))
-        val player = suspendCancellableCoroutine { continuation ->
+        return suspendCancellableCoroutine { continuation ->
             val future = MediaController.Builder(context, token)
                 .setListener(object : MediaController.Listener {
                     override fun onDisconnected(player: MediaController) {
@@ -1020,11 +1056,6 @@ internal class EchoPlaybackChannel(
                 }
             }, { command -> mainHandler.post(command) })
         }
-        controller = player
-        localQueue.changed()
-        player.addListener(listener)
-        output.enforceDirectSpeed(player)
-        player
     }
 
     private suspend fun connectAndPublish() {
@@ -1059,6 +1090,8 @@ internal class EchoPlaybackChannel(
 
     private fun publish() {
         val player = controller?.takeIf { it.isConnected }
+        observeEngine(EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer())
+        if (player != null && observedEngine?.awaitingShuffleConfirmation(player) == true) return
         val item = player?.currentMediaItem
         if (player != null) folderResume.record(item, player.currentPosition)
         val cloud = player?.let(::cloudKey)
@@ -1081,11 +1114,13 @@ internal class EchoPlaybackChannel(
             cloudPlaybackFailure(cause ?: error) ?: CloudPlaybackFailure.Unavailable
         } else null
         val transition = EchoPlaybackProcessRuntime.autoMixStatus.value.takeIf { player != null }
-        observeEngine(EchoPlaybackProcessRuntime.enginePolicyOrNull()?.boundPlayer())
         val shufflePlayer = observedEngine?.takeIf {
-            item != null && it.currentMediaItem?.mediaId == item.mediaId && it.shuffleModeEnabled
+            item != null && player.shuffleModeEnabled && it.shuffleModeEnabled &&
+                it.currentMediaItem?.mediaId == item.mediaId &&
+                it.currentMediaItem?.queueContext()?.entryId == item.queueContext()?.entryId
         }
-        val shuffleControls = shufflePlayer?.toPlaybackControlsState()
+        val shufflePrevious = shufflePlayer?.shufflePreviousIndex()
+        val shuffleControls = shufflePlayer?.toPlaybackControlsState(shufflePrevious)
         val shuffledNextIndex = shufflePlayer?.nextMediaItemIndex?.takeIf { it in 0 until shufflePlayer.mediaItemCount }
         val shuffledNext = shuffledNextIndex?.let { shufflePlayer.getMediaItemAt(it) }
         val nextMetadata = shuffledNext?.mediaMetadata
@@ -1114,7 +1149,9 @@ internal class EchoPlaybackChannel(
             "smartRadioStrategy" to library.smartRadio.rules.strategy.name,
             "queueIndex" to player?.currentMediaItemIndex,
             "previousTitle" to (shufflePlayer ?: player)?.let { engine ->
-                engine.previousMediaItemIndex.takeIf { it in 0 until engine.mediaItemCount }
+                (shufflePrevious ?: engine.previousMediaItemIndex).takeIf {
+                    shuffleControls?.canSkipPrevious != false && it in 0 until engine.mediaItemCount
+                }
                     ?.let { engine.getMediaItemAt(it).mediaMetadata.title?.toString() }
             },
             "nextTitle" to (shufflePlayer ?: player)?.let { engine ->

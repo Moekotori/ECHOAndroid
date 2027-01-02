@@ -16,8 +16,10 @@ import 'track.dart';
     final id = row['id'] as String;
     final title = key(row['title'] as String);
     final artist = key(row['artist'] as String? ?? '');
-    final file = row['fileName'] as String?;
-    if (file != null) (names[key(basename(file))] ??= []).add(id);
+    for (final name in {row['fileName'], row['originalName']}.whereType<String>()
+        .map((file) => key(basename(file))).toSet()) {
+      if (name.isNotEmpty) (names[name] ??= []).add(id);
+    }
     (titles[title] ??= []).add(id);
     if (artist.isNotEmpty) (titles['$artist - $title'] ??= []).add(id);
   }

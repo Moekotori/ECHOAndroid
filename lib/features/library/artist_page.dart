@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/detail.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
@@ -94,6 +96,7 @@ class ArtistPage extends StatefulWidget {
     this.heroTag,
     this.totalTracks,
     this.onPlayTrack,
+    this.onAllTracks,
     this.onSearch,
     this.onRetry,
     this.searchPending = false,
@@ -107,6 +110,7 @@ class ArtistPage extends StatefulWidget {
   final Object? heroTag;
   final int? totalTracks;
   final ValueChanged<int>? onPlayTrack;
+  final VoidCallback? onAllTracks;
   final VoidCallback? onSearch, onRetry;
   final bool searchPending, loading;
 
@@ -326,6 +330,10 @@ class _ArtistPageState extends State<ArtistPage> {
                           widget.totalTracks ?? _tracks.length,
                         ),
                   expanded: _tracksOpen,
+                  action: widget.onAllTracks == null
+                      ? null
+                      : context.l10n.allTracksCount(widget.totalTracks!),
+                  onAction: widget.onAllTracks,
                   onToggle: () => setState(() => _tracksOpen = !_tracksOpen),
                 ),
               ),
@@ -473,26 +481,25 @@ class _Avatar extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget image = ArtistAvatar(artist: artist, portrait: portrait);
     if (heroTag != null) image = Hero(tag: heroTag!, child: image);
-    return Center(
-      child: SizedBox.square(
-        dimension: size,
-        child: ValueListenableBuilder<double>(
-          valueListenable: offset,
-          child: image,
-          builder: (context, y, child) {
-            final scale = y < 0
-                ? 1 + math.min(-y, 160) / 700
-                : 1 - (y / size).clamp(0.0, 1.0) * .12;
-            return Opacity(
-              opacity: 1 - (y / (size * 1.1)).clamp(0.0, 1.0) * .7,
-              child: Transform.scale(
-                scale: scale,
-                alignment: Alignment.bottomCenter,
-                child: child,
-              ),
-            );
-          },
-        ),
+    return SpringDetail(
+      size: size,
+      concert: true,
+      artwork: ValueListenableBuilder<double>(
+        valueListenable: offset,
+        child: image,
+        builder: (context, y, child) {
+          final scale = y < 0
+              ? 1 + math.min(-y, 160) / 700
+              : 1 - (y / size).clamp(0.0, 1.0) * .12;
+          return Opacity(
+            opacity: 1 - (y / (size * 1.1)).clamp(0.0, 1.0) * .7,
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.bottomCenter,
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }

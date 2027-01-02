@@ -28,6 +28,7 @@ class PluginSourcePage {
     required this.tracks,
     required this.hasMore,
     this.collections = const [],
+    this.truncated = false,
   });
 
   factory PluginSourcePage.fromMap(Map<Object?, Object?> data) =>
@@ -41,11 +42,13 @@ class PluginSourcePage {
             PluginSourceCollection.fromMap(row as Map<Object?, Object?>),
         ],
         hasMore: data['hasMore'] == true,
+        truncated: data['truncated'] == true,
       );
 
   final List<PluginSourceTrack> tracks;
   final List<PluginSourceCollection> collections;
   final bool hasMore;
+  final bool truncated;
 }
 
 class PluginSourceCollection {

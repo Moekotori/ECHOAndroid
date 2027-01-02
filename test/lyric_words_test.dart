@@ -80,6 +80,21 @@ void main() {
         ),
       );
 
+  testWidgets('重复字素只排版一次，晕彩仍保留每个位置的颜色', (tester) async {
+    final sung = ValueNotifier(3.0);
+    addTearDown(sung.dispose);
+    const text = 'ab ab ab ab ab ab ab ab';
+    await tester.pumpWidget(host(sung, WordEffect.flow, text: text));
+    final render = tester.allRenderObjects
+        .whereType<RenderLyricGlyphs>()
+        .single;
+    expect(render.debugGlyphPainterCount, 4);
+    await tester.pumpWidget(host(sung, WordEffect.aurora, text: text));
+    expect(render.debugGlyphPainterCount, 18);
+    await tester.pumpWidget(host(sung, WordEffect.rise, text: text));
+    expect(render.debugGlyphPainterCount, 4);
+  });
+
   testWidgets('三种效果逐字推进只重绘不重新排版', (tester) async {
     final sung = ValueNotifier(0.0);
     addTearDown(sung.dispose);

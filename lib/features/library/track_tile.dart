@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
@@ -28,6 +30,7 @@ class TrackTile extends StatelessWidget {
     this.trailing,
     this.onMore,
     this.onLongPress,
+    this.showFavorite = true,
     this.rightPadding = 8,
   });
 
@@ -35,6 +38,7 @@ class TrackTile extends StatelessWidget {
 
   final Track track;
   final bool isCurrent, playing;
+  final bool showFavorite;
   final VoidCallback? onTap;
   final Widget? subtitle, trailing;
   final VoidCallback? onMore, onLongPress;
@@ -91,6 +95,12 @@ class TrackTile extends StatelessWidget {
                             )
                           : const SizedBox.shrink(),
                     ),
+                    if (isCurrent && c.springChime)
+                      const Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: SpringArt('star', width: 15),
+                      ),
                   ],
                 ),
               ),
@@ -106,6 +116,9 @@ class TrackTile extends StatelessWidget {
                       AnimatedDefaultTextStyle(
                         duration: Motion.of(context, Motion.medium),
                         style: TextStyle(
+                          fontFamily: DefaultTextStyle.of(
+                            context,
+                          ).style.fontFamily,
                           fontSize: 15,
                           fontWeight: FontWeight.w500,
                           height: 1.25,
@@ -118,7 +131,7 @@ class TrackTile extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      subtitle ?? _Meta(track: track),
+                      subtitle ?? _Meta(track: track, showFavorite: showFavorite),
                     ],
                   ),
                 ),
@@ -181,7 +194,7 @@ class TrackTile extends StatelessWidget {
                 child: text(track.title, const TextStyle()),
               ),
             ),
-            if (track.favorite) ...[
+            if (showFavorite && track.favorite) ...[
               const SizedBox(width: 8),
               Icon(
                 Icons.favorite_rounded,
@@ -209,8 +222,9 @@ class TrackTile extends StatelessWidget {
 }
 
 class _Meta extends StatelessWidget {
-  const _Meta({required this.track});
+  const _Meta({required this.track, required this.showFavorite});
   final Track track;
+  final bool showFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -227,7 +241,7 @@ class _Meta extends StatelessWidget {
     return Row(
       children: [
         FormatBadge(track.quality),
-        if (track.favorite) ...[
+        if (showFavorite && track.favorite) ...[
           const SizedBox(width: 6),
           Icon(Icons.favorite_rounded, size: 12, color: c.decor?.like ?? c.fg2),
         ],

@@ -12,7 +12,7 @@ import 'search_shortcut.dart';
 
 /// 打开全局搜索：在曲库搜索之上，先列出匹配的功能入口和设置项。
 /// 有本机曲库时用曲库搜索页，经 [GlobalSearchScope] 把这两组插在结果最前；
-/// 没有曲库（iOS、样例）时只搜功能和设置。
+/// iOS 搜索已导入的音乐和歌单，样例无曲库时只搜功能和设置。
 void openGlobalSearch(
   NavigatorState navigator, {
   LocalMusicLibrary? library,

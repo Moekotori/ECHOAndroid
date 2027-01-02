@@ -106,6 +106,20 @@ class _CaptionLine extends StatefulWidget {
 
 class _CaptionLineState extends State<_CaptionLine> with VisualTicks {
   final _sung = ValueNotifier(0.0);
+  final _pronounced = ValueNotifier(0.0);
+  // The widget is keyed by clock and row index.
+  late final _offsets = widget.line.pronunciationOffsets();
+  int _readingLength = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.clock.sampledPosition.addListener(_onSeek);
+  }
+
+  void _onSeek() {
+    if (!widget.clock.running.value) onVisualTick(Duration.zero);
+  }
 
   @override
   void onVisualTick(Duration delta) {
@@ -114,13 +128,22 @@ class _CaptionLineState extends State<_CaptionLine> with VisualTicks {
     final now = widget.clock.now;
     _sung.value = line.hasWords
         ? line.sungChars(now, lineEnd: end)
+        : end == null || end <= line.at
+        ? 0
         : line.text.length *
-              ((now - line.at).inMicroseconds / (end! - line.at).inMicroseconds)
+              ((now - line.at).inMicroseconds / (end - line.at).inMicroseconds)
                   .clamp(0.0, 1.0);
+    if (_readingLength > 0) {
+      _pronounced.value = line.romanizationWords.isNotEmpty
+          ? line.pronouncedChars(now, lineEnd: end)
+          : line.readingProgress(_sung.value, _readingLength, _offsets);
+    }
   }
 
   @override
   void dispose() {
+    widget.clock.sampledPosition.removeListener(_onSeek);
+    _pronounced.dispose();
     _sung.dispose();
     super.dispose();
   }
@@ -139,19 +162,32 @@ class _CaptionLineState extends State<_CaptionLine> with VisualTicks {
                 !MotionPreference.calmOf(context) &&
                 end != null &&
                 end > line.at);
-    final translation = settings.flag('translation')
-        ? line.translationFor(settings.text('lyricsTranslationLanguage'))
-        : null;
-    final reading = settings.flag('lyricsPronunciation')
-        ? line.pronunciation
-        : null;
+    final companions = line.companions(
+      showPronunciation: settings.flag('lyricsPronunciation'),
+      showTranslation: settings.flag('translation'),
+      language: settings.text('lyricsTranslationLanguage'),
+    );
+    final reading = line.displayReading;
+    final pronounce =
+        reading != null &&
+        companions.firstOrNull?.trim() == reading.trim() &&
+        settings.flag('wordHighlight') &&
+        settings.flag('highlightRomanization') &&
+        !line.at.isNegative &&
+        !Motion.reduced(context) &&
+        (line.hasWords ||
+            line.romanizationWords.isNotEmpty ||
+            !MotionPreference.calmOf(context) && end != null && end > line.at);
+    _readingLength = pronounce ? companions.first.length : 0;
     final align = widget.center ? TextAlign.center : TextAlign.start;
     final fontSize = settings.number('lyricsSize');
     return ValueListenableBuilder(
       valueListenable: widget.clock.running,
       builder: (context, running, child) {
-        visualRate = running && sweep ? VisualRate.animation(context) : null;
-        if (sweep) onVisualTick(Duration.zero);
+        visualRate = running && (sweep || pronounce)
+            ? VisualRate.animation(context)
+            : null;
+        if (sweep || pronounce) onVisualTick(Duration.zero);
         return child!;
       },
       child: LayoutBuilder(
@@ -187,26 +223,40 @@ class _CaptionLineState extends State<_CaptionLine> with VisualTicks {
                     restOpacity: .58,
                   ),
                 ),
-                for (final text in [reading, translation])
-                  if (text != null && text.trim().isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        text,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: align,
-                        style: lyricsFontStyle(
-                          context,
-                          TextStyle(
-                            color: const Color(0xcbeaeafa),
-                            height: 1.3,
-                            fontSize: fontSize * .69,
-                            fontWeight: FontWeight.w500,
-                          ),
+                for (final (i, text) in companions.indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: DefaultTextStyle.merge(
+                      textAlign: align,
+                      style: lyricsFontStyle(
+                        context,
+                        TextStyle(
+                          color: const Color(0xcbeaeafa),
+                          height: 1.3,
+                          fontSize: fontSize * .69,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
+                      child: i == 0 && pronounce
+                          ? LyricText(
+                              LyricLineState(
+                                text: text,
+                                index: widget.index,
+                                offset: 0,
+                                start: line.at,
+                                centered: widget.center,
+                                fontSize: fontSize * .69,
+                                surface: widget.surface,
+                                sweep: _pronounced,
+                                effect: WordEffect.parse(
+                                  settings.text(WordEffect.key),
+                                ),
+                              ),
+                              restOpacity: .3,
+                            )
+                          : Text(text),
                     ),
+                  ),
               ],
             ),
           ),

@@ -7,13 +7,17 @@ import '../../design/page_memory.dart';
 
 import '../../design/search_field.dart';
 import '../../l10n/localization.dart';
+import '../library/ios_collection_page.dart';
+import '../library/ios_library_model.dart';
+import '../library/ios_track_tile.dart';
+import '../library/track.dart';
 import 'global_search.dart';
 
-/// 没有本机曲库时（iOS、样例）的全局搜索：只列功能和设置。
-/// 有曲库时全局搜索直接用曲库搜索页，把这两组放在曲目结果之前。
+/// iOS 从 Files 已导入的曲目中检索，无曲库时仅展示功能和设置。
 class GlobalSearchPage extends StatefulWidget {
-  const GlobalSearchPage({super.key, required this.sections});
+  const GlobalSearchPage({super.key, required this.sections, this.library});
   final GlobalSearchSections sections;
+  final IosLibraryModel? library;
 
   @override
   State<GlobalSearchPage> createState() => _GlobalSearchPageState();
@@ -53,8 +57,57 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final library = widget.library ?? IosLibraryScope.maybeOf(context);
+    if (widget.library == null) return _results(context, library);
+    return ListenableBuilder(
+      listenable: widget.library!,
+      builder: (_, _) => _results(context, library),
+    );
+  }
+
+  IosTrackIndex? _lastIndex;
+  String? _lastQuery;
+  List<Track> _tracks = const [];
+
+  Widget _results(BuildContext context, IosLibraryModel? library) {
     final l10n = context.l10n;
-    final slivers = widget.sections.slivers(context, _query);
+    final slivers = <Widget>[...widget.sections.slivers(context, _query)];
+    if (library != null && _query.isNotEmpty) {
+      final terms = _query.toLowerCase().split(RegExp(r'\s+'));
+      if (_lastIndex != library.index || _lastQuery != _query) {
+        _lastIndex = library.index;
+        _lastQuery = _query;
+        _tracks = library.index.search(terms);
+      }
+      final tracks = _tracks;
+      final playlists = library.playlists.where((p) {
+        final name = (p['name'] as String).toLowerCase();
+        return terms.every(name.contains);
+      }).toList();
+      Widget heading(String title) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
+      );
+      if (playlists.isNotEmpty) {
+        slivers.add(heading(l10n.playlists));
+        slivers.add(SliverList.builder(
+          itemCount: playlists.length,
+          itemBuilder: (_, i) => IosPlaylistTile(library: library, playlist: playlists[i]),
+        ));
+      }
+      if (tracks.isNotEmpty) {
+        slivers.add(heading(l10n.tracks));
+        slivers.add(SliverList.builder(
+          itemCount: tracks.length,
+          itemBuilder: (context, i) => IosTrackTile(
+            track: tracks[i],
+            onTap: () => playIosQueue(context, tracks, i),
+          ),
+        ));
+      }
+    }
     _position.restore(context, 'global-search/${Uri.encodeComponent(_query)}');
     return Scaffold(
       appBar: AppBar(
@@ -63,7 +116,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           padding: const EdgeInsetsDirectional.only(end: 16),
           child: EchoSearchField(
             controller: _input,
-            hint: l10n.searchSettingsAndActions,
+            hint: library == null ? l10n.searchSettingsAndActions : l10n.globalSearchHint,
             autofocus: !_restored,
             maxLength: 256,
           ),

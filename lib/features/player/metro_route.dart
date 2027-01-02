@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
@@ -85,7 +86,7 @@ class MetroTrip {
   MetroStation? get next => ahead.firstOrNull;
 }
 
-/// 跟随播放器维护 [MetroTrip]：样例播放直接读样例队列；本机播放在队列版本变化时读一次快照。
+/// 跟随播放器维护 [MetroTrip]。本机播放只读取附近站点和需要显示的首末站。
 /// 换乘（点站点）也从这里发出，本机播放带上快照版本，队列已变时由原生层拒绝。
 class MetroRouteSource extends ChangeNotifier {
   MetroRouteSource(this.player) {
@@ -101,10 +102,9 @@ class MetroRouteSource extends ChangeNotifier {
   MetroTrip? _trip;
   MetroTrip? get trip => _trip;
 
-  LocalQueueSnapshot? _snapshot;
-  int? _loadedRevision;
+  LocalQueuePage? _near, _edge;
   int _request = 0;
-  (String?, int?, PlayMode, int)? _key;
+  Object? _key;
 
   void _sync() {
     final track = player.track;
@@ -116,22 +116,80 @@ class MetroRouteSource extends ChangeNotifier {
       native ? state.queueIndex : player.sampleQueueIndex,
       player.playMode,
       native ? state.queueRevision : player.sampleQueue.length,
+      next: native && state.shuffle ? state.shuffledNext : null,
+      nextIndex: native && state.shuffle ? state.shuffledNextIndex : null,
     );
     if (key == _key) return;
     _key = key;
-    if (native && state.queueRevision != _loadedRevision) {
-      unawaited(_load(state.queueRevision));
-    }
+    _request++;
+    if (native && !_ready) unawaited(_load());
     _rebuild();
   }
 
-  Future<void> _load(int revision) async {
+  bool _covers(LocalQueuePage page, int index, MetroLine line) {
+    final ahead = line == MetroLine.shuttle || line == MetroLine.shuffle
+        ? 0
+        : maxAhead;
+    return index >= 0 &&
+        index < page.total &&
+        page[math.max(0, index - 2)] != null &&
+        page[math.min(page.total - 1, index + ahead)] != null;
+  }
+
+  int? _endpoint(LocalQueuePage near, MetroLine line) => switch (line) {
+    MetroLine.loop when near.offset > 0 => 0,
+    MetroLine.direct when near[near.total - 1] == null => near.total - 1,
+    _ => null,
+  };
+
+  bool get _ready {
+    final state = player.nativeState;
+    final line = MetroLine.of(player.playMode);
+    final near = _near;
+    if (near == null ||
+        near.revision != state.queueRevision ||
+        !_covers(near, state.queueIndex ?? -1, line)) {
+      return false;
+    }
+    final end = _endpoint(near, line);
+    return end == null ||
+        (_edge?.revision == near.revision && _edge?.offset == end);
+  }
+
+  Future<void> _load() async {
     final request = ++_request;
+    final state = player.nativeState;
+    final index = state.queueIndex;
+    if (index == null || index < 0 || player.isRadio || player.isPodcast) {
+      return;
+    }
+    final line = MetroLine.of(player.playMode);
+    final revision = state.queueRevision;
+    const queue = LocalPlaybackQueue();
     try {
-      final snapshot = await const LocalPlaybackQueue().snapshot();
-      if (request != _request) return;
-      _snapshot = snapshot;
-      _loadedRevision = revision;
+      var near = _near;
+      if (near == null ||
+          near.revision != revision ||
+          !_covers(near, index, line)) {
+        near = await queue.window(
+          offset: math.max(0, index - 8),
+          limit: 32,
+          revision: revision,
+        );
+      }
+      if (request != _request || !_covers(near, index, line)) return;
+      final end = _endpoint(near, line);
+      if (end != null &&
+          (_edge?.revision != revision || _edge?.offset != end)) {
+        final edge = await queue.window(
+          offset: end,
+          limit: end == 0 ? maxAhead : 1,
+          revision: revision,
+        );
+        if (request != _request || edge.total != near.total) return;
+        _edge = edge;
+      }
+      _near = near;
       _rebuild();
     } on Exception {
       // 读不到队列时仍显示本站和下一站。
@@ -146,31 +204,33 @@ class MetroRouteSource extends ChangeNotifier {
       track,
       player.isNative ? player.nativeState.queueIndex : player.sampleQueueIndex,
     );
-    final queue = player.isNative ? _nativeQueue() : _sampleQueue();
+    final total = player.isNative
+        ? (_ready ? _near!.total : 0)
+        : player.sampleQueue.length;
     final index = player.isNative
         ? player.nativeState.queueIndex ?? -1
         : player.sampleQueueIndex;
-    _trip = _plan(line, current, queue, index);
+    _trip = _plan(line, current, total, index);
     notifyListeners();
   }
 
-  List<MetroStation> _sampleQueue() => [
-    for (final (i, t) in player.sampleQueue.indexed) _station(t, i),
-  ];
+  LocalQueueTrack? _trackAt(int index) {
+    final edge = _edge;
+    return _near?[index] ??
+        (edge != null && edge.revision == _near?.revision ? edge[index] : null);
+  }
 
-  List<MetroStation> _nativeQueue() {
-    final snapshot = _snapshot;
-    if (snapshot == null) return const [];
-    return [
-      for (final (i, t) in snapshot.tracks.indexed)
-        MetroStation(
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          duration: t.duration,
-          index: i,
-        ),
-    ];
+  // Only materialize the stations on screen, even for a large appended playlist.
+  MetroStation _stationAt(int index) {
+    if (!player.isNative) return _station(player.sampleQueue[index], index);
+    final t = _trackAt(index)!;
+    return MetroStation(
+      id: t.id,
+      title: t.title,
+      artist: t.artist,
+      duration: t.duration,
+      index: index,
+    );
   }
 
   static MetroStation _station(Track t, int? index) => MetroStation(
@@ -181,15 +241,12 @@ class MetroRouteSource extends ChangeNotifier {
     index: index,
   );
 
-  MetroTrip _plan(
-    MetroLine line,
-    MetroStation current,
-    List<MetroStation> queue,
-    int index,
-  ) {
-    final known =
-        index >= 0 && index < queue.length && queue[index].id == current.id;
-    if (!known || player.isRadio || player.isPodcast) {
+  MetroTrip _plan(MetroLine line, MetroStation current, int total, int index) {
+    final here = index >= 0 && index < total ? _stationAt(index) : null;
+    if (here == null ||
+        here.id != current.id ||
+        player.isRadio ||
+        player.isPodcast) {
       final next = line == MetroLine.shuffle ? player.shuffledNext : null;
       return MetroTrip(
         line: line,
@@ -197,14 +254,10 @@ class MetroRouteSource extends ChangeNotifier {
         ahead: [if (next != null) _station(next, null)],
       );
     }
-    final here = queue[index];
-    final passed = queue
-        .sublist(0, index)
-        .reversed
-        .take(2)
-        .toList()
-        .reversed
-        .toList();
+    final passed = [
+      if (index >= 2) _stationAt(index - 2),
+      if (index >= 1) _stationAt(index - 1),
+    ];
     switch (line) {
       case MetroLine.shuttle:
         return MetroTrip(
@@ -213,7 +266,7 @@ class MetroRouteSource extends ChangeNotifier {
           passed: passed,
           ahead: [here],
           number: index + 1,
-          total: queue.length,
+          total: total,
         );
       case MetroLine.shuffle:
         final next = player.shuffledNext;
@@ -223,31 +276,35 @@ class MetroRouteSource extends ChangeNotifier {
           passed: passed,
           ahead: [if (next != null) _station(next, null)],
           number: index + 1,
-          total: queue.length,
+          total: total,
         );
       case MetroLine.loop:
-        final rest = [...queue.skip(index + 1), ...queue.take(index)];
         return MetroTrip(
           line: line,
           current: here,
           passed: passed,
-          ahead: rest.take(maxAhead).toList(),
+          ahead: [
+            for (var i = 1; i <= maxAhead && i < total; i++)
+              _stationAt((index + i) % total),
+          ],
           number: index + 1,
-          total: queue.length,
-          loopBackTo: queue.length > 1 ? queue.first : null,
+          total: total,
+          loopBackTo: total > 1 ? _stationAt(0) : null,
         );
       case MetroLine.direct || MetroLine.extension:
-        final rest = queue.skip(index + 1).toList();
-        final shown = rest.take(maxAhead).toList();
+        final shown = [
+          for (var i = index + 1; i < total && i <= index + maxAhead; i++)
+            _stationAt(i),
+        ];
         return MetroTrip(
           line: line,
           current: here,
           passed: passed,
           ahead: shown,
           number: index + 1,
-          total: queue.length,
-          terminus: line == MetroLine.direct && rest.length > shown.length
-              ? rest.last
+          total: total,
+          terminus: line == MetroLine.direct && index + 1 + shown.length < total
+              ? _stationAt(total - 1)
               : null,
         );
     }
@@ -267,17 +324,22 @@ class MetroRouteSource extends ChangeNotifier {
       player.play(queue[index], queue: queue, startIndex: index);
       return true;
     }
-    final snapshot = _snapshot;
-    if (snapshot == null) return false;
+    final near = _near;
+    if (near == null ||
+        near.revision != player.nativeState.queueRevision ||
+        index < 0 ||
+        _trackAt(index)?.id != station.id) {
+      return false;
+    }
     try {
       await const LocalPlaybackQueue().edit(
         LocalQueueAction.play,
-        snapshot.revision,
+        near.revision,
         index: index,
       );
       return true;
     } on Exception {
-      unawaited(_load(player.nativeState.queueRevision));
+      unawaited(_load());
       return false;
     }
   }

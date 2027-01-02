@@ -122,6 +122,36 @@ void main() {
     },
   );
 
+  testWidgets('本机搜索翻过缓存容量后只重读回滚落点', (tester) async {
+    final reads = <int>[];
+    await open(tester, (call) async {
+      if (call.method != 'searchTrackWindow') return empty(call);
+      final offset = call.arguments['offset'] as int;
+      final limit = call.arguments['limit'] as int;
+      reads.add(offset);
+      return tracks('Song', offset, limit, next: true, total: 1000000);
+    });
+    await tester.enterText(find.byType(TextField), 'Song');
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load more').first);
+    await tester.pumpAndSettle();
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+        .controller!;
+    for (var n = 0; n < 9; n++) {
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+    expect(reads, contains(400));
+    reads.clear();
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(reads, [0, 4]);
+    expect(find.text('Song 0'), findsOneWidget);
+    expect(find.text('Song 5'), findsOneWidget);
+  });
+
   testWidgets('first paint requests four rows and expansion reuses them', (
     tester,
   ) async {
@@ -497,9 +527,10 @@ Map<String, Object?> tracks(
   int offset,
   int limit, {
   bool next = false,
+  int total = 53,
 }) => {
   'tracks': [
-    for (var i = offset; i < (offset + limit).clamp(0, 53); i++)
+    for (var i = offset; i < (offset + limit).clamp(0, total); i++)
       {
         'id': 'track-$i',
         'title': '$title $i',

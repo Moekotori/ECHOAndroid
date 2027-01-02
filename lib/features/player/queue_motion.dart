@@ -10,6 +10,7 @@ import '../../design/rise_swap.dart';
 import '../../l10n/localization.dart';
 import '../settings/settings_controller.dart';
 import 'playback_transition.dart';
+import '../settings/local_audio_capabilities.dart';
 import 'player_controller.dart';
 import 'player_settings_sheet.dart';
 
@@ -75,7 +76,7 @@ class _LabelRow extends StatelessWidget {
             ),
           ),
           // 没接设置（单独测试队列时）就只显示标题。
-          if (SettingsScope.maybeOf(context) case final settings?)
+          if (SettingsScope.maybeOf(context) case final settings? when !isIosAudioHost)
             Flexible(
               flex: 3,
               child: TransitionToggle(player: player, settings: settings),

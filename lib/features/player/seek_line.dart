@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
@@ -162,7 +164,13 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
     final fullCover = legacy == LegacyLyricsLook.fullCover;
     final sleeve = widget.sleeve;
     final sleeveLyrics = widget.sleeveLyrics;
-    final railHeight = widget.gradient != null
+    final blossom =
+        c.springChime &&
+        legacy == null &&
+        !sleeve &&
+        !sleeveLyrics &&
+        widget.gradient == null;
+    final railHeight = widget.gradient != null || blossom
         ? (active ? 22.0 : 16.0)
         : sleeve
         ? 48.0
@@ -181,6 +189,8 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
           ? c.fg.withValues(alpha: .82)
           : sleeve
           ? c.fg
+          : blossom
+          ? c.fg2
           : c.fg3,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
@@ -236,7 +246,15 @@ class _SeekLineState extends State<SeekLine> with VisualTicks {
                           size: Size(box.maxWidth, railHeight),
                           painter: _LinePainter(
                             fraction: _fraction,
-                            gradient: widget.gradient,
+                            gradient: blossom
+                                ? LinearGradient(
+                                    colors: [
+                                      c.decor!.progress.$1,
+                                      c.decor!.progress.$2,
+                                    ],
+                                  )
+                                : widget.gradient,
+                            blossom: blossom,
                             fill:
                                 sleeve &&
                                     widget.player.duration <= Duration.zero
@@ -295,6 +313,7 @@ class _LinePainter extends CustomPainter {
     this.gradient,
     this.legacy,
     this.mark,
+    this.blossom = false,
     this.engaged = false,
     this.sleeveFace,
     this.rtl = false,
@@ -306,7 +325,7 @@ class _LinePainter extends CustomPainter {
 
   /// 「字排海报」标尺上的播放头颜色。
   final Color? mark;
-  final bool engaged;
+  final bool blossom, engaged;
   final Color? sleeveFace;
   final bool rtl;
   late final _railPaint = Paint()..color = rail;
@@ -356,6 +375,23 @@ class _LinePainter extends CustomPainter {
     canvas.drawRRect(segment(size.width), _railPaint);
     if (x > 0) canvas.drawRRect(segment(x), _fillPaint);
     final point = Offset(x, y);
+    if (blossom) {
+      final petal = Paint()..color = mark ?? fill;
+      canvas.save();
+      canvas.translate(point.dx, point.dy);
+      canvas.rotate(fraction.value * math.pi * 2);
+      for (var i = 0; i < 5; i++) {
+        canvas.drawCircle(Offset(0, -y * .52), y * .46, petal);
+        canvas.rotate(math.pi * 2 / 5);
+      }
+      canvas.drawCircle(
+        Offset.zero,
+        y * .28,
+        petal..color = const Color(0xffffd393),
+      );
+      canvas.restore();
+      return;
+    }
     canvas.drawCircle(point, y - 1, Paint()..color = const Color(0x35ffffff));
     canvas.drawCircle(point, y - 4, Paint()..color = Colors.white);
   }
@@ -475,6 +511,7 @@ class _LinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LinePainter old) =>
+      old.blossom != blossom ||
       old.gradient != gradient ||
       old.mark != mark ||
       old.fraction != fraction ||

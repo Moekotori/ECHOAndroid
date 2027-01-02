@@ -46,6 +46,7 @@ internal class LocalCollections(
     private val members = LocalPlaylistMembers(database, repository, ::playlistCoverId)
     private val layout = PlaylistLayout(database, repository, ::playlistCoverId)
     private val recovery = PlaylistHistory(database)
+    private val subscriptions = PlaylistSubscriptions(database,repository,recovery)
 
     val homeChanges = database.invalidationTracker.createFlow("library_tracks", "library_hidden_tracks", "library_play_events", "library_playback_stats", "library_favorites", "library_smart_rules", "library_playlists", "mobile_playlist_layout")
     private val artworkIo = Dispatchers.IO.limitedParallelism(2)
@@ -97,6 +98,9 @@ internal class LocalCollections(
         "pinnedPlaylists" -> layout.pinned()
         "playlistFolders" -> layout.folders()
         "playlistHistory" -> recovery.list()
+        "playlistSubscriptions" -> if (call.argument<String>("action") in setOf("list", "match")) {
+            subscriptions.call(call.arguments as Map<*, *>)
+        } else playlistWrites.withLock { subscriptions.call(call.arguments as Map<*, *>) }
         "trackPlaylists" -> layout.containing(requireNotNull(call.argument("trackId")))
         "playlistSelection" -> members.selection(requireNotNull(call.argument("id")), call.argument<String>("query").orEmpty(),
             call.argument<Map<String, Any?>>("browse")?.let(::localBrowseOptions))
@@ -335,6 +339,23 @@ internal class LocalCollections(
         val pattern = "%${escapeSqlLikeArgument(query)}%"
         val args = arrayOf<Any>(query, pattern, pattern, pattern)
         database.withTransaction {
+            // The home shelf only needs ten distinct visible songs. Read a prefix via
+            // the time index. Break ties exactly like the full query, even at row 128.
+            // Repeats, missing files or hidden tracks can exhaust the prefix.
+            if (kind == "recent" && !exactTotal && number == 1 && query.isEmpty()) {
+                val recent = database.trackDao().queryTracks(SimpleSQLiteQuery(
+                    """SELECT t.* FROM (
+                        SELECT trackId, MAX(playedAtEpochMs) AS latest FROM (
+                            SELECT trackId, playedAtEpochMs FROM library_play_events
+                            ORDER BY playedAtEpochMs DESC, trackId LIMIT 128
+                        ) GROUP BY trackId
+                    ) h JOIN library_tracks t ON h.trackId = t.id
+                    WHERE t.source IN ('mediastore','saf')
+                    AND NOT EXISTS (SELECT 1 FROM library_hidden_tracks hidden WHERE hidden.trackId = t.id)
+                    ORDER BY h.latest DESC, t.id LIMIT ?""", arrayOf(limit),
+                ))
+                if (recent.size == limit) return@withTransaction recent to recent.size
+            }
             val total = if (!exactTotal) null else database.query(SimpleSQLiteQuery("SELECT COUNT(*) $scope", args)).use {
                 if (it.moveToFirst()) it.getInt(0) else 0
             }

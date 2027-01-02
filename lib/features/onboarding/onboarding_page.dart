@@ -8,6 +8,8 @@ import '../../design/pressable.dart';
 import '../../design/sheet_button.dart';
 import '../../l10n/localization.dart';
 import '../library/library_overview_source.dart';
+import '../library/ios_library_model.dart';
+import '../library/ios_import_actions.dart';
 import '../settings/library_folder_list.dart';
 import '../settings/link_tiles.dart';
 import '../settings/settings_catalog.dart' show echoSteamUrl;
@@ -18,8 +20,8 @@ import 'onboarding_heroes.dart';
 /// 首次进入时的简短引导：欢迎、添加音乐文件夹、连接电脑。
 ///
 /// 左右滑动或点「下一步」翻页，各层随手指错开移动；结束时一道回声从按下的
-/// 按钮扩散，圈内露出底下的应用。没有本机曲库（iOS、只遥控）时跳过文件夹
-/// 一步；文件夹一步直接用设置里的目录列表，样例模式走样例目录。
+/// 按钮扩散，圈内露出底下的应用。iOS 引导用户从文件导入，Android 和样例
+/// 使用设置里的目录列表。只遥控时跳过此步。
 ///
 /// [onDone] 在回声铺满后调用，`true` 表示用户想马上去「互联」连接电脑；
 /// [onLeave] 在回声出发时调用，底下的应用可以先恢复动画。
@@ -97,7 +99,8 @@ class _OnboardingPageState extends State<OnboardingPage>
 
   List<_Step> _steps(BuildContext context) => [
     _Step.welcome,
-    if (LibraryOverviewScope.maybeOf(context) != null) _Step.music,
+    if (LibraryOverviewScope.maybeOf(context) != null ||
+        IosLibraryScope.maybeOf(context) != null) _Step.music,
     _Step.link,
   ];
 
@@ -352,10 +355,9 @@ class _OnboardingPageState extends State<OnboardingPage>
                               ),
                             ),
                           ),
-                          AnimatedSize(
+                          Motion.resize(
+                            context,
                             key: _nextKey,
-                            duration: Motion.of(context, Motion.medium),
-                            curve: Motion.emphasized,
                             child: AnimatedSwitcher(
                               duration: Motion.of(context, Motion.fast),
                               layoutBuilder: (current, previous) => Stack(
@@ -422,12 +424,22 @@ class _OnboardingPageState extends State<OnboardingPage>
         (double d) =>
             LibraryHero(active: _settled == index && !_leaving, shift: d),
         l10n.onboardingMusicTitle,
-        l10n.onboardingMusicDetail,
-        const <Widget>[
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: SettingsCard(children: [LibraryFolderList()]),
-          ),
+        IosLibraryScope.maybeOf(context) != null ? l10n.iosFilesDetail : l10n.onboardingMusicDetail,
+        <Widget>[
+          if (IosLibraryScope.maybeOf(context) case final library?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Column(children: [
+                IosImportActions(library: library),
+                if (library.index.playable.isNotEmpty)
+                  Text(l10n.localTrackCount(library.index.playable.length)),
+              ]),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: SettingsCard(children: [LibraryFolderList()]),
+            ),
         ],
       ),
       _Step.link => (

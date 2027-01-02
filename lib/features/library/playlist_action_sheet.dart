@@ -15,6 +15,8 @@ enum PlaylistAction {
   select,
   order,
   export,
+  care,
+  subscriptions,
   shortcut,
   nfc,
   rules,
@@ -51,6 +53,8 @@ Future<PlaylistAction?> showPlaylistActions(
   bool? pinnedToHome,
   bool canPlay = false,
   bool canOrganize = false,
+  bool canClean = false,
+  bool canSubscribe = false,
   bool smart = false,
 }) {
   final l10n = context.l10n;
@@ -72,6 +76,10 @@ Future<PlaylistAction?> showPlaylistActions(
       if (canOrder)
         (PlaylistAction.order, Icons.swap_vert_rounded, l10n.playlistOrder),
     ],
+    if (canClean)
+      (PlaylistAction.care, Icons.cleaning_services_outlined, l10n.libraryCare),
+    if (canSubscribe)
+      (PlaylistAction.subscriptions, Icons.sync_rounded, l10n.playlistSubscriptions),
     if (smart)
       (PlaylistAction.rules, Icons.tune_rounded, l10n.playlistEditRules),
     if (canRename)

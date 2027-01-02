@@ -15,6 +15,7 @@ import '../lyrics/lyrics_style_page.dart';
 import 'track_clips_sheet.dart';
 import '../settings/settings_catalog.dart';
 import '../settings/settings_controller.dart';
+import '../settings/local_audio_capabilities.dart';
 import 'player_controller.dart';
 import 'player_options.dart';
 import 'player_sheet.dart';
@@ -115,9 +116,9 @@ class _Body extends StatelessWidget {
           index: _sleeps.indexOf(options.sleep),
           onChanged: (i) => options.sleep = _sleeps[i],
         ),
-        const _TransitionControls(includePlayPause: true),
+        if (!isIosAudioHost) const _TransitionControls(includePlayPause: true),
         const _Divider(),
-        if (player.track case final track? when onManageLyrics != null)
+        if (player.track case final track? when onManageLyrics != null && !isIosAudioHost)
           _NavRow(
             label: l10n.trackClipTitle,
             onTap: () => showTrackClips(context, player, track),
@@ -128,7 +129,7 @@ class _Body extends StatelessWidget {
             value: player.playMode.localizedLabel(l10n),
             onTap: () => showPlayModeSheet(context, player),
           ),
-          _ChoiceNavRow(row: shuffleRuleSetting(l10n)),
+          if (!isIosAudioHost) _ChoiceNavRow(row: shuffleRuleSetting(l10n)),
         ],
         if (onManageLyrics case final manage?)
           _NavRow(

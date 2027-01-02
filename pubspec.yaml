@@ -31,11 +31,15 @@ flutter:
   generate: true
   uses-material-design: true
   assets:
+    - LICENSE
+    - third_party/echoandroid/LICENSE
     - assets/bands/directory.json
     - assets/broadcast/
     - assets/jizura/
+    - assets/spring_chime/
     - third_party/jizura/jizura.js
     - third_party/jizura/LICENSE
+    - third_party/neri/licenses/
     - third_party/qrc-decoder/LICENSE
     - third_party/echoandroid/core/playback/third_party/licenses/
     - third_party/echoandroid/core/playback/third_party/licenses/sound-effects/

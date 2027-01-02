@@ -200,6 +200,7 @@ class _PlaylistHistoryPageState extends State<PlaylistHistoryPage> {
                         row['time'] as int,
                       );
                       final reason = switch (row['reason']) {
+                        'subscription' => l.playlistSubscriptions,
                         'delete' => l.playlistHistoryDeleted,
                         'replace' => l.playlistHistoryReplaced,
                         'move' => l.playlistHistoryMoved,

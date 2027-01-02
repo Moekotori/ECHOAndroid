@@ -8,6 +8,27 @@ List<int> starts(LrcDocument d) => [
 ];
 
 void main() {
+  test('纯汉字行只在同文件有明确日文注音顺序时调整', () {
+    const title = '[00:01.00]東京\n[00:01.00]toukyou\n[00:01.00]东京';
+    expect(LrcParser.parse(title).lines.single.translation, 'toukyou');
+    final first = LrcParser.parse(
+      '$title\n[00:03.00]青い箱\n[00:03.00]aoi hako\n[00:03.00]蓝盒子',
+    ).lines.first;
+    expect(first.secondaryCaption('zh'), '东京');
+    expect(first.pronunciation, 'toukyou');
+  });
+
+  test('同时间的罗马音在译文之前，保留对应逐字时间', () {
+    final line = LrcParser.parse(
+      '[00:01.00]青い箱\n'
+      '[00:01.00]<00:01.00>ao <00:01.25>i <00:01.50>hako\n'
+      '[00:01.00]蓝盒子',
+    ).lines.single;
+    expect(line.secondaryCaption('zh'), '蓝盒子');
+    expect(line.pronunciation, 'ao i hako');
+    expect(line.romanizationWords.last.start.inMilliseconds, 1500);
+  });
+
   test('一行多个时间标签与同时间的翻译行', () {
     final d = LrcParser.parse(
       '[ti:LiFE Garden]\n[00:01.00][00:02.00]Primary line\n[00:01.00]翻译行',

@@ -23,6 +23,7 @@ void main() {
       const bridge = MethodChannel('app.echo.platform/ios-audio-files');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var extras = 0;
       messenger.setMockMethodCallHandler(bridge, (call) async {
         if (call.method == 'lyrics') {
           expect(call.arguments, {'id': 'song-1'});
@@ -30,17 +31,37 @@ void main() {
         }
         expect(call.method, 'publication');
         return {
+          'favorites': ['song-1', 'missing'],
+          'playlists': [
+            {
+              'id': 'mix',
+              'name': 'Summer',
+              'trackIds': ['song-1', 'missing', 'song-1'],
+              'syncKey': 'private-key',
+            },
+          ],
           'tracks': [
             {
               'id': 'song-1',
               'title': 'A Song',
               'artist': 'Artist',
               'album': 'Album',
+              'albumArtist': 'Various',
               'genre': 'Post-Rock',
               'hasArtwork': true,
               'durationMs': 5000,
               'filePath': audio.path,
             },
+            for (var i = 1; i <= extras; i++)
+              {
+                'id': 'extra-$i',
+                'title': 'Track $i',
+                'artist': 'Guest',
+                'album': 'Album',
+                'albumArtist': 'Various',
+                'durationMs': 5000 + i,
+                'filePath': audio.path,
+              },
           ],
         };
       });
@@ -103,6 +124,8 @@ void main() {
       });
       final album = (albums['entries'] as List).single as Map;
       expect(album['title'], 'Album');
+      expect(album['subtitle'], 'Various');
+      expect(albums['parent'], {'kind': 'artist', 'id': 'Artist'});
       final songs = await catalog({
         'kind': 'songs',
         'parentKind': 'album',
@@ -124,6 +147,45 @@ void main() {
       expect(((byGenre['entries'] as List).single as Map)['id'], 'song-1');
       final searched = await catalog({'kind': 'songs', 'q': 'post-rock'});
       expect(searched['total'], 1);
+      final playlists = await catalog({'kind': 'playlists', 'q': 'summ'});
+      final list = (playlists['entries'] as List).single as Map;
+      expect(list['count'], 2);
+      expect(list['coverId'], 'song-1');
+      expect(jsonEncode(list), isNot(contains('private-key')));
+      expect(jsonEncode(list), isNot(contains('filePath')));
+      final members = await catalog({
+        'kind': 'songs',
+        'parentKind': 'playlist',
+        'parentId': 'mix',
+      });
+      expect((members['entries'] as List).map((row) => row['id']), [
+        'song-1',
+        'song-1',
+      ]);
+      expect(members['supportsSorting'], isNull);
+      expect(
+        (await catalog({
+          'kind': 'songs',
+          'parentKind': 'playlist',
+          'parentId': 'missing',
+        }))['total'],
+        0,
+      );
+      expect((await catalog({'kind': 'liked'}))['total'], 1);
+      extras = 51;
+      final ordered = await catalog({
+        'kind': 'songs',
+        'sort': 'durationDesc',
+        'page': '2',
+      });
+      expect(ordered['supportsSorting'], true);
+      expect(ordered['supportedSorts'], contains('durationDesc'));
+      expect((ordered['entries'] as List).map((row) => row['id']), [
+        'extra-1',
+        'song-1',
+      ]);
+      expect((await catalog({'kind': 'albums'}))['total'], 1);
+      extras = 0;
       final lyrics =
           (await metadata(
                 trackUri.replace(path: '/echo-link/phone/v1/library/lyrics'),
@@ -159,10 +221,11 @@ void main() {
         'bytes 1-2/4',
       );
       expect(await audioResponse.expand((bytes) => bytes).toList(), [2, 3]);
-      expect(
-        (await host.tracks(publication.sessionId, ['song-1'])).single.title,
-        'A Song',
-      );
+      final published = (await host.tracks(publication.sessionId, [
+        'song-1',
+      ])).single;
+      expect(published.title, 'A Song');
+      expect(published.hasArtwork, isTrue);
     },
   );
 

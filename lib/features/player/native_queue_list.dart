@@ -23,12 +23,14 @@ import '../../design/motion.dart';
 import 'player_controller.dart';
 import 'queue_motion.dart';
 import 'queue_row.dart';
+import 'queue_scroll_list.dart';
+import 'queue_window.dart';
 import 'smart_radio_controls.dart';
 import '../library/track.dart' show formatDuration;
 import '../library/track_search.dart';
 import '../../design/echo_dialog.dart';
 
-/// Only reads the full native timeline when the queue is visible.
+/// Browsing reads nearby rows. Search and shuffled traversal need all rows.
 class NativeQueueList extends StatefulWidget {
   const NativeQueueList({super.key, required this.player});
   final PlayerController player;
@@ -77,10 +79,16 @@ class _NativeQueueListState extends State<NativeQueueList>
     with SingleTickerProviderStateMixin, PageActivity {
   static const _queue = LocalPlaybackQueue();
   LocalQueueSnapshot? _snapshot;
+  QueueWindow? _window;
+  Object? _fetching;
+  int? get _revision => _snapshot?.revision ?? _window?.revision;
+  int get _total => _snapshot?.tracks.length ?? _window?.total ?? 0;
+  LocalQueueTrack? _trackAt(int index) =>
+      _snapshot?.tracks.elementAtOrNull(index) ?? _window?[index];
   Object? _observed;
   Object? _orderKey;
   _ShuffleView? _permutation;
-  int _pendingCount = 0;
+  List<int> _manual = const [];
   bool _needsSnapshot = true;
   Object? _reading;
   Object get _version {
@@ -92,6 +100,7 @@ class _NativeQueueListState extends State<NativeQueueList>
   List<int>? _shuffleOrder;
   bool _showOriginal = false;
   int _request = 0;
+  int? _searchRequest;
   bool _busy = false;
   bool get _editsLocked => widget.player.queueEditsLocked;
   bool _loadFailed = false;
@@ -113,6 +122,13 @@ class _NativeQueueListState extends State<NativeQueueList>
   /// 第一次拿到队列时建立：打开就停在当前曲目，上面露出上两首。
   ScrollController? _scroll;
 
+  int get _focus {
+    final scroll = _scroll;
+    return scroll != null && scroll.hasClients
+        ? scroll.offset ~/ QueueRow.height
+        : widget.player.nativeState.queueIndex ?? 0;
+  }
+
   /// 上一次看到的当前曲目；换歌时列表从它顺滑跟到新的。
   int? _current;
 
@@ -132,7 +148,7 @@ class _NativeQueueListState extends State<NativeQueueList>
         widget.player.playMode == PlayMode.shuffle &&
         (_busy ||
             _reading != null ||
-            _snapshot?.revision != widget.player.nativeState.queueRevision)) {
+            _revision != widget.player.nativeState.queueRevision)) {
       return _current ?? 0;
     }
     return widget.player.nativeState.queueIndex;
@@ -165,20 +181,106 @@ class _NativeQueueListState extends State<NativeQueueList>
     return order;
   }
 
-  void _filter() {
-    final tracks = _snapshot?.tracks;
+  // MediaController can acknowledge a removal before ExoPlayer publishes
+  // its new permutation. Carry surviving occurrences across that gap only.
+  List<int>? _survivingOrder(LocalQueueSnapshot incoming) {
+    final old = _snapshot;
+    final order = _shuffleOrder;
+    if (!widget.player.nativeState.shuffle ||
+        old == null ||
+        order == null ||
+        incoming.tracks.length < 2) {
+      return null;
+    }
+    final state = widget.player.nativeState;
+    final current = state.queueIndex;
+    final sameRevision =
+        old.revision == incoming.revision &&
+        old.tracks.length == incoming.tracks.length;
+    final agrees =
+        state.queueRevision == incoming.revision &&
+        current != null &&
+        current >= 0 &&
+        current < incoming.tracks.length &&
+        (state.trackId == null || state.trackId == incoming.tracks[current].id);
+    final List<int> surviving;
+    final int anchor;
+    if (sameRevision) {
+      surviving = order;
+      anchor = agrees ? current : order.first;
+    } else {
+      final indices = <String, int>{
+        for (final (i, row) in incoming.tracks.indexed) ?row.entryId: i,
+      };
+      if (indices.length != incoming.tracks.length) return null;
+      final kept = <int>{
+        for (final i in order) ?indices[old.tracks[i].entryId],
+      };
+      if (kept.isEmpty) return null;
+      final previous = indices[old.tracks[order.first].entryId];
+      if (!agrees && previous == null) return null;
+      anchor = agrees ? current : previous!;
+      surviving = (kept..addAll(indices.values)).toList();
+    }
+    // An automatic transition and a replacement may arrive in either order.
+    // Rotate the surviving sequence at the current occurrence, even when
+    // the host did not change the playlist revision on a track change.
+    final next = state.shuffledNextIndex;
+    final promote =
+        agrees &&
+        next != null &&
+        next != anchor &&
+        next >= 0 &&
+        next < incoming.tracks.length &&
+        (state.shuffledNext == null ||
+            state.shuffledNext!.id == incoming.tracks[next].id);
+    if (anchor == surviving.first && (!promote || next == surviving[1])) {
+      return surviving;
+    }
+    final start = surviving.indexOf(anchor);
+    return [
+      anchor,
+      if (promote) next,
+      for (var offset = 1; offset < surviving.length; offset++)
+        if (!promote || surviving[(start + offset) % surviving.length] != next)
+          surviving[(start + offset) % surviving.length],
+    ];
+  }
+
+  void _filter({List<String>? previousTerms}) {
+    final snapshot = _snapshot;
+    final tracks = snapshot?.tracks;
     if (_terms.isEmpty || tracks == null) {
       _matches = null;
+      if (snapshot != null &&
+          !widget.player.nativeState.shuffle &&
+          QueueWindow.needsPaging(snapshot.tracks.length)) {
+        _window = QueueWindow.fromSnapshot(snapshot, _focus, _manual);
+        _snapshot = null;
+        _text = null;
+        _permutation = _shuffleOrder = null;
+      }
       return;
     }
     final keys = _text ??= [
       for (final row in tracks)
         '${row.title}\n${row.artist}\n${row.album}'.toLowerCase(),
     ];
-    _matches = [
-      for (var i = 0; i < keys.length; i++)
-        if (_terms.every(keys[_order?[i] ?? i].contains)) _order?[i] ?? i,
-    ];
+    // Only typed refinements can reuse the previous subset. A backspace,
+    // new snapshot or changed shuffle order must reconsider all occurrences.
+    final previous = _matches;
+    final narrow =
+        previous != null &&
+        previousTerms != null &&
+        previousTerms.every((old) => _terms.any((term) => term.contains(old)));
+    final order = narrow ? previous : _order;
+    final filtered = <int>[];
+    final count = order?.length ?? keys.length;
+    for (var i = 0; i < count; i++) {
+      final index = order?[i] ?? i;
+      if (_terms.every(keys[index].contains)) filtered.add(index);
+    }
+    _matches = filtered;
   }
 
   @override
@@ -190,7 +292,9 @@ class _NativeQueueListState extends State<NativeQueueList>
       widget.player.removeListener(_changed);
       _request++;
       if (_reading != null) _needsSnapshot = true;
+      if (_fetching != null) _observed = null;
       _reading = null;
+      _fetching = null;
     }
   }
 
@@ -201,9 +305,17 @@ class _NativeQueueListState extends State<NativeQueueList>
     oldWidget.player.removeListener(_changed);
     _collapse.stop();
     _leaving = null;
+    _busy = false;
+    _edits++;
+    _loadFailed = false;
+    _message = null;
+    _showOriginal = false;
+    _current = null;
     _request++;
     _reading = null;
     _snapshot = null;
+    _window = null;
+    _fetching = null;
     _observed = _orderKey = null;
     _shuffleOrder = _permutation = null;
     _text = null;
@@ -249,21 +361,19 @@ class _NativeQueueListState extends State<NativeQueueList>
       final snapshot = _snapshot;
       if (!state.shuffle) _showOriginal = false;
       final previous = _shuffleOrder;
-      final changed =
-          snapshot == null || snapshot.revision != state.queueRevision;
+      final changed = _revision != state.queueRevision;
       // Keep the last verified ordering on the old, disabled rows while the
       // native edit is in flight. It never indexes the replacement snapshot.
-      _shuffleOrder = changed && state.shuffle
-          ? previous
-          : snapshot == null
+      final verified = changed || snapshot == null
           ? null
           : _traversal(snapshot);
+      _shuffleOrder =
+          verified ??
+          (state.shuffle && snapshot != null
+              ? (changed ? previous : _survivingOrder(snapshot))
+              : null);
       if (previous != null || _shuffleOrder != null) _filter();
-      final verifyOrder =
-          state.shuffle &&
-          snapshot != null &&
-          snapshot.tracks.length > 1 &&
-          _shuffleOrder == null;
+      final verifyOrder = state.shuffle && _total > 1 && verified == null;
       if (!_busy &&
           _reading != _version &&
           (changed || verifyOrder || _needsSnapshot)) {
@@ -284,7 +394,7 @@ class _NativeQueueListState extends State<NativeQueueList>
     final to = _currentPosition;
     _current = to;
     final scroll = _scroll;
-    if (scroll == null || from == to || _matches != null) return;
+    if (scroll == null || from == to || _terms.isNotEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !pageActive || _current != to) return;
       followQueueCurrent(
@@ -297,31 +407,60 @@ class _NativeQueueListState extends State<NativeQueueList>
     });
   }
 
-  Future<void> _load({bool reuse = false}) async {
+  Future<void> _load({
+    bool reuse = false,
+    bool retryChanged = true,
+    bool searchOnly = false,
+  }) async {
     if (!mounted) return;
     _needsSnapshot = !pageActive;
     if (!pageActive) return;
     _reading = _version;
     final request = ++_request;
+    if (searchOnly) _searchRequest = request;
+    _fetching = null;
+    bool active() => mounted && request == _request && pageActive;
     try {
-      final snapshot = await _queue.snapshot(reuse: reuse ? _snapshot : null);
-      if (mounted && request == _request) {
+      final state = widget.player.nativeState;
+      final first = !reuse && !state.shuffle && _terms.isEmpty
+          ? await QueueWindow.firstPage(_focus, includeNextUp: true)
+          : null;
+      if (!active()) return;
+      final complete = first?.complete;
+      final needsAll = first == null || (_terms.isNotEmpty && complete == null);
+      final snapshot = needsAll
+          ? await _queue.snapshot(
+              reuse: reuse ? _snapshot : null,
+              isCurrent: active,
+            )
+          : complete;
+      if (active()) {
         setState(() {
           // 收起途中队列被别处改动：旧下标已不可信，放弃这次移除。
-          if (_leaving != null && snapshot.revision != _snapshot?.revision) {
+          if (_leaving != null &&
+              (snapshot?.revision ?? first?.revision) != _revision) {
             _collapse.stop();
             _leaving = null;
           }
-          if (!identical(snapshot.tracks, _snapshot?.tracks)) {
+          if (!identical(snapshot?.tracks, _snapshot?.tracks)) {
             _text = null;
-            _pendingCount = snapshot.tracks.where((t) => t.nextUp).length;
+            _manual =
+                snapshot?.tracks.indexed
+                    .where((pair) => pair.$2.nextUp)
+                    .take(2)
+                    .map((pair) => pair.$1)
+                    .toList() ??
+                const [];
           }
-          _snapshot = snapshot;
           _permutation = _ShuffleView.parse(
-            snapshot.shuffleOrder,
-            snapshot.tracks.length,
+            snapshot?.shuffleOrder,
+            snapshot?.tracks.length ?? 0,
           );
-          _shuffleOrder = _traversal(snapshot);
+          _shuffleOrder = snapshot == null
+              ? null
+              : _traversal(snapshot) ?? _survivingOrder(snapshot);
+          _window = snapshot == null ? QueueWindow(first!) : null;
+          _snapshot = snapshot;
           if (_loadFailed) _message = null;
           _loadFailed = false;
           _filter();
@@ -329,8 +468,17 @@ class _NativeQueueListState extends State<NativeQueueList>
         _reading = null;
         _followCurrent();
       }
-    } on Exception {
+    } on Exception catch (error) {
       if (mounted && request == _request) {
+        // A replacement may arrive between pages of a large queue. Restart
+        // the read once without repeating the user's edit.
+        if (retryChanged &&
+            pageActive &&
+            error is PlatformException &&
+            error.code == 'queueChanged') {
+          await _load(retryChanged: false);
+          return;
+        }
         setState(() {
           _loadFailed = true;
           _message = context.l10n.libraryActionFailed;
@@ -338,6 +486,39 @@ class _NativeQueueListState extends State<NativeQueueList>
       }
     } finally {
       if (request == _request) _reading = null;
+    }
+  }
+
+  // One outstanding read per visible queue. When it finishes, the next build
+  // asks only for rows still in the viewport or the scroll cache.
+  Future<void> _fetchRow(int index) async {
+    final window = _window;
+    if (window == null ||
+        _fetching != null ||
+        _reading != null ||
+        _busy ||
+        _loadFailed ||
+        !pageActive) {
+      return;
+    }
+    final token = _fetching = Object();
+    bool active() =>
+        mounted && pageActive && _fetching == token && _window == window;
+    try {
+      await window.read(index);
+      if (active()) setState(() {});
+    } on Exception catch (error) {
+      if (!active()) return;
+      if (error is PlatformException && error.code == 'queueChanged') {
+        await _load(retryChanged: false);
+      } else {
+        setState(() {
+          _loadFailed = true;
+          _message = context.l10n.libraryActionFailed;
+        });
+      }
+    } finally {
+      if (_fetching == token) _fetching = null;
     }
   }
 
@@ -349,19 +530,27 @@ class _NativeQueueListState extends State<NativeQueueList>
           index: index,
           destination: destination,
         ),
+        indexOnly: action == LocalQueueAction.play,
       );
 
-  Future<void> _changeQueue(Future<void> Function(int revision) change) async {
-    final snapshot = _snapshot;
-    if (_busy || snapshot == null) return;
+  Future<void> _changeQueue(
+    Future<void> Function(int revision) change, {
+    bool indexOnly = false,
+  }) async {
+    final revision = _revision;
+    if (_busy || revision == null) return;
+    final edit = _edits;
+    var applied = false;
+    bool active() => mounted && edit == _edits;
     setState(() {
       _busy = true;
       _message = null;
     });
     try {
-      await change(snapshot.revision);
+      await change(revision);
+      applied = true;
     } on PlatformException catch (error) {
-      if (mounted) {
+      if (active()) {
         setState(
           () => _message = error.code == 'queueChanged'
               ? context.l10n.queueChanged
@@ -369,12 +558,17 @@ class _NativeQueueListState extends State<NativeQueueList>
         );
       }
     } on Exception {
-      if (mounted) {
+      if (active()) {
         setState(() => _message = context.l10n.libraryActionFailed);
       }
     } finally {
-      await _load();
-      if (mounted) {
+      if (active() &&
+          (!indexOnly ||
+              !applied ||
+              revision != widget.player.nativeState.queueRevision)) {
+        await _load();
+      }
+      if (active()) {
         setState(() {
           _busy = false;
           _leaving = null;
@@ -400,7 +594,7 @@ class _NativeQueueListState extends State<NativeQueueList>
         _leaving != null ||
         _editsLocked ||
         _loadFailed ||
-        revision != _snapshot?.revision ||
+        revision != _revision ||
         revision != widget.player.nativeState.queueRevision ||
         index == widget.player.nativeState.queueIndex) {
       return false;
@@ -419,7 +613,7 @@ class _NativeQueueListState extends State<NativeQueueList>
     if (!pageActive ||
         _editsLocked ||
         _loadFailed ||
-        revision != _snapshot?.revision ||
+        revision != _revision ||
         revision != widget.player.nativeState.queueRevision ||
         index == widget.player.nativeState.queueIndex) {
       setState(() {
@@ -438,7 +632,7 @@ class _NativeQueueListState extends State<NativeQueueList>
     _search.clear();
     setState(() {
       _terms = const [];
-      _matches = null;
+      _filter();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -466,7 +660,8 @@ class _NativeQueueListState extends State<NativeQueueList>
 
   Future<void> _actions() async {
     final snapshot = _snapshot;
-    if (snapshot == null || _busy) return;
+    final revision = _revision;
+    if (revision == null || _busy) return;
     final l = context.l10n;
     // Capture the visible occurrences, including repeats and shuffle order,
     // against the same revision used by the menu and the write below.
@@ -485,9 +680,7 @@ class _NativeQueueListState extends State<NativeQueueList>
                   Icons.format_list_numbered_rounded,
                   l.originalQueueOrder,
                 ),
-        if (matches != null &&
-            matches.isNotEmpty &&
-            matches.length < snapshot.tracks.length)
+        if (matches != null && matches.isNotEmpty && matches.length < _total)
           (
             'matches',
             Icons.playlist_add_rounded,
@@ -496,11 +689,9 @@ class _NativeQueueListState extends State<NativeQueueList>
         (
           'save',
           Icons.queue_music_rounded,
-          matches == null
-              ? l.addToPlaylist
-              : l.queueAddAll(snapshot.tracks.length),
+          matches == null ? l.addToPlaylist : l.queueAddAll(_total),
         ),
-        if (!_editsLocked && snapshot.tracks.length > 1)
+        if (!_editsLocked && _total > 1)
           ('shuffle', Icons.shuffle_rounded, l.reshuffleQueue),
         (
           'lock',
@@ -520,16 +711,29 @@ class _NativeQueueListState extends State<NativeQueueList>
       setState(() => widget.player.queueEditsLocked = !_editsLocked);
       return;
     }
-    if (snapshot.revision != widget.player.nativeState.queueRevision) {
+    if (revision != _revision ||
+        revision != widget.player.nativeState.queueRevision) {
       setState(() => _message = l.queueChanged);
       return;
     }
     if (action == 'save' || action == 'matches') {
       try {
+        final full =
+            snapshot ??
+            await _queue.snapshot(
+              isCurrent: () => mounted && _revision == revision,
+            );
+        if (!mounted) return;
+        if (full.revision != revision ||
+            revision != _revision ||
+            revision != widget.player.nativeState.queueRevision) {
+          setState(() => _message = l.queueChanged);
+          return;
+        }
         final ids = action == 'matches'
-            ? [for (final i in matches!) snapshot.tracks[i].id]
-            : [for (final track in snapshot.tracks) track.id];
-        await chooseDevicePlaylist(context, ids, fromQueue: true);
+            ? [for (final i in matches!) full.tracks[i].id]
+            : [for (final track in full.tracks) track.id];
+        await chooseDevicePlaylist(context, ids, fromQueue: true, queueRevision: revision);
       } on Exception {
         if (mounted) setState(() => _message = l.libraryActionFailed);
       }
@@ -543,7 +747,7 @@ class _NativeQueueListState extends State<NativeQueueList>
   }
 
   Future<void> _confirmClear() async {
-    final revision = _snapshot?.revision;
+    final revision = _revision;
     final l10n = context.l10n;
     final confirmed = await showEchoDialog<bool>(
       context: context,
@@ -563,7 +767,7 @@ class _NativeQueueListState extends State<NativeQueueList>
       ),
     );
     if (!mounted || confirmed != true) return;
-    if (revision != _snapshot?.revision) {
+    if (revision != _revision) {
       setState(() => _message = l10n.queueChanged);
       return;
     }
@@ -575,38 +779,46 @@ class _NativeQueueListState extends State<NativeQueueList>
     final l10n = context.l10n;
     final c = EchoColors.of(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final tracks = _snapshot?.tracks ?? const <LocalQueueTrack>[];
+    final count = _total;
+    final searching = _terms.isNotEmpty && _window != null;
     final current = widget.player.nativeState.queueIndex;
     final smartState = widget.player.nativeState;
-    if (tracks.isNotEmpty) {
+    if (count > 0) {
       _scroll ??= ScrollController(
         keepScrollOffset: false,
         initialScrollOffset: _offsetOf(_currentPosition ?? 0),
       );
     }
-    final stale =
-        _snapshot?.revision != widget.player.nativeState.queueRevision;
-    final unavailable = stale || _busy || _loadFailed || _leaving != null;
+    final stale = _revision != widget.player.nativeState.queueRevision;
+    final unavailable =
+        stale || searching || _busy || _loadFailed || _leaving != null;
     final locked = unavailable || _editsLocked;
     final shuffled = widget.player.playMode == PlayMode.shuffle;
     final order = _order;
     final next = shuffled ? widget.player.shuffledNext : null;
-    final pending =
-        _pendingCount >
-        (current != null &&
-                current >= 0 &&
-                current < tracks.length &&
-                tracks[current].nextUp
-            ? 1
-            : 0);
+    final labelIndex =
+        _matches != null ||
+            current == null ||
+            current < 0 ||
+            current >= count ||
+            widget.player.playMode == PlayMode.loopOne
+        ? null
+        : order == null
+        ? current
+        : order.first == current
+        ? 0
+        : order.indexOf(current);
+    final pending = (_window?.nextUpIndices ?? _manual).any(
+      (i) => i != current,
+    );
     bool canStep(int from, int to) =>
         current != null &&
         to >= 0 &&
-        to < tracks.length &&
+        to < count &&
         from != current &&
         to != current &&
         (from < current) == (to < current) &&
-        tracks[from].nextUp == tracks[to].nextUp;
+        _trackAt(from)?.nextUp == _trackAt(to)?.nextUp;
     return Column(
       children: [
         Swap(
@@ -632,7 +844,7 @@ class _NativeQueueListState extends State<NativeQueueList>
             ),
           },
         ),
-        BusyBar(busy: _snapshot == null && _message == null),
+        BusyBar(busy: (_revision == null || searching) && _message == null),
         if (!keyboard && widget.player.playMode == PlayMode.smartRadio) ...[
           SmartRadioControls(
             strategy: smartState.smartRadioStrategy,
@@ -648,7 +860,7 @@ class _NativeQueueListState extends State<NativeQueueList>
         ],
         Swap(
           resize: true,
-          child: _snapshot != null && tracks.isEmpty
+          child: _revision != null && count == 0
               ? EchoEmptyState(
                   key: const ValueKey('empty'),
                   icon: Icons.queue_music_rounded,
@@ -657,7 +869,7 @@ class _NativeQueueListState extends State<NativeQueueList>
                 )
               : const SizedBox.shrink(key: ValueKey('rows')),
         ),
-        if (tracks.isNotEmpty) ...[
+        if (count > 0) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 12, 6),
             child: Row(
@@ -666,10 +878,24 @@ class _NativeQueueListState extends State<NativeQueueList>
                   child: EchoSearchField(
                     controller: _search,
                     hint: l10n.search,
-                    onChanged: (value) => setState(() {
-                      _terms = searchTerms(value);
-                      _filter();
-                    }),
+                    onChanged: (value) {
+                      setState(() {
+                        final previousTerms = _terms;
+                        _terms = searchTerms(value);
+                        if (_terms.isEmpty &&
+                            _reading != null &&
+                            _searchRequest == _request) {
+                          _request++;
+                          _reading = null;
+                        }
+                        _filter(previousTerms: previousTerms);
+                      });
+                      if (_terms.isNotEmpty &&
+                          _window != null &&
+                          _reading == null) {
+                        unawaited(_load(searchOnly: true));
+                      }
+                    },
                   ),
                 ),
                 EchoIconButton(
@@ -679,7 +905,7 @@ class _NativeQueueListState extends State<NativeQueueList>
                   label: l10n.moreActions,
                   onTap: unavailable ? null : _actions,
                 ),
-                if (tracks.length > 1 && _terms.isEmpty && !_editsLocked)
+                if (count > 1 && _terms.isEmpty && !_editsLocked)
                   Pressable(
                     scale: .94,
                     semanticLabel: l10n.clearQueue,
@@ -732,13 +958,10 @@ class _NativeQueueListState extends State<NativeQueueList>
             )
           else
             Expanded(
-              child: ReorderableListView.builder(
+              child: QueueScrollList(
                 scrollController: _scroll,
-                // 即使队列不足一屏，列表顶部的下拉也交给 SheetPullDown。
-                physics: const AlwaysScrollableScrollPhysics(),
-                buildDefaultDragHandles: false,
-                padding: const EdgeInsets.only(bottom: 24),
-                itemCount: _matches?.length ?? tracks.length,
+                labelIndex: labelIndex == -1 ? null : labelIndex,
+                itemCount: _matches?.length ?? count,
                 onReorderItem: (from, to) {
                   if (order == null &&
                       !pending &&
@@ -757,7 +980,17 @@ class _NativeQueueListState extends State<NativeQueueList>
                 itemBuilder: (context, position) {
                   final index =
                       _matches?[position] ?? order?[position] ?? position;
-                  final item = tracks[index];
+                  final item = _trackAt(index);
+                  final revision = _revision!;
+                  if (item == null) {
+                    unawaited(_fetchRow(index));
+                    return SizedBox(
+                      key: ValueKey(('loading', revision, index)),
+                      height:
+                          QueueRow.height +
+                          (position == labelIndex ? QueueNextLabel.height : 0),
+                    );
+                  }
                   final playing = index == current;
                   final entryId = item.entryId;
                   final canRate =
@@ -769,9 +1002,8 @@ class _NativeQueueListState extends State<NativeQueueList>
                   final title = item.title.isEmpty
                       ? l10n.unknownTrack
                       : item.title;
-                  final revision = _snapshot!.revision;
                   return SizeTransition(
-                    key: ValueKey((revision, index)),
+                    key: ValueKey(entryId ?? (revision, index)),
                     sizeFactor: _leaving == index
                         ? _height
                         : const AlwaysStoppedAnimation(1.0),
@@ -897,7 +1129,7 @@ class _NativeQueueListState extends State<NativeQueueList>
                                       !pending &&
                                       !canRate &&
                                       !playing &&
-                                      tracks.length > 1 &&
+                                      count > 1 &&
                                       !locked &&
                                       _matches == null)
                                     ReorderableDragStartListener(

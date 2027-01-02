@@ -76,8 +76,11 @@ class LinkCollectionSync {
         timeout: LinkTransport.commandTimeout,
       );
 
-  Future<Map<String, dynamic>> personal() =>
-      _transport.json('GET', '/echo-link/v1/personal-state');
+  Future<Map<String, dynamic>> personal() => _transport.json(
+    'GET',
+    '/echo-link/v1/personal-state',
+    timeout: LinkTransport.commandTimeout,
+  );
 
   Future<Map<String, dynamic>> importPersonal(
     String revision,

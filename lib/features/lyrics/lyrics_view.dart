@@ -94,8 +94,30 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   final _sung = <int, ValueNotifier<double>>{};
   final _pronounced = <int, ValueNotifier<double>>{};
   final _pronunciationOffsets = <int, List<double>?>{};
+  final _readings = <int, String?>{};
   bool _allowEstimates = false;
-  late final Ticker _ticker = createTicker((_) => _measure());
+  Duration? _idleAt, _nextWord;
+  late final Ticker _ticker = createTicker((_) {
+    if (!_measure()) _ticker.stop();
+  });
+
+  void _onSample() {
+    final idle = _idleAt;
+    final next = _nextWord;
+    final sample = widget.clock.sampledPosition.value;
+    if (_visible &&
+        (!widget.clock.running.value ||
+            (idle != null &&
+                (sample < idle || next != null && sample >= next)))) {
+      _syncTicker();
+    }
+  }
+
+  void _wakeAt(Duration? next) {
+    if (next != null && (_nextWord == null || next < _nextWord!)) {
+      _nextWord = next;
+    }
+  }
 
   /// 手指翻看歌词时暂停跟随，松手停稳后再等 [_browseHold] 回到当前行。
   bool _browsing = false;
@@ -117,11 +139,11 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   /// 翻译、注音与上一行之间留一点空，折行的原文不贴着译文。
   double get _alternateGap => (_alternateStyle.fontSize ?? 12) * .3;
 
-  List<String> _alternates(LyricLine line) => [
-    if (widget.showPronunciation) ?line.pronunciation,
-    if (widget.showTranslation)
-      ?line.translationFor(widget.translationLanguage),
-  ];
+  List<String> _alternates(LyricLine line) => line.companions(
+    showPronunciation: widget.showPronunciation,
+    showTranslation: widget.showTranslation,
+    language: widget.translationLanguage,
+  );
 
   Widget _withAlternates(
     LyricLine line,
@@ -139,9 +161,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
             padding: EdgeInsets.only(top: _alternateGap),
             child:
                 index == 0 &&
-                    widget.showPronunciation &&
                     widget.highlightRomanization &&
-                    line.pronunciation != null &&
                     state != null &&
                     state.highlighted == true &&
                     widget.wordHighlight &&
@@ -262,11 +282,17 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     if (n is ScrollStartNotification && n.dragDetails != null) {
       _resume?.cancel();
       if (!_browsing) setState(() => _browsing = true);
+      // A previously hidden word can move back into view during this drag.
+      if (!_ticker.isActive) _syncTicker();
     } else if (n is ScrollEndNotification && _browsing) {
       _resume?.cancel();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _browsing) _syncTicker();
+      });
       _resume = Timer(_browseHold, () {
         if (!mounted) return;
         setState(() => _browsing = false);
+        _syncTicker();
         _follow();
       });
     }
@@ -276,7 +302,10 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   /// 点一句跳过去：结束翻看，下一次换句直接跟上。
   void _seekTo(int i) {
     _resume?.cancel();
-    if (_browsing) setState(() => _browsing = false);
+    if (_browsing) {
+      setState(() => _browsing = false);
+      _syncTicker();
+    }
     widget.onSeek(widget.lines[i].at);
   }
 
@@ -285,6 +314,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     super.initState();
     widget.clock.addListener(_onLine);
     widget.clock.activeRows.addListener(_onActiveRows);
+    widget.clock.sampledPosition.addListener(_onSample);
     widget.clock.running.addListener(_onRunning);
     PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
     _shown = widget.clock.value;
@@ -316,12 +346,20 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     if (old.lines != widget.lines || old.clock != widget.clock) {
       _pronunciationOffsets.clear();
     }
+    if (old.lines != widget.lines ||
+        old.showTranslation != widget.showTranslation ||
+        old.showPronunciation != widget.showPronunciation ||
+        old.translationLanguage != widget.translationLanguage) {
+      _readings.clear();
+    }
     if (old.clock != widget.clock) {
       old.clock.removeListener(_onLine);
       old.clock.activeRows.removeListener(_onActiveRows);
+      old.clock.sampledPosition.removeListener(_onSample);
       old.clock.running.removeListener(_onRunning);
       widget.clock.addListener(_onLine);
       widget.clock.activeRows.addListener(_onActiveRows);
+      widget.clock.sampledPosition.addListener(_onSample);
       widget.clock.running.addListener(_onRunning);
       _resetCenter(widget.clock.value);
       _resume?.cancel();
@@ -404,8 +442,30 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
 
   void _onActiveRows() {
     if (!_visible) return;
+    _trimSweeps();
     _syncTicker();
     setState(() {});
+  }
+
+  // Retain the active voices and mounted rows, not every notifier ever
+  // allocated while listening or seeking through a long recording.
+  void _trimSweeps() {
+    if (_sung.length < 32 && _pronounced.length < 32 && _readings.length < 64) {
+      return;
+    }
+    final active = widget.clock.activeRows.value;
+    bool expired(int index) =>
+        !active.contains(index) && _rowKeys[index]?.currentContext == null;
+    bool release(int index, ValueNotifier<double> sweep) {
+      if (!expired(index)) return false;
+      sweep.dispose();
+      return true;
+    }
+
+    _sung.removeWhere(release);
+    _pronounced.removeWhere(release);
+    _pronunciationOffsets.removeWhere((i, _) => expired(i));
+    _readings.removeWhere((i, _) => expired(i));
   }
 
   bool _canSweep(int i) {
@@ -421,12 +481,20 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     return end != null && end > line.at;
   }
 
-  bool _canPronounce(int i) {
-    if (!widget.showPronunciation || !widget.highlightRomanization) {
-      return false;
-    }
+  String? _reading(int i) => _readings.putIfAbsent(i, () {
     final line = widget.lines[i];
-    if (line.pronunciation?.trim().isNotEmpty != true || line.text.isEmpty) {
+    if (!widget.showTranslation && !widget.showPronunciation) return null;
+    final reading = line.displayReading;
+    if (widget.showPronunciation || reading == null) return reading;
+    final translation = line.translationFor(widget.translationLanguage);
+    if (translation?.trim() == reading.trim()) return translation;
+    return null;
+  });
+
+  bool _canPronounce(int i) {
+    if (!widget.highlightRomanization) return false;
+    final line = widget.lines[i];
+    if (_reading(i)?.trim().isNotEmpty != true || line.text.isEmpty) {
       return false;
     }
     if (line.hasWords || line.romanizationWords.isNotEmpty) return true;
@@ -441,57 +509,84 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
 
   /// Only visible, active lines share the playback clock. Estimated timing is display-only.
   void _syncTicker() {
-    final want =
-        _visible &&
-        widget.wordHighlight &&
-        widget.clock.running.value &&
-        widget.clock.activeRows.value.any(
-          (i) => _canSweep(i) || _canPronounce(i),
-        );
-    _measure();
+    final want = _measure() && widget.clock.running.value && _sweepInView();
     if (want && !_ticker.isActive) _ticker.start();
     if (!want && _ticker.isActive) _ticker.stop();
   }
 
-  void _measure() {
-    if (!widget.wordHighlight || !_visible) return;
+  // Only check geometry when synchronizing, never on each animation frame.
+  // A cached row can still be mounted beyond the viewport.
+  bool _sweepInView() {
+    if (!_browsing ||
+        !_scroll.hasClients ||
+        _scroll.position.isScrollingNotifier.value) {
+      return true;
+    }
+    for (final i in widget.clock.activeRows.value) {
+      final row = _rowKeys[i]?.currentContext?.findRenderObject();
+      if (row is! RenderBox || !row.attached || !row.hasSize) continue;
+      final viewport = RenderAbstractViewport.of(row);
+      final origin = row.localToGlobal(Offset.zero, ancestor: viewport);
+      if (viewport.paintBounds.overlaps(origin & row.size)) return true;
+    }
+    return false;
+  }
+
+  bool _measure() {
+    _idleAt = _nextWord = null;
+    if (!widget.wordHighlight || !_visible) return false;
     final clock = widget.clock;
     final now = clock.now;
+    var pending = false;
     for (final i in clock.activeRows.value) {
       final pronounce = _canPronounce(i);
-      if (!_canSweep(i) && !pronounce) continue;
+      final sweep = _canSweep(i);
+      if (!sweep && !pronounce) continue;
       final line = widget.lines[i];
       final end = clock.endOf(i);
       final value = _sung.putIfAbsent(i, () => ValueNotifier(0.0));
-      value.value = line.hasWords
-          ? line.sungChars(now, lineEnd: end)
-          : end == null || end <= line.at
-          ? 0.0
-          : line.text.length *
-                ((now - line.at).inMicroseconds /
-                        (end - line.at).inMicroseconds)
-                    .clamp(0.0, 1.0);
+      if (line.hasWords) {
+        final position = line.wordProgress(now, lineEnd: end);
+        value.value = position.chars;
+        _wakeAt(position.resumeAt);
+        if (position.moving) pending = true;
+      } else if (sweep || line.romanizationWords.isEmpty) {
+        value.value = end == null || end <= line.at
+            ? 0.0
+            : line.text.length *
+                  ((now - line.at).inMicroseconds /
+                          (end - line.at).inMicroseconds)
+                      .clamp(0.0, 1.0);
+        if (value.value < line.text.length) pending = true;
+      }
       if (pronounce) {
-        final text = line.pronunciation;
+        final text = _reading(i);
         if (text == null || text.isEmpty) continue;
         final progress = _pronounced.putIfAbsent(i, () => ValueNotifier(0.0));
         if (line.romanizationWords.isNotEmpty) {
-          progress.value = line.pronouncedChars(now, lineEnd: end);
+          final reading = line.wordProgress(
+            now,
+            lineEnd: end,
+            pronunciation: true,
+          );
+          progress.value = reading.chars;
+          _wakeAt(reading.resumeAt);
+          if (reading.moving) pending = true;
           continue;
         }
         final offsets = _pronunciationOffsets.putIfAbsent(
           i,
           line.pronunciationOffsets,
         );
-        final chars = value.value.clamp(0.0, line.text.length.toDouble());
-        final at = chars.floor();
-        progress.value = offsets == null
-            ? chars * text.length / line.text.length
-            : at == line.text.length
-            ? offsets.last
-            : offsets[at] + (offsets[at + 1] - offsets[at]) * (chars - at);
+        progress.value = line.readingProgress(
+          value.value,
+          text.length,
+          offsets,
+        );
       }
     }
+    if (!pending && clock.activeRows.value.isNotEmpty) _idleAt = now;
+    return pending;
   }
 
   void _follow({bool jump = false}) {
@@ -531,6 +626,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   void dispose() {
     widget.clock.removeListener(_onLine);
     widget.clock.activeRows.removeListener(_onActiveRows);
+    widget.clock.sampledPosition.removeListener(_onSample);
     widget.clock.running.removeListener(_onRunning);
     PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
     _resume?.cancel();
@@ -594,6 +690,12 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     // 行高准备好后整次换行只求一次距离。出入错峰范围时保留同一棵行子树。
     late final distance = _lagDistance(current);
     Widget buildRow(BuildContext context, int i) {
+      if (_rowKeys.length >= 128 && !_rowKeys.containsKey(i)) {
+        _rowKeys.removeWhere((_, key) => key.currentContext == null);
+      }
+      if (_rowExtents.length >= 512 && !_rowExtents.containsKey(i)) {
+        _rowExtents.removeWhere((index, _) => !_rowKeys.containsKey(index));
+      }
       final line = widget.lines[i];
       final d = (i - current) * _jump.sign;
       final lagged = d >= 1 && d <= _lagRows && distance != 0;

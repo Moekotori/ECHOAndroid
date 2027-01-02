@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../design/colors.dart';
+import '../design/spring_chime/art.dart';
 import '../design/echo_haptics.dart';
 import '../design/echo_wordmark.dart';
 import '../design/motion.dart';
@@ -52,6 +53,14 @@ class TabletSidebar extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: tabletChromeColor(c),
+        image: c.springChime
+            ? DecorationImage(
+                image: AssetImage(
+                  springAsset(c.isDark ? 'silk-night' : 'plum-paper'),
+                ),
+                fit: BoxFit.fill,
+              )
+            : null,
         border: Border(right: BorderSide(color: c.line)),
       ),
       child: Padding(
@@ -63,9 +72,17 @@ class TabletSidebar extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 4, 0, 18),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: EchoWordmark(color: c.fg, height: 17),
+                child: EchoWordmark(
+                  color: c.springChime && !c.isDark ? c.accent! : c.fg,
+                  height: 17,
+                ),
               ),
             ),
+            if (c.springChime && MediaQuery.sizeOf(context).height >= 580)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: SpringArt('masthead', height: 58),
+              ),
             _Search(onTap: onSearch),
             const SizedBox(height: 14),
             for (final row in main) _Row(entry: row),

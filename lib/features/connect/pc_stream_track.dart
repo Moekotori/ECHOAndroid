@@ -10,8 +10,11 @@ CoverArt pcTrackCover(CompanionSession session, LinkCatalogEntry entry) {
     entry.id.hashCode,
     loadBytes: id == null
         ? null
-        : (size) async =>
-              (await session.catalog.thumbnail(id, size: size))?.bytes,
+        : (size) async => (await session.catalog.thumbnail(
+            id,
+            size: size,
+            songId: entry.id,
+          ))?.bytes,
   );
 }
 

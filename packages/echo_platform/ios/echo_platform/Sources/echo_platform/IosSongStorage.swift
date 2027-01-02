@@ -112,7 +112,9 @@ final class IosSongStorage {
             try storage.moveItem(at: row.url, to: url)
             files.removeValue(forKey: key)
             let title = (row.name as NSString).deletingPathExtension
-            return Arrival(track: IosMusicCatalog.imported(id: key, file: file, title: title, at: url),
+            var received = IosMusicCatalog.imported(id: key, file: file, title: title, at: url)
+            received.originalName = row.name
+            return Arrival(track: received,
                            wire: ["name": row.name, "size": row.size, "handle": key])
         case "close":
             if let row = files.removeValue(forKey: key) {

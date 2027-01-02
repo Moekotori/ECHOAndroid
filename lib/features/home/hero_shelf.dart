@@ -2,7 +2,10 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/adaptive_layout.dart';
+import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/pressable.dart';
 import '../../design/snap_physics.dart';
@@ -87,7 +90,9 @@ class _HeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     const white = Color(0xFFFFFFFF);
     final resume = mix.resume;
+    final spring = !wide && EchoColors.of(context).springChime;
     final edge = wide ? 22.0 : 14.0;
+    final playInset = wide ? 18.0 : 12.0;
     return Pressable(
       onTap: onTap,
       semanticLabel: '${mix.kicker} ${mix.title}',
@@ -109,8 +114,8 @@ class _HeroCard extends StatelessWidget {
             ),
             if (resume != null)
               Positioned(
-                right: wide ? 18 : 12,
-                top: wide ? 18 : 12,
+                right: playInset,
+                top: playInset,
                 child: _ResumeGlyph(size: wide ? 36 : 30),
               ),
             Positioned(
@@ -118,13 +123,18 @@ class _HeroCard extends StatelessWidget {
               right: edge,
               bottom: edge,
               child: DefaultTextStyle(
-                style: const TextStyle(color: white),
+                style: TextStyle(
+                  color: white,
+                  fontFamily: DefaultTextStyle.of(context).style.fontFamily,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       mix.kicker,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: wide ? 12.5 : 11,
                         fontWeight: FontWeight.w500,
@@ -172,6 +182,12 @@ class _HeroCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (spring)
+              const Positioned(
+                top: 6,
+                left: 6,
+                child: IgnorePointer(child: SpringArt('bell', width: 30)),
+              ),
           ],
         ),
       ),

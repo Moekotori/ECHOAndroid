@@ -23,9 +23,13 @@ import '../library/playlist_action_sheet.dart';
 import '../library/playlist_name_sheet.dart';
 import '../player/player_controller.dart';
 import 'link_song_actions.dart';
+import 'pc_catalog_filters.dart';
+import 'pc_catalog_navigation.dart';
 import 'pc_catalog_playback.dart';
+import 'pc_catalog_sort.dart';
 import 'pc_playlist_order.dart';
 import 'pc_playlist_picker.dart';
+import 'playback_continuation.dart' show linkPlaybackSourceKey;
 import 'remote_controller.dart';
 
 class PcCatalogPage extends StatefulWidget {
@@ -69,10 +73,32 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   /// 读到的新一页（含首屏）错开淡入，往回滚动时旧行不重播。
   final _reveal = AppendReveal();
   Timer? _debounce;
+  Timer? _playlistRefresh;
+  (String?, int)? _playlistVersion;
+  bool _playlistDirty = false;
+  bool _visible = false;
   LinkCatalogKind _kind = LinkCatalogKind.songs;
   final _sorts = <LinkCatalogKind, String?>{};
-  String? get _sort => _sorts[_kind];
+  final _unsupportedSorts = <String>{};
+  String? get _sort {
+    final code = _sorts[_kind] ?? pcDefaultSort(_kind, widget.parentKind);
+    if (_unsupportedSorts.contains(code)) return null;
+    return code == 'titleAsc' &&
+            widget.parentKind != LinkCatalogParent.album &&
+            widget.parentKind != LinkCatalogParent.playlist &&
+            _kind != LinkCatalogKind.folders
+        ? null
+        : code;
+  }
+
   bool _supportsSorting = false;
+  bool _supportsBrowse = false, _supportsLocate = false;
+  final _filters = <LinkCatalogKind, PcFilters>{};
+  PcFilters get _scope => _filters[_kind] ?? PcFilters.empty;
+  LinkCatalogKind get _wireKind =>
+      _scope.likedAlbums ? LinkCatalogKind.likedAlbums : _kind;
+  Map<String, dynamic>? _facts;
+  int _start = 0;
   int _request = 0;
   int? _next;
   bool _loading = true, _failed = false, _busy = false;
@@ -87,6 +113,18 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       identical(widget.remote.companion, widget.session) &&
       widget.remote.connectedDevice != null;
   bool get _player => widget.session.currentDevice?.canControlPlayback == true;
+  String? get _playingTrack {
+    final phone = widget.phone?.nativeState;
+    final device = widget.remote.connectedDevice;
+    if (!widget.remote.remoteMode &&
+        phone != null &&
+        device != null &&
+        phone.linkSourceKey == linkPlaybackSourceKey(widget.session, device)) {
+      return phone.linkTrackId;
+    }
+    return widget.remote.connectedPlayback?.trackId;
+  }
+
   bool get _canEditPlaylists =>
       !widget.pickTrack &&
       _connected &&
@@ -122,6 +160,8 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
+    _schedulePlaylistRefresh();
     var hidden = false;
     if (widget.parentKind == null) {
       _rootKinds = widget.pickTrack
@@ -139,7 +179,7 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       hidden = !_rootKinds.contains(_kind);
       if (hidden || (!_started && _openFirstTab)) {
         _kind = _rootKinds.first;
-        _supportsSorting = false;
+        _supportsSorting = _supportsBrowse = _supportsLocate = false;
       }
     }
     if (!_started) {
@@ -167,6 +207,58 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
       }
     }
     _scroll.addListener(_loadNextIfNearEnd);
+    _playlistVersion = _currentPlaylistVersion;
+    widget.remote.addListener(_watchPlaylists);
+  }
+
+  (String?, int)? get _currentPlaylistVersion {
+    if (!_connected) return null;
+    final now = widget.remote.connectedPlayback;
+    final revision = now?.playlistRevision;
+    return revision == null ? null : (now?.epoch, revision);
+  }
+
+  bool get _playlistView =>
+      widget.parentKind == LinkCatalogParent.playlist ||
+      _kind == LinkCatalogKind.playlists ||
+      _kind == LinkCatalogKind.liked ||
+      _scope.likedAlbums ||
+      _scope.dependsOnPlaylists;
+
+  // Both v1 polling and v2 SSE carry the same library revision. Keep one
+  // cursor per page so a hidden parent catches up when it becomes visible.
+  void _watchPlaylists() {
+    if (!_connected) {
+      // A pending page is discarded while offline. Re-read it even when
+      // the same session reconnects without a playlist revision change.
+      if (_playlistView && _loading) _playlistDirty = true;
+      return;
+    }
+    final next = _currentPlaylistVersion;
+    if (next != null) {
+      final previous = _playlistVersion;
+      _playlistVersion = next;
+      if (_playlistView && previous != null && previous != next) {
+        _playlistDirty = true;
+      }
+    }
+    _schedulePlaylistRefresh();
+  }
+
+  void _schedulePlaylistRefresh() {
+    if (!_playlistDirty ||
+        !_visible ||
+        _busy ||
+        !_connected ||
+        _playlistRefresh != null) {
+      return;
+    }
+    _playlistRefresh = Timer(const Duration(milliseconds: 180), () {
+      _playlistRefresh = null;
+      if (_playlistDirty && _playlistView && _visible && !_busy && _connected) {
+        unawaited(_load());
+      }
+    });
   }
 
   void _loadNextIfNearEnd() {
@@ -186,6 +278,12 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   }
 
   Future<void> _load([int page = 1]) async {
+    if (page == 1) {
+      _start = 0;
+      _playlistRefresh?.cancel();
+      _playlistRefresh = null;
+      _playlistDirty = false;
+    }
     _debounce?.cancel();
     _stopBrowse();
     if (_kind == LinkCatalogKind.bands) {
@@ -194,7 +292,8 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
         _rows.clear();
         _pages.clear();
         _next = null;
-        _loading = _failed = _supportsSorting = false;
+        _loading = _failed = _supportsSorting = _supportsBrowse =
+            _supportsLocate = false;
       });
       return;
     }
@@ -211,7 +310,15 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     });
     try {
       final result = await widget.session.catalog.browse(
-        kind: _kind,
+        kind: _wireKind,
+        filters: _scope.encoded,
+        albumArtists: _scope.albumArtists,
+        detailLocale:
+            page == 1 &&
+                (widget.parentKind == LinkCatalogParent.album ||
+                    widget.parentKind == LinkCatalogParent.artist)
+            ? Localizations.localeOf(context).toLanguageTag()
+            : null,
         page: page,
         query: _search.text.trim(),
         sort: _sort,
@@ -219,19 +326,35 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
         parentId: widget.parent?.id,
         abort: abort.future,
       );
-      if (!mounted || request != _request) return;
+      if (!mounted || request != _request || !_connected) return;
       setState(() {
         _reveal.mark(_rows.length);
         _pages.add(result);
         _rows.addAll(result.entries);
+        if (page == 1) _facts = result.facts;
         _supportsSorting = result.supportsSorting;
+        _supportsBrowse = result.supportsBrowse;
+        _supportsLocate = result.supportsLocate;
         _next =
             result.hasNext && result.entries.isNotEmpty && result.page == page
             ? page + 1
             : null;
       });
-    } on Exception {
-      if (mounted && request == _request) setState(() => _failed = true);
+    } on Exception catch (error) {
+      if (!mounted || request != _request || !_connected) return;
+      // Older peers reject e.g. albumOrder. Only retry the first read and
+      // retain the actual fallback order for paging and playback.
+      if (page == 1 &&
+          _sort != null &&
+          error is LinkException &&
+          (error.code == 'invalid_peer_catalog_sort' ||
+              error.code == 'unsupported_peer_catalog_sort')) {
+        _unsupportedSorts.add(_sort!);
+        _sorts[_kind] = 'titleAsc';
+        if (_deviceId != null) _memory?.write(_sortKey(_kind), _sorts[_kind]);
+        return _load();
+      }
+      setState(() => _failed = true);
     } finally {
       if (identical(_browseCancel, abort)) _browseCancel = null;
       if (mounted && request == _request) {
@@ -247,6 +370,97 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     _browseCancel?.complete();
     _browseCancel = null;
   }
+
+  Future<void> _filter() async {
+    final target = widget.remote.sessionKey;
+    final kind = _kind;
+    final value = await showPcFilters(
+      context,
+      widget.session.catalog,
+      kind,
+      _scope,
+      _facts,
+    );
+    if (!mounted ||
+        !_connected ||
+        target != widget.remote.sessionKey ||
+        value == null ||
+        _kind != kind) {
+      return;
+    }
+    _filters[kind] = value;
+    _position.reset();
+    await _load();
+  }
+
+  // A lookup returns a zero-based index, not a page. Fetch just that window
+  // and keep full page entries for queue anchors and reverse navigation.
+  Future<void> _jump(PcLookup lookup) => _run((cancel) async {
+    if (_pages.isEmpty || _loading) return;
+    final target = widget.remote.sessionKey;
+    final request = _request;
+    bool current() =>
+        _connected &&
+        (lookup.trackId == null || lookup.trackId == _playingTrack) &&
+        target == widget.remote.sessionKey &&
+        request == _request;
+    final size = _pages.first.pageSize;
+    if (size <= 0) return;
+    final index =
+        lookup.offset ??
+        await widget.session.catalog.locate(
+          kind: _wireKind,
+          query: _search.text.trim(),
+          sort: _sort,
+          filters: _scope.encoded,
+          albumArtists: _scope.albumArtists,
+          initial: lookup.initial,
+          random: lookup.random,
+          trackId: lookup.trackId,
+          abort: cancel,
+        );
+    if (!mounted || !current()) return;
+    if (index == null) {
+      showEchoToast(context, context.l10n.pcLocationMissing);
+      return;
+    }
+    final number = index ~/ size + 1;
+    final page = await widget.session.catalog.browse(
+      kind: _wireKind,
+      query: _search.text.trim(),
+      sort: _sort,
+      filters: _scope.encoded,
+      albumArtists: _scope.albumArtists,
+      page: number,
+      abort: cancel,
+    );
+    if (!mounted || !current()) return;
+    final entry = page.entries.elementAtOrNull(index % size);
+    if (page.page != number ||
+        page.pageSize != size ||
+        entry == null ||
+        (_kind == LinkCatalogKind.songs &&
+            !lookup.random &&
+            lookup.trackId != null &&
+            entry.id != lookup.trackId)) {
+      showEchoToast(context, context.l10n.pcLocationMissing);
+      return;
+    }
+    setState(() {
+      _start = index;
+      _failed = false;
+      _pages
+        ..clear()
+        ..add(page);
+      _rows
+        ..clear()
+        ..addAll(page.entries.skip(index % size));
+      _next = page.hasNext ? number + 1 : null;
+      _reveal.mark(0);
+    });
+    _position.reset();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadNextIfNearEnd());
+  });
 
   void _open(LinkCatalogEntry entry) {
     if (entry.kind == 'track') {
@@ -370,6 +584,20 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     if (mounted && _connected) await _load();
   });
 
+  Future<void> _queueTrack(LinkCatalogEntry track, {required bool next}) =>
+      _run((_) async {
+        final target = widget.remote.sessionKey;
+        await widget.session.queueTrack(track.id, next: next);
+        if (!mounted || !_connected || target != widget.remote.sessionKey) {
+          return;
+        }
+        widget.remote.refresh();
+        showEchoToast(
+          context,
+          next ? context.l10n.willPlayNext : context.l10n.addedToQueue,
+        );
+      });
+
   Future<void> _play(
     LinkCatalogEntry entry, {
     required bool onPc,
@@ -377,13 +605,16 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
   }) => _run((cancel) async {
     final page = _pages.firstWhere((p) => p.entries.contains(entry));
     final session = widget.session;
+    final target = widget.remote.sessionKey;
     bool current() =>
         mounted &&
         _connected &&
+        target == widget.remote.sessionKey &&
         identical(widget.session, session) &&
         _pages.contains(page);
     await PcCatalogPlayback(
       kind: _kind,
+      filters: _scope.encoded,
       query: _search.text.trim(),
       sort: _sort,
       parentKind: widget.parentKind,
@@ -404,12 +635,15 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
 
   Future<void> _run(Future<void> Function(Future<void> cancel) action) async {
     if (_busy || !_connected) return;
+    final target = widget.remote.sessionKey;
     final cancel = _cancel = Completer<void>();
     setState(() => _busy = true);
     try {
       await action(cancel.future);
     } on Exception catch (error) {
-      if (mounted && !cancel.isCompleted) {
+      if (mounted &&
+          !cancel.isCompleted &&
+          target == widget.remote.sessionKey) {
         showEchoToast(
           context,
           error is LinkException && error.code == 'hqplayer_unavailable'
@@ -420,7 +654,10 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     } finally {
       if (!cancel.isCompleted) cancel.complete();
       _cancel = null;
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _schedulePlaylistRefresh();
+      }
     }
   }
 
@@ -438,6 +675,8 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
 
   @override
   void dispose() {
+    widget.remote.removeListener(_watchPlaylists);
+    _playlistRefresh?.cancel();
     if (_cancel case final cancel? when !cancel.isCompleted) cancel.complete();
     _stopBrowse();
     _debounce?.cancel();
@@ -452,9 +691,13 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
     final query = _search.text.trim();
     _position.restore(
       context,
-      '$_memoryKey/${_kind.name}/${Uri.encodeComponent(query)}',
+      '$_memoryKey/${_kind.name}/${Uri.encodeComponent(query)}${_scope.count > 0 || _start != 0 ? '/temporary/$_start/${identityHashCode(_scope)}' : ''}',
       ready: !_loading && !_failed,
-      persist: _deviceId != null && query.isEmpty,
+      persist:
+          _deviceId != null &&
+          query.isEmpty &&
+          _scope.count == 0 &&
+          _start == 0,
       loadMore: next == null || !_connected ? null : () => _load(next),
     );
     final l10n = context.l10n;
@@ -532,56 +775,52 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                       labelText: _kind == LinkCatalogKind.bands
                           ? l10n.bandSearch
                           : l10n.searchLibrary,
-                      prefixIcon: const Icon(Icons.search),
+                      prefixIcon:
+                          _supportsBrowse &&
+                              const {
+                                LinkCatalogKind.songs,
+                                LinkCatalogKind.albums,
+                                LinkCatalogKind.artists,
+                                LinkCatalogKind.liked,
+                              }.contains(_kind)
+                          ? IconButton(
+                              tooltip: l10n.filters,
+                              onPressed: _busy ? null : _filter,
+                              icon: Badge.count(
+                                count: _scope.count,
+                                isLabelVisible: _scope.count > 0,
+                                child: const Icon(Icons.tune),
+                              ),
+                            )
+                          : const Icon(Icons.search),
                       counterText: '',
-                      suffixIcon:
-                          _supportsSorting && _kind != LinkCatalogKind.folders
+                      suffixIcon: _supportsSorting
                           ? PopupMenuButton<String>(
                               icon: const Icon(Icons.sort_rounded),
                               tooltip: l10n.sort,
                               initialValue: _sort ?? 'titleAsc',
                               onSelected: (sort) {
-                                _sorts[_kind] = sort == 'titleAsc'
-                                    ? null
-                                    : sort;
+                                _sorts[_kind] = sort;
                                 if (_deviceId != null) {
-                                  _memory?.write(_sortKey(_kind), _sort);
+                                  _memory?.write(_sortKey(_kind), sort);
                                 }
                                 _position.reset();
                                 _debounce?.cancel();
                                 _load();
                               },
                               itemBuilder: (_) {
-                                final songs =
-                                    _kind == LinkCatalogKind.songs ||
-                                    _kind == LinkCatalogKind.liked;
-                                final choices = <String, String>{
-                                  'titleAsc': '${l10n.name} ↑',
-                                  'titleDesc': '${l10n.name} ↓',
-                                  if (songs ||
-                                      _kind == LinkCatalogKind.albums) ...{
-                                    'artist': '${l10n.artist} ↑',
-                                    'artistDesc': '${l10n.artist} ↓',
-                                    'yearAsc': '${l10n.releaseYear} ↑',
-                                    'yearDesc': '${l10n.releaseYear} ↓',
-                                  },
-                                  if (songs) ...{
-                                    'durationAsc': '${l10n.duration} ↑',
-                                    'durationDesc': '${l10n.duration} ↓',
-                                    'codecAsc': l10n.fileFormat,
-                                    'recent': l10n.recentlyAdded,
-                                  } else ...{
-                                    'trackCountAsc': '${l10n.numberOfTracks} ↑',
-                                    'trackCountDesc':
-                                        '${l10n.numberOfTracks} ↓',
-                                  },
-                                };
+                                final choices = pcSortChoices(
+                                  l10n,
+                                  _kind,
+                                  widget.parentKind,
+                                );
                                 return [
                                   for (final choice in choices.entries)
-                                    PopupMenuItem(
-                                      value: choice.key,
-                                      child: Text(choice.value),
-                                    ),
+                                    if (!_unsupportedSorts.contains(choice.key))
+                                      PopupMenuItem(
+                                        value: choice.key,
+                                        child: Text(choice.value),
+                                      ),
                                 ];
                               },
                             )
@@ -631,13 +870,50 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                                 if (_deviceId != null) {
                                   _memory?.write('$_memoryKey/kind', kind.name);
                                 }
-                                _supportsSorting = false;
+                                _supportsSorting = _supportsBrowse =
+                                    _supportsLocate = false;
                                 _debounce?.cancel();
                                 _load();
                               },
                             ),
                           ),
                       ],
+                    ),
+                  ),
+                if (_supportsLocate &&
+                    widget.parentKind == null &&
+                    _pages.isNotEmpty &&
+                    const {
+                      LinkCatalogKind.songs,
+                      LinkCatalogKind.albums,
+                      LinkCatalogKind.artists,
+                    }.contains(_wireKind))
+                  ListenableBuilder(
+                    listenable: widget.phone ?? widget.remote,
+                    builder: (_, _) => PcCatalogNavigation(
+                      kind: _kind,
+                      trackId: _playingTrack,
+                      enabled: !_loading && !_busy,
+                      start: _start,
+                      size: _pages.first.pageSize,
+                      total: _pages.first.total,
+                      onJump: _jump,
+                      showLetters: (_sort ?? 'titleAsc') == 'titleAsc',
+                    ),
+                  ),
+                if (_scope.encoded != null &&
+                    _player &&
+                    widget
+                            .session
+                            .currentDevice
+                            ?.capabilities['catalogPlaybackFilters'] !=
+                        true &&
+                    (widget.phone == null || widget.remote.remoteMode))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(
+                      l10n.pcFilteredQueueLimit,
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
                 if (_canEditPlaylists &&
@@ -705,10 +981,15 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                       itemCount:
                           _rows.length +
                           1 +
+                          (_facts == null ? 0 : 1) +
                           (widget.parentKind == LinkCatalogParent.artist
                               ? 1
                               : 0),
                       itemBuilder: (context, index) {
+                        if (_facts case final facts?) {
+                          if (index == 0) return PcCatalogFacts(facts);
+                          index--;
+                        }
                         if (widget.parentKind == LinkCatalogParent.artist) {
                           if (index == 0) {
                             return ArtistBands(
@@ -754,6 +1035,11 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                         }
                         final row = _rows[index];
                         final song = row.kind == 'track';
+                        final target = widget.remote.sessionKey;
+                        final canQueue =
+                            row.canPlay &&
+                            widget.remote.connectedDevice?.canQueueTrack ==
+                                true;
                         final title = _entryTitle(l10n, row);
                         final icon = switch (row.kind) {
                           'track' => Icons.music_note_outlined,
@@ -787,34 +1073,11 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                               dimension: 44,
                               child: row.coverId == null
                                   ? Icon(icon)
-                                  : FutureBuilder<LinkThumbnail?>(
-                                      key: ValueKey(row.coverId),
-                                      future: widget.session.catalog.thumbnail(
-                                        row.coverId!,
-                                        size: 160,
-                                      ),
-                                      // 缩略图读到后从图标淡入。
-                                      builder: (context, snapshot) => Swap(
-                                        child: snapshot.data == null
-                                            ? Icon(
-                                                icon,
-                                                key: const ValueKey('icon'),
-                                              )
-                                            : ClipRRect(
-                                                key: const ValueKey('cover'),
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                child: Image.memory(
-                                                  snapshot.data!.bytes,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, _, _) =>
-                                                      const Icon(
-                                                        Icons
-                                                            .music_note_outlined,
-                                                      ),
-                                                ),
-                                              ),
-                                      ),
+                                  : _CatalogCover(
+                                      catalog: widget.session.catalog,
+                                      coverId: row.coverId!,
+                                      songId: song ? row.id : null,
+                                      icon: icon,
                                     ),
                             ),
                             enabled:
@@ -836,12 +1099,24 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                                 ? const Icon(Icons.chevron_right)
                                 : !widget.pickTrack &&
                                       (widget.phone != null ||
+                                          canQueue ||
                                           (_editablePlaylist &&
                                               row.playlistItemId != null))
                                 ? PopupMenuButton<String>(
                                     enabled: !_busy,
                                     onSelected: (action) {
-                                      if (action == 'remove') {
+                                      if (!mounted ||
+                                          target != widget.remote.sessionKey ||
+                                          !_rows.contains(row)) {
+                                        return;
+                                      }
+                                      if (action == 'next' ||
+                                          action == 'append') {
+                                        _queueTrack(
+                                          row,
+                                          next: action == 'next',
+                                        );
+                                      } else if (action == 'remove') {
                                         _removePlaylistItem(row);
                                       } else if (action == 'download') {
                                         _download(row);
@@ -872,6 +1147,16 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                                           value: 'pc',
                                           child: Text(l10n.linkPlayThere),
                                         ),
+                                      if (canQueue) ...[
+                                        PopupMenuItem(
+                                          value: 'next',
+                                          child: Text(l10n.pcQueueNext),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'append',
+                                          child: Text(l10n.pcQueueAppend),
+                                        ),
+                                      ],
                                       if (_transfers && row.canDownload)
                                         PopupMenuItem(
                                           value: 'download',
@@ -887,6 +1172,82 @@ class _PcCatalogPageState extends State<PcCatalogPage> {
                   ),
               ],
             ),
+    );
+  }
+}
+
+class _CatalogCover extends StatefulWidget {
+  _CatalogCover({
+    required this.catalog,
+    required this.coverId,
+    required this.songId,
+    required this.icon,
+  }) : super(key: ValueKey((catalog, coverId, songId)));
+
+  final LinkCatalog catalog;
+  final String coverId;
+  final String? songId;
+  final IconData icon;
+
+  @override
+  State<_CatalogCover> createState() => _CatalogCoverState();
+}
+
+class _CatalogCoverState extends State<_CatalogCover> {
+  Completer<void>? _abort;
+  Future<LinkThumbnail?>? _image;
+  bool _deferred = false;
+
+  @override
+  void dispose() {
+    _abort?.complete();
+    super.dispose();
+  }
+
+  void _afterScroll(Duration _) {
+    if (!mounted) return;
+    if (Scrollable.recommendDeferredLoadingForContext(context)) {
+      WidgetsBinding.instance.addPostFrameCallback(_afterScroll);
+      return;
+    }
+    setState(() => _deferred = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = TickerMode.valuesOf(context).enabled;
+    if (!active) {
+      _abort?.complete();
+      _abort = null;
+      _image = null;
+    } else if (_image == null && !_deferred) {
+      if (Scrollable.recommendDeferredLoadingForContext(context)) {
+        _deferred = true;
+        WidgetsBinding.instance.addPostFrameCallback(_afterScroll);
+      } else {
+        final abort = _abort = Completer<void>();
+        _image = widget.catalog.thumbnail(
+          widget.coverId,
+          songId: widget.songId,
+          abort: abort.future,
+        );
+      }
+    }
+    return FutureBuilder<LinkThumbnail?>(
+      future: _image,
+      builder: (context, snapshot) => Swap(
+        child: snapshot.data == null
+            ? Icon(widget.icon, key: const ValueKey('icon'))
+            : ClipRRect(
+                key: const ValueKey('cover'),
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  snapshot.data!.bytes,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Icon(widget.icon),
+                ),
+              ),
+      ),
     );
   }
 }

@@ -165,6 +165,7 @@ internal class EchoPluginsChannel(
                             "id" to group.id, "title" to group.title, "kind" to group.kind, "subtitle" to group.subtitle,
                         ) },
                         "hasMore" to (found.hasMore && page < PluginSourcePage.MaxPage),
+                        "truncated" to (found.hasMore && page >= PluginSourcePage.MaxPage),
                     )
                 }
                 "sourceLrc", "sourceArtwork" -> sourceRequest(result) {

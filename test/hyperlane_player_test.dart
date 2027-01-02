@@ -350,11 +350,20 @@ void main() {
       );
       expect(find.byType(BitPerfectBadge), findsOneWidget);
       expect(find.text('Outside'), findsOneWidget);
+      final sung = tester
+          .widgetList<LyricText>(find.byType(LyricText))
+          .map((w) => w.line);
+      expect(sung.map((line) => line.text), ['车窗之外', 'che chuang']);
+      expect(sung.map((line) => line.sweep), everyElement(isNotNull));
+      settings.set('highlightRomanization', false);
+      await tester.pump();
       expect(find.text('che chuang'), findsOneWidget);
       expect(
         tester.widget<LyricText>(find.byType(LyricText)).line.sweep,
         isNotNull,
       );
+      settings.set('highlightRomanization', true);
+      await tester.pump();
       expect(stage().frame.energy, greaterThan(0));
       await tester.binding.setSurfaceSize(const Size(740, 340));
       await settle(tester);

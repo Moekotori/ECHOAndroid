@@ -25,6 +25,7 @@ int coverGridColumns(double width, double spacing, int minimum) =>
 /// 竖屏每列尽量保留七个标题字的宽度，窄屏大字时从三列降为两列。
 /// 封面下方按实际字号补足高度，避免相邻两行卡片重叠。
 Widget artworkGrid({
+  Key? gridKey,
   required double mainAxisSpacing,
   required double crossAxisSpacing,
   required double childAspectRatio,
@@ -58,6 +59,7 @@ Widget artworkGrid({
     final tile = original.getLayout(constraints).getGeometryForChildIndex(0);
     final minHeight = tile.crossAxisExtent + captionHeight;
     return SliverGrid(
+      key: gridKey,
       gridDelegate: tile.mainAxisExtent < minHeight
           ? grid(minHeight)
           : original,

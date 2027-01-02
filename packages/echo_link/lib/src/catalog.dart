@@ -15,9 +15,33 @@ enum LinkCatalogKind {
   genres,
   playlists,
   liked,
+  likedAlbums,
 }
 
 enum LinkCatalogParent { album, artist, folder, genre, playlist }
+
+enum LinkFacet {
+  year('Year'),
+  decade('Decade'),
+  genre('Genre'),
+  playlist('Playlist'),
+  topPlayed('TopPlayed');
+
+  const LinkFacet(this.field);
+  final String field;
+}
+
+/// The identical JSON string is used by catalog, locate, playback and
+/// the native paging cursor. Never truncate a mixed filter expression.
+String? encodeLinkFilters(Iterable<Object> filters) {
+  final items = filters.toList();
+  if (items.isEmpty) return null;
+  final raw = jsonEncode(items);
+  if (items.length > 32 || utf8.encode(raw).length > 4096) {
+    throw const LinkException('Catalog filters too large');
+  }
+  return raw;
+}
 
 class LinkCatalogEntry {
   LinkCatalogEntry.fromJson(Map<String, dynamic> json)
@@ -60,6 +84,9 @@ class LinkCatalogPage {
       parent = json['parent'] as Map<String, dynamic>?,
       supportsScopedSearch = json['supportsScopedSearch'] == true,
       supportsSorting = json['supportsSorting'] == true,
+      supportsLocate = json['supportsLocate'] == true,
+      supportsBrowse = json['supportsBrowse'] == true,
+      facts = json['facts'] as Map<String, dynamic>?,
       entries = List.unmodifiable(
         (json['entries'] as List).cast<Map<String, dynamic>>().map(
           LinkCatalogEntry.fromJson,
@@ -67,8 +94,11 @@ class LinkCatalogPage {
       );
 
   final int total, page, pageSize;
-  final bool supportsScopedSearch, supportsSorting;
-  final Map<String, dynamic>? parent;
+  final bool supportsScopedSearch,
+      supportsSorting,
+      supportsBrowse,
+      supportsLocate;
+  final Map<String, dynamic>? parent, facts;
   final List<LinkCatalogEntry> entries;
   bool get hasNext => page * pageSize < total;
 }
@@ -147,14 +177,25 @@ class LinkThumbnail {
   final Uint8List bytes;
 }
 
+typedef _ThumbnailKey = (String, int, String?);
+
+class _ThumbnailRequest {
+  _ThumbnailRequest(this.key);
+  final _ThumbnailKey key;
+  final result = Completer<LinkThumbnail?>();
+  final stop = Completer<void>();
+  int readers = 0;
+}
+
 class LinkCatalog {
   LinkCatalog(this._transport);
 
   final LinkTransport _transport;
   static const _peer = '/echo-link/peer/v1';
-  final _thumbnails = <(String, int), Future<LinkThumbnail?>>{};
-  final _thumbnailLanes = List.generate(2, (_) => Future<void>.value());
-  var _thumbnailLane = 0;
+  final _thumbnails = <_ThumbnailKey, Future<LinkThumbnail?>>{};
+  final _pending = <_ThumbnailKey, _ThumbnailRequest>{};
+  final _waiting = <_ThumbnailRequest>[];
+  int _loading = 0;
 
   Future<Map<String, dynamic>> device() =>
       _transport.json('GET', '$_peer/device');
@@ -184,10 +225,80 @@ class LinkCatalog {
     return response['id'] as String?;
   }
 
+  Future<Map<String, String>> facets(
+    LinkFacet facet, {
+    Future<void>? abort,
+  }) async {
+    final json = await _transport.json(
+      'GET',
+      '$_peer/facets',
+      query: {'field': facet.field},
+      abort: abort,
+    );
+    return {
+      for (final row in (json['values'] as List).take(512))
+        if (row case {
+          'value': String value,
+          'label': String label,
+        } when value.isNotEmpty && utf8.encode(value).length <= 256)
+          value: label,
+    };
+  }
+
+  Future<int?> locate({
+    required LinkCatalogKind kind,
+    String query = '',
+    String? sort,
+    String? filters,
+    bool albumArtists = false,
+    String? trackId,
+    String? initial,
+    bool random = false,
+    Future<void>? abort,
+  }) async {
+    if (!const {
+          LinkCatalogKind.songs,
+          LinkCatalogKind.albums,
+          LinkCatalogKind.artists,
+        }.contains(kind) ||
+        random && kind != LinkCatalogKind.songs ||
+        initial != null &&
+            (random ||
+                trackId != null ||
+                !RegExp(r'^[A-Z]$').hasMatch(initial)) ||
+        trackId != null && (int.tryParse(trackId) ?? 0) <= 0 ||
+        !random && trackId == null && initial == null) {
+      throw ArgumentError('Invalid catalog lookup');
+    }
+    final json = await _transport.json(
+      'GET',
+      '$_peer/locate',
+      query: {
+        'kind': kind.name,
+        if (query.isNotEmpty) 'q': query,
+        'sort': ?sort,
+        'filters': ?filters,
+        if (albumArtists) 'albumArtists': '1',
+        'id': ?trackId,
+        'initial': ?initial,
+        if (random) 'random': '1',
+      },
+      abort: abort,
+    );
+    final index = json['position'] as int?;
+    if (index != null && index < 0) {
+      throw const FormatException('Invalid catalog position');
+    }
+    return index;
+  }
+
   Future<LinkCatalogPage> browse({
     LinkCatalogKind kind = LinkCatalogKind.songs,
     String bandCategory = '',
     bool directory = false,
+    String? filters,
+    bool albumArtists = false,
+    String? detailLocale,
     String query = '',
     String? sort,
     int page = 1,
@@ -206,6 +317,9 @@ class LinkCatalog {
         if (kind == LinkCatalogKind.bands && directory) 'directory': '1',
         if (kind == LinkCatalogKind.bands && bandCategory.isNotEmpty)
           'bandCategory': bandCategory,
+        'filters': ?filters,
+        if (albumArtists) 'albumArtists': '1',
+        if (detailLocale != null) ...{'details': '1', 'locale': detailLocale},
         'page': '$page',
         if (query.isNotEmpty) 'q': query,
         'sort': ?sort,
@@ -350,52 +464,107 @@ class LinkCatalog {
     }
   }
 
-  Future<Map<String, dynamic>?> lyrics(String trackId) async {
+  Future<Map<String, dynamic>?> lyrics(
+    String trackId, {
+    Future<void>? abort,
+  }) async {
     final json = await _transport.json(
       'GET',
       '$_peer/lyrics',
       query: {'id': trackId},
+      abort: abort,
     );
     return json['lyrics'] as Map<String, dynamic>?;
   }
 
-  Future<LinkThumbnail?> thumbnail(String coverId, {int size = 160}) {
+  Future<LinkThumbnail?> thumbnail(
+    String coverId, {
+    int size = 160,
+    String? songId,
+    Future<void>? abort,
+  }) {
     final edge = size <= 160
         ? 160
         : size <= 320
         ? 320
         : 512;
-    final key = (coverId, edge);
+    final song = (int.tryParse(songId ?? '') ?? 0) > 0 ? songId : null;
+    final key = (coverId, edge, song);
     final cached = _thumbnails.remove(key);
     if (cached != null) return _thumbnails[key] = cached;
 
-    final lane = _thumbnailLane;
-    _thumbnailLane = (_thumbnailLane + 1) % _thumbnailLanes.length;
-    late final Future<LinkThumbnail?> result;
-    result = _thumbnailLanes[lane]
-        .then((_) async {
-          try {
-            return await _fetchThumbnail(coverId, edge);
-          } on LinkException catch (error) {
-            if (error.status != 429 && error.status != 503) rethrow;
-            await Future<void>.delayed(const Duration(milliseconds: 250));
-            return _fetchThumbnail(coverId, edge);
-          }
-        })
-        .onError<Object>((_, _) {
-          if (identical(_thumbnails[key], result)) _thumbnails.remove(key);
-          return null;
-        });
-    _thumbnailLanes[lane] = result.then<void>((_) {});
-    if (_thumbnails.length >= 64) _thumbnails.remove(_thumbnails.keys.first);
-    return _thumbnails[key] = result;
+    final request = _pending.putIfAbsent(key, () {
+      final job = _ThumbnailRequest(key);
+      _waiting.add(job);
+      return job;
+    });
+    request.readers++;
+    if (abort != null) {
+      unawaited(
+        abort.then((_) {
+          if (--request.readers != 0 || request.result.isCompleted) return;
+          _pending.remove(key);
+          _waiting.remove(request);
+          request.stop.complete();
+          request.result.complete(null);
+        }),
+      );
+    }
+    _pumpThumbnails();
+    return request.result.future;
   }
 
-  Future<LinkThumbnail?> _fetchThumbnail(String coverId, int size) async {
+  void _pumpThumbnails() {
+    // Rows entering the viewport take precedence over older prefetches.
+    while (_loading < 2 && _waiting.isNotEmpty) {
+      _loading++;
+      unawaited(_loadThumbnail(_waiting.removeLast()));
+    }
+  }
+
+  Future<void> _loadThumbnail(_ThumbnailRequest request) async {
+    final key = request.key;
+    Future<LinkThumbnail?> fetch() =>
+        _fetchThumbnail(key.$1, key.$2, key.$3, request.stop.future);
+    LinkThumbnail? image;
+    try {
+      try {
+        image = await fetch();
+      } on LinkException catch (error) {
+        if (error.status != 429 && error.status != 503) rethrow;
+        await Future.any([
+          Future<void>.delayed(const Duration(milliseconds: 250)),
+          request.stop.future,
+        ]);
+        if (request.stop.isCompleted) return;
+        image = await fetch();
+      }
+      if (request.stop.isCompleted) return;
+      if (_thumbnails.length >= 64) _thumbnails.remove(_thumbnails.keys.first);
+      _thumbnails[key] = request.result.future;
+    } on Object {
+      // Leave failed reads out of the cache so a later visit can retry.
+    } finally {
+      if (!request.result.isCompleted) {
+        _pending.remove(key);
+        request.result.complete(image);
+      }
+      _loading--;
+      _pumpThumbnails();
+    }
+  }
+
+  Future<LinkThumbnail?> _fetchThumbnail(
+    String coverId,
+    int size,
+    String? song,
+    Future<void> abort,
+  ) async {
     final json = await _transport.json(
       'GET',
       '$_peer/thumb',
-      query: {'id': coverId, 'size': '$size'},
+      query: {'id': coverId, 'size': '$size', 'song': ?song},
+      abort: abort,
     );
     if (json['image'] case {'mime': String mime, 'bytes': String bytes}) {
       return LinkThumbnail(mime, base64Decode(bytes));

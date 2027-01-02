@@ -1,5 +1,6 @@
 import 'package:echo_platform/echo_platform.dart'
-    show LocalAlbumTrackPages, LocalPlaybackQueue, LocalCollections;
+    show LocalAlbumTrackPages, LocalPlaybackQueue, LocalCollections, AppUpdates, LocalCollectionParent;
+import 'library_care_page.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/action_sheet.dart';
@@ -23,6 +24,7 @@ enum _AlbumAction {
   playlist,
   analyzeGain,
   matchTags,
+  care,
 }
 
 /// 专辑格长按：播放、随机播放、下一首播放、加入队列。选定后才读曲目。
@@ -50,11 +52,25 @@ Future<void> showAlbumActions(
           source.kind == SourceKind.device) ...[
         (_AlbumAction.playlist, Icons.playlist_add_rounded, l10n.addToPlaylist),
         (_AlbumAction.analyzeGain, Icons.equalizer, l10n.tagAlbumGainAnalyze),
+        if (AppUpdates.isAndroid)
+          (_AlbumAction.care, Icons.cleaning_services_outlined, l10n.libraryCare),
         (_AlbumAction.matchTags, Icons.manage_search, l10n.tagMusicBrainz),
       ],
     ],
   );
   if (action == null || !context.mounted) return;
+  if (action == _AlbumAction.care && catalog is DeviceAlbumCatalog) {
+    final id = (await catalog.resolve(album))?.id;
+    if (context.mounted && id != null) {
+      await openLibraryCare(
+        context,
+        parent: LocalCollectionParent.album,
+        id: id,
+        title: album.title,
+      );
+    }
+    return;
+  }
   if (catalog is DeviceAlbumCatalog &&
       catalog.library is LocalAlbumTrackPages &&
       (action == _AlbumAction.next ||
@@ -108,6 +124,8 @@ Future<void> showAlbumActions(
   }
   if (!context.mounted || tracks.isEmpty) return;
   switch (action) {
+    case _AlbumAction.care:
+      return;
     case _AlbumAction.playlist:
       await chooseDevicePlaylist(context, [
         for (final track in tracks) track.id,

@@ -11,6 +11,7 @@ import '../../l10n/localization.dart';
 import '../library/device_playlist_actions.dart';
 import 'link_collection_download.dart';
 import 'link_personal_sync_page.dart';
+import 'collection_receipt.dart';
 import 'remote_controller.dart';
 import '../../design/echo_dialog.dart';
 
@@ -175,6 +176,22 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
             plan['pc'] as _Json,
           );
           add(pcReport);
+          if (!_current) return;
+          if (plan['phoneChanged'] == true || download) {
+            final saved = await _pc.snapshot(key);
+            if (!_current) return;
+            if (!confirmedCollectionState(
+              pc,
+              saved,
+              plan['pc'] as _Json,
+              pcReport,
+            )) {
+              throw const LinkException(
+                'PC collection changed during sync',
+                status: 409,
+              );
+            }
+          }
         }
         if (!_current) return;
         if (plan['phoneChanged'] == true || download) {
@@ -191,8 +208,13 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
         if (!_current) return;
         final savedPhone = await _phoneSnapshot(key);
         if (!_current) return;
-        if (!_confirmedState(pc, savedPc, plan['pc'] as _Json, pcReport) ||
-            !_confirmedState(
+        if (!confirmedCollectionState(
+              pc,
+              savedPc,
+              plan['pc'] as _Json,
+              pcReport,
+            ) ||
+            !confirmedCollectionState(
               phone,
               savedPhone,
               plan['phone'] as _Json,
@@ -229,44 +251,6 @@ class _LinkCollectionSyncPageState extends State<LinkCollectionSyncPage> {
       });
 
   // Record only states confirmed by the operation, never an unrelated edit from the last read.
-  bool _confirmedState(
-    _Json before,
-    _Json saved,
-    _Json desired,
-    _Json? report,
-  ) {
-    if (saved['key'] != before['key']) return false;
-    if (report == null) return saved['revision'] == before['revision'];
-    final written = report['revision'] as String?;
-    if (written != null && written.isNotEmpty) {
-      return written == saved['revision'];
-    }
-    // Legacy PC: accept an unchanged retained state, or verify every ordered entry.
-    if (report['keptExisting'] == true &&
-        saved['revision'] == before['revision']) {
-      return true;
-    }
-    if (saved['exists'] != desired['exists']) return false;
-    if (saved['exists'] == false) return true;
-    if (saved['name'] != desired['name']) return false;
-    final actual = (saved['tracks'] as List).cast<_Json>();
-    final planned = (desired['tracks'] as List).cast<_Json>();
-    if (actual.length != planned.length) return false;
-    for (var i = 0; i < actual.length; i++) {
-      for (final field in ['title', 'artist', 'album']) {
-        String normalized(_Json item) =>
-            (item[field] as String? ?? '').trim().toLowerCase();
-        if (normalized(actual[i]) != normalized(planned[i])) return false;
-      }
-      if (((actual[i]['durationMs'] as int) - (planned[i]['durationMs'] as int))
-              .abs() >
-          2000) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   bool _deletes(_Json before, _Json after) =>
       before['key'] != 'favorites' &&
       before['exists'] == true &&

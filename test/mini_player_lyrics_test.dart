@@ -169,6 +169,19 @@ void main() {
     lines = const [
       LyricLine(
         Duration.zero,
+        '青い箱',
+        translation: 'aoi hako',
+        romanization: 'aoi hako',
+        alternates: [LyricAlternate('translation', '蓝盒子', language: 'zh')],
+      ),
+    ];
+    player.refreshLyrics(track.id);
+    await tester.pumpAndSettle();
+    expect(find.text('蓝盒子'), findsOneWidget);
+    expect(find.text('aoi hako'), findsNothing);
+    lines = const [
+      LyricLine(
+        Duration.zero,
         'Current line',
         translation: '译文',
         end: Duration(seconds: 1),

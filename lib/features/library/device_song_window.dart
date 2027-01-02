@@ -30,6 +30,10 @@ class DeviceSongWindow {
 
   Track? operator [](int index) => _rows[index];
 
+  /// 顺着已读区间向下滚时不重复取前一页。跨段跳转则留一页历史供点播。
+  int windowStart(int index) =>
+      this[index - 1] != null ? index : math.max(0, index - pageSize);
+
   /// 回滚补页时，后到的窗口优先覆盖旧数据。
   void put(int offset, LocalTrackPage page) {
     final rows = page.tracks.map(displayDeviceTrack).toList(growable: false);

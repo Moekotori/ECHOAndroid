@@ -464,7 +464,9 @@ abstract interface class LocalPlayback {
     int? occurrence,
     required Duration from,
   });
-  Future<void> toggle();
+
+  /// Supply [play] for UI actions so a late native update cannot invert them.
+  Future<void> toggle({bool? play});
   Future<void> seek(Duration position);
   Future<void> setPlaybackSpeed(double speed, {required bool nightcore});
   Future<void> previous();
@@ -675,7 +677,10 @@ final class _NativeLocalPlayback implements LocalPlayback {
       .invokeMethod<void>('enqueue', {'trackId': trackId, 'next': next});
 
   @override
-  Future<void> toggle() => _methods.invokeMethod<void>('toggle');
+  Future<void> toggle({bool? play}) => _methods.invokeMethod<void>(
+    'toggle',
+    play == null ? null : {'play': play},
+  );
 
   @override
   Future<void> seek(Duration position) => _methods.invokeMethod<void>('seek', {

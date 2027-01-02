@@ -10,6 +10,7 @@ import 'package:echo_mobile/features/connect/hub/link_hub_services.dart';
 import 'package:echo_mobile/features/settings/settings_controller.dart';
 import 'package:echo_mobile/preview/sample_link_directory.dart';
 import 'package:echo_mobile/features/connect/phone_handoff.dart';
+import 'package:echo_mobile/features/connect/playback_continuation.dart';
 import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/player/player_controller.dart';
 import 'package:echo_mobile/l10n/localization.dart';
@@ -33,6 +34,7 @@ class _Directory extends SampleLinkDirectory {
 
 class _Publication implements PhoneLibraryHost {
   Completer<void>? lookup;
+  List<String>? requested;
 
   @override
   Future<PhoneLibraryPublication> start(
@@ -55,6 +57,7 @@ class _Publication implements PhoneLibraryHost {
     String sessionId,
     List<String> trackIds,
   ) async {
+    requested = trackIds;
     await lookup?.future;
     return [
       for (final id in trackIds)
@@ -106,10 +109,32 @@ void main() {
         return http.Response(
           jsonEncode({
             'device': {'id': 'pc1', 'name': 'MyGO'},
-            'capabilities': {'phoneQueuePosition': true},
+            'capabilities': {
+              'phoneQueuePosition': true,
+              'guardedHandoffPause': true,
+              'companionPlaybackControls': true,
+            },
             'playback': {
-              'state': commands.isEmpty ? 'paused' : 'playing',
-              'positionMs': 0,
+              if (commands.isNotEmpty) ...{
+                'epoch': 'epoch',
+                'queue': {
+                  'revision': 4,
+                  'currentQueueId': 'epoch.4:1',
+                  'total': 1,
+                },
+                'track': {
+                  'title': 'Test',
+                  'artist': 'Artist',
+                  'id': 'item-4-0',
+                },
+                'playbackId': 'p4',
+              },
+              'state': commands.isEmpty || commands.last['command'] == 'pause'
+                  ? 'paused'
+                  : request.url.path.endsWith('/command')
+                  ? 'loading'
+                  : 'playing',
+              'positionMs': 5100,
               'durationMs': 60000,
             },
           }),
@@ -169,7 +194,7 @@ void main() {
 
     await step();
     expect(remote.connectedDevice?.name, 'MyGO');
-    Future<void> play(String id, int revision) async {
+    Future<void> play(String id, int revision, {int index = 0}) async {
       sink.success({
         'trackId': id,
         'title': id,
@@ -184,7 +209,7 @@ void main() {
         'exclusive': false,
         'output': 'system',
         'queueRevision': revision,
-        'queueIndex': 0,
+        'queueIndex': index,
       });
       await t.pump();
     }
@@ -249,6 +274,9 @@ void main() {
     await current.send(context);
     host.lookup!.complete();
     await t.pump();
+    expect(calls, isEmpty);
+    expect(remote.remoteMode, isFalse);
+    await t.pump(const Duration(milliseconds: 500));
     await pending;
     expect(commands.single['command'], 'playRemoteStream');
     expect(commands.single['target'], 'pc');
@@ -256,6 +284,64 @@ void main() {
     expect(calls.single.method, 'pauseHandoff');
     expect(calls.single.arguments, {'revision': 3, 'index': 0, 'id': 'next'});
     expect(remote.remoteMode, isTrue);
+    expect(canContinuePcTrack(session.currentPlayback!), isFalse);
+    expect(canContinuePcTrack(session.currentPlayback!, session), isTrue);
+    final back = handoffQueueToPhone(session, player, () => true);
+    await t.pump();
+    expect(calls.last.method, 'play');
+    expect(calls.last.arguments, {
+      'trackId': 'next',
+      'trackIds': ['next'],
+      'startIndex': 0,
+      'positionMs': 5100,
+    });
+    expect(commands, hasLength(1));
+    await play('next', 4);
+    await back;
+    expect(commands.last, {'command': 'pause', 'playbackId': 'p4'});
+    // A deep queue handoff only needs its 50 occurrences. The selected song
+    // also occurs earlier. A change during publication still cancels the cast.
+    remote.setRemoteMode(false);
+    await play('same', 5, index: 8000);
+    final reads = <MethodCall>[];
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      reads.add(call);
+      if (call.method != 'queueSnapshot') return null;
+      return {
+        'revision': 5,
+        'total': 10000,
+        'offset': 7985,
+        'items': [
+          for (var i = 7985; i < 8035; i++)
+            {
+              'id': i == 8000 || i == 7990 ? 'same' : 'song$i',
+              'durationMs': 60000,
+            },
+        ],
+      };
+    });
+    host.lookup = Completer<void>();
+    final queueSend = PhoneHandoff.capture(
+      remote,
+      player,
+    )!.send(context, queue: true);
+    await t.pump();
+    expect(reads.single.arguments, {
+      'window': true,
+      'limit': 50,
+      'offset': 7985,
+      'expectedRevision': 5,
+    });
+    expect(host.requested, hasLength(50));
+    expect(host.requested![5], 'same');
+    expect(host.requested![15], 'same');
+    expect(host.requested!.last, 'song8034');
+    await play('other', 6);
+    host.lookup!.complete();
+    await t.pump();
+    await queueSend;
+    expect(commands, hasLength(2));
+    expect(reads, hasLength(1));
     await t.pump(const Duration(seconds: 4));
     await t.pumpWidget(const SizedBox());
     await session.phoneLibrary!.stop();

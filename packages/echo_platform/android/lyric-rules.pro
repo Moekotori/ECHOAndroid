@@ -1,0 +1,1 @@
+-keep class moe.ouom.neriplayer.core.player.lyrics.align.engine.LyricAlignNativeBridge { *; }

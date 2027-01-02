@@ -530,9 +530,11 @@ internal class LocalLibrary private constructor(private val context: Context) {
     suspend fun trackIndex(trackId: String, query: String, options: LocalBrowseOptions): Int =
         repository.localTrackIndex(trackId, query, options.sort, options.filter) ?: -1
 
-    suspend fun tracks(query: String, offset: Int, limit: Int, options: LocalBrowseOptions?): Map<String, Any?> {
+    suspend fun tracks(
+        query: String, offset: Int, limit: Int, options: LocalBrowseOptions?, knownCount: Int? = null,
+    ): Map<String, Any?> {
         val (rows, count) = if (options != null) {
-            database.localBrowsePage(query, offset, limit, options.sort, options.filter)
+            database.localBrowsePage(query, offset, limit, options.sort, options.filter, knownCount)
         } else database.withTransaction {
             val dao = database.trackDao()
             val pattern = "%${escapeSqlLikeArgument(query)}%"
@@ -603,6 +605,13 @@ internal class LocalLibrary private constructor(private val context: Context) {
     suspend fun trackForLyrics(trackId: String) = repository.trackForLyrics(trackId)?.takeIf {
         it.source == LibrarySource.MediaStore.id || it.source == LibrarySource.Saf.id
     } ?: throw LibraryFailure("trackMissing", "The song is no longer in the local library")
+
+    val care by lazy { LibraryCare(repository, trackLyrics) }
+
+    suspend fun applyCare(id: String, revision: String, patch: Map<String, Any?>) = tagWrites.withLock {
+        if (scanJob?.isCompleted == false) throw LibraryFailure("scanBusy", "Wait for the current scan to finish")
+        care.apply(trackForLyrics(id), revision, patch)
+    }
 
     suspend fun saveTrackTags(trackId: String, patch: Map<String, Any?>) = tagWrites.withLock {
         if (scanJob?.isCompleted == false) throw LibraryFailure("scanBusy", "Wait for the current scan to finish")

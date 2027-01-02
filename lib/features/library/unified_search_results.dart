@@ -14,8 +14,77 @@ class _SearchSection {
   final rows = <_SearchRow>[];
   final ids = <Object>{};
   final ends = <int, int?>{};
+  // 本机窗口可以按原游标重读。外部来源可能使用一次性游标，保留其既有语义。
+  bool get local => key is _Category && key != _Category.moments;
+  final pages = LibraryPageWindow<_SearchRow>();
+  final ranges =
+      <({int start, int cursor, int limit, int length, int? next})>[];
+  int length = 0;
+
+  void append(List<_SearchRow> batch, int cursor, int limit) {
+    if (!local) {
+      rows.addAll(batch.where((row) => ids.add(row.id)));
+      length = rows.length;
+      ends[length] = next;
+      return;
+    }
+    if (batch.isEmpty) return;
+    ranges.add((
+      start: length,
+      cursor: cursor,
+      limit: limit,
+      length: batch.length,
+      next: next,
+    ));
+    pages.put(length, batch);
+    length += batch.length;
+  }
+
+  int rangeAt(int index) {
+    var lo = 0, hi = ranges.length;
+    while (lo + 1 < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (ranges[mid].start <= index) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
 
   ({List<_SearchRow> rows, int index, int? next})? queueAt(Track track) {
+    if (local) {
+      final cached = {for (final page in pages.pages) page.key: page.value};
+      for (final page in cached.entries) {
+        final selected = page.value.indexWhere(
+          (row) => identical(row.track, track),
+        );
+        if (selected == -1) continue;
+        final current = rangeAt(page.key);
+        var first = current;
+        while (first > 0 &&
+            page.key - ranges[first - 1].start <= 50 &&
+            cached.containsKey(ranges[first - 1].start)) {
+          first--;
+        }
+        final queue = <_SearchRow>[];
+        int? cursor;
+        for (var i = first; i < ranges.length; i++) {
+          final range = ranges[i];
+          final batch = cached[range.start];
+          if (batch == null || queue.length + batch.length > 200) break;
+          queue.addAll(batch);
+          cursor = range.next;
+        }
+        return (
+          rows: queue,
+          index: selected + page.key - ranges[first].start,
+          next: cursor,
+        );
+      }
+      return null;
+    }
     final index = rows.indexWhere((row) => identical(row.track, track));
     if (index < 0) return null;
     final start = rows.length <= 200 ? 0 : (index - 50).clamp(0, index);
@@ -36,7 +105,7 @@ class _SearchSection {
   /// 「加载更多」追加的行错开淡入。
   final reveal = AppendReveal();
 
-  bool get hasContent => rows.isNotEmpty || failed || next != null;
+  bool get hasContent => length > 0 || failed || next != null;
 }
 
 typedef _SearchGroup = ({String title, _SearchSection section});
@@ -101,19 +170,30 @@ extension _SearchResults on _SearchState {
   }) {
     final l = context.l10n;
     final section = group.section;
-    final rows = section.rows;
     final count = section.expanded
-        ? rows.length
-        : rows.length.clamp(0, _previewSize);
+        ? section.length
+        : section.length.clamp(0, _previewSize);
     return SliverMainAxisGroup(
       key: ValueKey(section.key),
       slivers: [
         SliverToBoxAdapter(child: _SearchHeading(title: group.title)),
-        SliverList.builder(
-          itemCount: count,
-          itemBuilder: (context, index) =>
-              section.reveal.wrap(index, _resultTile(context, rows[index])),
-        ),
+        if (section.local && count > 300)
+          SliverFixedExtentList.builder(
+            itemExtent:
+                MediaQuery.textScalerOf(
+                  context,
+                ).scale(40).clamp(40.0, double.infinity) +
+                32,
+            itemCount: count,
+            itemBuilder: (context, index) =>
+                _sectionTile(context, section, index),
+          )
+        else
+          SliverList.builder(
+            itemCount: count,
+            itemBuilder: (context, index) =>
+                _sectionTile(context, section, index),
+          ),
         if (section.failed)
           SliverToBoxAdapter(
             child: ListTile(
@@ -125,14 +205,14 @@ extension _SearchResults on _SearchState {
             ),
           )
         else if (!section.loading &&
-            (count < rows.length || section.next != null) &&
+            (count < section.length || section.next != null) &&
             (standalone || section.expanded))
           SliverPageLoader(
             key: ValueKey((section, section.next, section.expanded)),
             load: () => _more(section),
           )
         else if (!section.loading &&
-            (count < rows.length || section.next != null))
+            (count < section.length || section.next != null))
           SliverToBoxAdapter(
             child: Align(
               alignment: AlignmentDirectional.centerStart,

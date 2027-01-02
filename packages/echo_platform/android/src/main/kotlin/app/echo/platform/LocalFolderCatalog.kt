@@ -41,6 +41,9 @@ internal class LocalFolderCatalog(private val database: EchoLibraryDatabase) {
                 else " AND $key LIKE ? ESCAPE '\\'"
             }
             val (predicate, filterArgs) = filter?.let(::localTrackFilterPredicate) ?: ("" to emptyList())
+            if (artist && sort == "name" && predicate.isEmpty()) {
+                return@withTransaction artistNames(page, search, args, descending)
+            }
             args.addAll(filterArgs)
             val from = """FROM $tables
                 WHERE library_tracks.source IN ('mediastore','saf') $search $predicate"""
@@ -63,6 +66,31 @@ internal class LocalFolderCatalog(private val database: EchoLibraryDatabase) {
                 }
             mapOf("total" to total, "entries" to entries)
         }
+    }
+
+    // Summary counts also include remote sources. Page local names first, then aggregate
+    // just those credits, retaining the same cover selection and local count as filtered views.
+    private fun artistNames(page: Int, search: String, args: List<Any>, descending: Boolean): Map<String, Any> {
+        val credits = """library_track_artists a JOIN visible_library_tracks t ON t.id=a.trackId
+            AND t.source IN ('mediastore','saf')"""
+        val scope = """FROM library_artist_summaries s WHERE 1=1 $search
+            AND EXISTS (SELECT 1 FROM $credits WHERE a.artistKey=s.artistKey)"""
+        val order = "s.name COLLATE NOCASE ${if (descending) "DESC" else "ASC"}, s.artistKey"
+        val start = offset(page)
+        val entries = groupEntries(
+            """SELECT s.artistKey, s.name, COUNT(*),
+                MAX(CASE WHEN t.artworkUri IS NOT NULL THEN t.id END)
+                FROM (SELECT s.artistKey, s.name $scope ORDER BY $order LIMIT $pageSize OFFSET ?) s
+                CROSS JOIN library_track_artists a ON a.artistKey=s.artistKey
+                CROSS JOIN visible_library_tracks t ON t.id=a.trackId AND t.source IN ('mediastore','saf')
+                GROUP BY s.artistKey ORDER BY $order""",
+            (args + start).toTypedArray(), true,
+        )
+        val total = if (entries.size < pageSize && (start == 0 || entries.isNotEmpty())) start + entries.size
+            else database.query(SimpleSQLiteQuery("SELECT COUNT(*) $scope", args.toTypedArray())).use {
+                it.moveToFirst(); it.getInt(0)
+            }
+        return mapOf("entries" to entries, "total" to total)
     }
 
     private fun folderSummaries(page: Int, query: String, sort: String, descending: Boolean): Map<String, Any> {

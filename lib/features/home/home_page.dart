@@ -17,6 +17,7 @@ import '../../design/stagger.dart';
 import '../../design/swap.dart';
 import '../../design/toast.dart';
 import '../connect/connected_device.dart';
+import '../connect/hub/cast_outputs.dart';
 import '../history/history_page.dart';
 import '../connect/playback_continuation.dart';
 import '../connect/remote_controller.dart';
@@ -24,6 +25,8 @@ import '../library/album_page.dart';
 import '../library/album_actions.dart';
 import '../library/album_tile.dart';
 import '../library/track.dart';
+import '../library/ios_library_model.dart';
+import 'ios_home_sections.dart';
 import '../library/library_page.dart';
 import '../library/track_tile.dart';
 import '../player/player_controller.dart';
@@ -44,6 +47,7 @@ import 'playlist_grid.dart';
 import 'section_header.dart';
 import 'side_menu.dart';
 import 'side_menu_swipe.dart';
+import 'spring_banner.dart';
 import '../connect/pc_playback_route.dart';
 import '../../l10n/localization.dart';
 
@@ -58,6 +62,8 @@ class HomePage extends StatefulWidget {
     this.history,
     required this.onOpenLibrary,
     required this.onOpenRemote,
+    this.onOpenPlayer,
+    this.lanCast,
     this.menu,
     this.onOpenSearch,
   });
@@ -72,6 +78,8 @@ class HomePage extends StatefulWidget {
   /// 右上角「听歌记录」入口的数据来源；为空时不显示入口。
   final ListeningHistorySource? history;
   final VoidCallback onOpenLibrary, onOpenRemote;
+  final VoidCallback? onOpenPlayer;
+  final CastOutputs? lanCast;
 
   /// 侧边菜单：左上角菜单键或在首页上向右滑打开。为空时不显示菜单键。
   final SideMenuServices? menu;
@@ -165,9 +173,12 @@ class _HomePageState extends State<HomePage> {
           phone.isNative &&
           !remote.busy &&
           remote.companion?.currentDevice?.canControlPlayback == true &&
-          canContinuePcTrack(state)) {
+          canContinuePcTrack(state, remote.companion)) {
         takeOver = () => remote.continuePlayback(
-          (session, isCurrent) => continueOnPhone(session, phone, isCurrent),
+          (session, isCurrent) =>
+              session.currentDevice?.capabilities['guardedQueueHandoff'] == true
+              ? handoffQueueToPhone(session, phone, isCurrent)
+              : continueOnPhone(session, phone, isCurrent),
           onPc: false,
         );
       }
@@ -205,6 +216,21 @@ class _HomePageState extends State<HomePage> {
     return SideMenuSwipe(
       services: useTabletLandscape(context) ? null : widget.menu,
       child: _scrollView(context, pad),
+    );
+  }
+
+  Widget _springBanner(BuildContext context) {
+    if (_tab != 0 || ConnectedDevice.of(context).remoteMode) {
+      return const SpringBanner();
+    }
+    final cast = widget.lanCast;
+    final local = SpringBanner(onOpenPlayer: widget.onOpenPlayer);
+    if (cast == null) return local;
+    return ListenableBuilder(
+      listenable: cast,
+      child: local,
+      builder: (_, child) =>
+          cast.active == null ? child! : const SpringBanner(),
     );
   }
 
@@ -301,6 +327,8 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+        if (EchoColors.of(context).springChime)
+          SliverToBoxAdapter(child: _springBanner(context)),
         SliverToBoxAdapter(
           child: AnimatedSwitcher(
             duration: Motion.of(context, const Duration(milliseconds: 380)),
@@ -330,6 +358,13 @@ class _HomePageState extends State<HomePage> {
   );
 
   Widget _localSections() {
+    if (IosLibraryScope.maybeOf(context) case final ios?) {
+      return IosHomeSections(
+        library: ios,
+        compose: _composeLocal,
+        openLibrary: widget.onOpenLibrary,
+      );
+    }
     if (widget.deviceLibrary case final library?) {
       return DeviceHomeSections(
         library: library,

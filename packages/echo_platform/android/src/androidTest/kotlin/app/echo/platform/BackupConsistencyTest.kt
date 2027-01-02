@@ -366,6 +366,37 @@ class BackupConsistencyTest {
     }
 
     @Test
+    fun recentShelfMatchesHistoryAcrossTiesHiddenRowsAndLongRepeats() = runBlocking {
+        val a = Fixture()
+        try {
+            val library = LocalCollections(context, a.db, a.repo, FilePlaylistStore(context, a.db))
+            val ids = (100..259).map { it.toString() }
+            a.db.trackDao().upsertScanBatch(ids.map { song(it) })
+            a.db.hiddenTrackDao().hide(listOf(LibraryHiddenTrackEntity("100", "", "", null, 1)))
+            suspend fun event(id: String, time: Long) = a.db.playEventDao().insert(
+                LibraryPlayEventEntity(trackId = id, title = id, artist = "Band", album = null,
+                    artworkUri = null, source = "saf", durationMs = 60000, listenedMs = 35000,
+                    playedAtEpochMs = time, localEpochDay = 20000, localHour = 18),
+            )
+            suspend fun recent(): List<String> {
+                val feed = library.call(MethodCall("homeFeed", null)) as Map<*, *>
+                return (feed["recent"] as List<*>).map { (it as Map<*, *>)["id"] as String }
+            }
+            a.db.withTransaction {
+                ids.forEach { event(it, 1700000000000L) }
+                event("missing", 1700000000001L)
+            }
+            assertEquals(ids.drop(1).take(10), recent())
+            a.db.withTransaction {
+                repeat(130) { event(ids.last(), 1700000010000L + it) }
+            }
+            assertEquals(listOf(ids.last()) + ids.drop(1).take(9), recent())
+        } finally {
+            a.db.close()
+        }
+    }
+
+    @Test
     fun historyCursorTiesFiltersExportAndRemoval() = checkZip { a, _, file ->
         val now = System.currentTimeMillis()
         val history = ListeningHistoryRepository(a.db)

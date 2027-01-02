@@ -122,7 +122,12 @@ val mediaPatches = listOf(
     file("patches/smart-outro-silence.patch"),
     file("patches/mobile-transfer-integrity.patch"),
     file("patches/lyrics-cue-program.patch"),
+    file("patches/lyric-alignment.patch"),
     file("patches/mobile-playlists.patch"),
+    file("patches/playback-queue-and-captions.patch"),
+    file("patches/large-library.patch"),
+    file("patches/library-care.patch"),
+    file("patches/playlist-subscriptions.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

@@ -1,6 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+import '../../design/spring_chime/companion.dart';
+
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/cover_tint.dart';
@@ -196,11 +199,26 @@ class _MiniPlayerState extends State<MiniPlayer>
             radius: MiniPlayer.height / 2,
             child: SizedBox(
               height: MiniPlayer.height,
-              child: Padding(
+              child: Container(
+                decoration: c.springChime
+                    ? BoxDecoration(
+                        image: DecorationImage(
+                          image: AssetImage(
+                            springAsset(c.isDark ? 'night-brocade' : 'brocade'),
+                          ),
+                          fit: BoxFit.fill,
+                        ),
+                      )
+                    : null,
                 padding: const EdgeInsets.only(left: 9, right: 8),
                 child: track == null && session == null
                     ? Row(
                         children: [
+                          if (c.springChime)
+                            const SpringCompanion(
+                              response: SpringResponse.wave,
+                              child: SpringArt('asleep', width: 52, height: 44),
+                            ),
                           Expanded(
                             child: Center(
                               child: Text(
@@ -304,6 +322,16 @@ class _MiniPlayerState extends State<MiniPlayer>
                             ),
                           ),
                           const SizedBox(width: 8),
+                          if (c.springChime &&
+                              MediaQuery.sizeOf(context).width >= 358)
+                            SpringCompanion(
+                              response: SpringResponse.wave,
+                              child: SpringArt(
+                                playing ? 'singing' : 'asleep',
+                                width: 44,
+                                height: 44,
+                              ),
+                            ),
                           // 只有进度环用封面色：换歌过渡的逐帧重建限制在这一小块，
                           // 整条播放条不跟着重建。
                           Builder(

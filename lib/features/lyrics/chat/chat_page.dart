@@ -432,7 +432,10 @@ class _ChatLyricsPageState extends State<ChatLyricsPage> with VisualTicks {
             : _messages[j + 1] != k + 1);
     final pending = synced && k == shape.pending;
     final current = synced && widget.clock.activeRows.value.contains(k);
-    final translation = line.translationFor('')?.trim();
+    final reading = widget.pronunciation ? line.displayReading : null;
+    final translation = widget.translation
+        ? line.translationFor('')?.trim()
+        : null;
     return ChatArrive(
       key: ValueKey(j),
       animate: _arriving == j,
@@ -445,13 +448,8 @@ class _ChatLyricsPageState extends State<ChatLyricsPage> with VisualTicks {
             child: ChatBubble(
               tone: tone,
               text: line.text,
-              pronunciation: widget.pronunciation ? line.pronunciation : null,
-              translation:
-                  widget.translation &&
-                      translation != null &&
-                      translation.isNotEmpty
-                  ? translation
-                  : null,
+              pronunciation: reading,
+              translation: translation == reading?.trim() ? null : translation,
               sung: _sung[k] ?? _emptySung,
               live: pending || current,
               pending: pending,

@@ -167,9 +167,8 @@ class _PlainToast extends StatelessWidget {
           ),
         ],
       ),
-      child: AnimatedSize(
-        duration: Motion.of(context, Motion.medium),
-        curve: Motion.emphasized,
+      child: Motion.resize(
+        context,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
           child: AnimatedSwitcher(
@@ -204,9 +203,9 @@ class _RichSurface extends StatelessWidget {
       child: GlassSurface(
         radius: 22,
         color: c.surface.withValues(alpha: c.isDark ? .82 : .88),
-        child: AnimatedSize(
-          duration: Motion.of(context, Motion.slow),
-          curve: Motion.emphasized,
+        child: Motion.resize(
+          context,
+          duration: Motion.slow,
           alignment: Alignment.centerLeft,
           child: AnimatedSwitcher(
             duration: Motion.of(context, Motion.medium),

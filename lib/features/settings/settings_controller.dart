@@ -290,6 +290,10 @@ class SettingsController extends ChangeNotifier {
     'swipeTrackHaptics': false,
     keyboardShortcutsKey: false,
     // 歌词
+    'aiLyricsTiming': false,
+    'aiLyricsCalibrate': false,
+    'aiLyricsMatch': false,
+    'aiLyricsLocalOnly': true,
     'onlineLyrics': true, 'lyricsPriority': '内嵌歌词', 'lyricsSize': 22.0,
     'lyricsStyle': '流光',
     'hyperlaneSpMode': 'tunnel',

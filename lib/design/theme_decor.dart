@@ -6,19 +6,25 @@ import 'package:material_ui/material_ui.dart';
 /// 角度沿用 PC 端（CSS 语义：0° 朝上，90° 朝右，180° 自上而下）。
 @immutable
 class ThemeWash {
-  const ThemeWash(this.from, this.to, {this.angle = 180, this.light});
+  const ThemeWash(
+    this.from,
+    this.to, {
+    this.angle = 180,
+    this.light,
+    this.middle,
+  });
 
   final Color from, to;
   final double angle;
-  final Color? light;
+  final Color? light, middle;
 
   /// 整块底纹的平均色，给需要单色的地方（遮罩、状态栏）用。
-  Color get mid => Color.lerp(from, to, .5)!;
+  Color get mid => middle ?? Color.lerp(from, to, .5)!;
 
   LinearGradient get gradient {
     final r = angle * math.pi / 180;
     final dir = Alignment(math.sin(r), -math.cos(r));
-    return LinearGradient(begin: -dir, end: dir, colors: [from, to]);
+    return LinearGradient(begin: -dir, end: dir, colors: [from, ?middle, to]);
   }
 
   /// PC 端在渐变主题上叠的斜向晕光：35°，起点 68% 不透明，72% 处淡尽。
@@ -68,6 +74,9 @@ class ThemeWash {
       Color.lerp(x.to, y.to, t)!,
       angle: x.angle + (y.angle - x.angle) * t,
       light: light,
+      middle: x.middle == null && y.middle == null
+          ? null
+          : Color.lerp(x.mid, y.mid, t),
     );
   }
 
@@ -77,14 +86,15 @@ class ThemeWash {
       other.from == from &&
       other.to == to &&
       other.angle == angle &&
+      other.middle == middle &&
       other.light == light;
 
   @override
-  int get hashCode => Object.hash(from, to, angle, light);
+  int get hashCode => Object.hash(from, to, angle, light, middle);
 }
 
 /// 选中标签下的小标记，形状随主题。都画在 22 × 6 的框里。
-enum ThemeMark { zigzag, meter, wave, cursor, dimension, seal }
+enum ThemeMark { zigzag, meter, wave, cursor, dimension, seal, springChime }
 
 /// 带专属标记的主题额外的颜色：进度双色、选中底带、收藏色和标签标记。
 @immutable
@@ -177,6 +187,8 @@ void paintThemeMark(
   }
 
   switch (shape) {
+    case ThemeMark.springChime:
+      stroke(2, [const Offset(2, 3), const Offset(20, 3)]);
     case ThemeMark.zigzag:
       stroke(1.8, [
         for (var i = 0; i <= 6; i++) Offset(w / 6 * i, i.isOdd ? top : low),

@@ -76,6 +76,7 @@ class EchoColors extends ThemeExtension<EchoColors> {
     dockShadow: Color(0x2E1E1E32),
   );
 
+  bool get springChime => decor?.shape == ThemeMark.springChime;
   bool get isDark => brightness == Brightness.dark;
 
   /// 封面强调色，用于文字与细线；深色提亮、浅色压暗以保证对比度。

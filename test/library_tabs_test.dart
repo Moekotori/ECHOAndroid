@@ -9,6 +9,8 @@ import 'package:echo_mobile/features/connect/remote_controller.dart';
 import 'package:echo_mobile/features/library/device_library_page.dart';
 import 'package:echo_mobile/features/library/device_playlist_actions.dart'
     show localCollectionChanges;
+import 'package:echo_mobile/features/library/device_song_scrollbar.dart';
+import 'package:echo_mobile/features/library/device_song_window.dart';
 import 'package:echo_mobile/features/library/library_refresh.dart';
 import 'package:echo_mobile/features/library/library_tabs.dart';
 import 'package:echo_mobile/features/library/track_tile.dart';
@@ -247,6 +249,7 @@ void main() {
     WidgetTester tester, {
     int count = 50,
     int? pagedTotal,
+    int Function()? currentTotal,
     int? currentIndex,
     PageMemory? memory,
     Future<int?> Function(MethodCall)? locate,
@@ -254,6 +257,9 @@ void main() {
     void Function(int)? cancelled,
     ValueNotifier<bool>? visible,
     bool root = false,
+    LocalCollectionKind kind = LocalCollectionKind.songs,
+    LocalCollectionParent? parent,
+    Object? Function(MethodCall)? catalog,
     Object? Function(MethodCall)? onScan,
     MockStreamHandlerEventSink? active,
     void Function(MockStreamHandlerEventSink)? onPlayback,
@@ -295,6 +301,10 @@ void main() {
     }
     final reads = <MethodCall>[];
     messenger.setMockMethodCallHandler(library, (call) async {
+      if (call.method == 'albums' || call.method == 'collection') {
+        reads.add(call);
+        return catalog?.call(call);
+      }
       if (call.method == 'scanLibrary' || call.method == 'cancelScan') {
         return onScan?.call(call);
       }
@@ -310,7 +320,7 @@ void main() {
       final start = args['offset'] as int;
       final limit = args['limit'] as int;
       if (limit > 200) throw PlatformException(code: 'invalidArguments');
-      final total = pagedTotal ?? count + 70;
+      final total = currentTotal?.call() ?? pagedTotal ?? count + 70;
       final end = pagedTotal == null ? count : (start + limit).clamp(0, total);
       return {
         'totalCount': total,
@@ -363,7 +373,19 @@ void main() {
               builder: (_) {
                 final page = DeviceLibraryPage(
                   library: LocalMusicLibrary.device!,
-                  initialKind: root ? null : LocalCollectionKind.songs,
+                  initialKind: root ? null : kind,
+                  parent: parent,
+                  entry: parent == null
+                      ? null
+                      : LocalCollectionEntry.fromMap({
+                          'id': 'group',
+                          'title': parent == LocalCollectionParent.artist
+                              ? ''
+                              : 'Group',
+                          'subtitle': '',
+                          'count': 10000,
+                          'editable': parent == LocalCollectionParent.playlist,
+                        }),
                 );
                 if (visible == null) return page;
                 return ValueListenableBuilder<bool>(
@@ -632,6 +654,235 @@ void main() {
     expect(find.text('Song 53'), findsOneWidget);
     expect(songs.commands, hasLength(1));
     expect(songs.reads, hasLength(2));
+  });
+
+  Map<String, Object> catalogPage(MethodCall call, {int revision = 55}) {
+    final args = call.arguments as Map;
+    final albums = call.method == 'albums';
+    if (args['kind'] == 'liked') return {'total': 0, 'entries': []};
+    final start = albums
+        ? args['offset'] as int
+        : ((args['page'] as int) - 1) * 50;
+    final limit = albums ? args['limit'] as int : 50;
+    final detail = args['parentKind'] != null;
+    final total = detail ? 10000 : 120000;
+    Map<String, Object> song(int i) => {
+      'id': 'song-${i ~/ 2}',
+      'title': 'Song $i',
+      'artist': 'Artist',
+      'durationMs': 60000,
+      'clipStartMs': 0,
+      'clipEndMs': 0,
+    };
+    return {
+      if (albums) 'totalCount': total else 'total': total,
+      if (albums && start + limit < total) 'nextOffset': start + limit,
+      (albums ? 'albums' : 'entries'): [
+        for (int i = start; i < start + limit && i < total; i++)
+          {
+            'id': 'item-$i',
+            'title': 'Item $i',
+            'subtitle': '',
+            'count': 2,
+            if (albums) ...{
+              'lead': song(i),
+              'albumArtist': 'Artist',
+              'trackCount': 2,
+              'durationMs': 120000,
+            },
+            if (detail) 'track': song(i),
+            if (args['parentKind'] == 'playlist') ...{
+              'memberId': i + 7,
+              'playlistRevision': revision,
+            },
+          },
+      ],
+    };
+  }
+
+  for (final kind in [
+    LocalCollectionKind.albums,
+    LocalCollectionKind.artists,
+    LocalCollectionKind.playlists,
+  ]) {
+    testWidgets('大型分类 $kind 快拖至末页，回滚只读目标页', (tester) async {
+      final result = await showSongs(tester, kind: kind, catalog: catalogPage);
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .controller!;
+      final rect = tester.getRect(find.byType(DeviceSongScrollbar));
+      await tester.dragFrom(
+        rect.topCenter + const Offset(0, 24),
+        Offset(0, rect.height),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Item 119999'), findsOneWidget);
+      for (var n = 1; n <= 8; n++) {
+        scroll.jumpTo(scroll.position.maxScrollExtent * n / 10);
+        await tester.pumpAndSettle();
+      }
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('Item 0'), findsOneWidget);
+      expect(result.reads.length, lessThan(30));
+    });
+  }
+
+  for (final parent in [
+    LocalCollectionParent.playlist,
+    LocalCollectionParent.artist,
+  ]) {
+    testWidgets('大型 $parent 详情按绝对页号续播并保留重复成员', (tester) async {
+      final result = await showSongs(
+        tester,
+        parent: parent,
+        catalog: catalogPage,
+      );
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .controller!;
+      scroll.jumpTo(TrackTile.extent * 8030);
+      await tester.pumpAndSettle();
+      expect(result.reads.length, lessThan(5));
+      await tester.tap(find.text('Song 8031').hitTestable());
+      await tester.pump();
+      final args = result.commands.single.arguments as Map;
+      final next = args['continuation'] as Map;
+      expect(next['cursor'], 162);
+      expect(args['trackIds'][args['startIndex']], 'song-4015');
+      if (parent == LocalCollectionParent.playlist) {
+        expect(next['playlistMembers'][args['startIndex']], 8038);
+        expect(next['playlistRevision'], 55);
+      }
+    });
+  }
+
+  testWidgets('大歌单翻页时版本变化，重读首页后用新版本续播', (tester) async {
+    var revision = 55;
+    final result = await showSongs(
+      tester,
+      parent: LocalCollectionParent.playlist,
+      catalog: (call) => catalogPage(call, revision: revision),
+    );
+    revision++;
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+        .controller!;
+    scroll.jumpTo(TrackTile.extent * 8030);
+    await tester.pumpAndSettle();
+    expect(
+      result.reads.where(
+        (call) =>
+            call.arguments['page'] == 1 &&
+            call.arguments['parentKind'] == 'playlist',
+      ),
+      hasLength(2),
+    );
+    await tester.tap(find.text('Song 8031').hitTestable());
+    await tester.pump();
+    final next = result.commands.single.arguments['continuation'] as Map;
+    expect(next['playlistRevision'], revision);
+    expect(next['cursor'], 162);
+  });
+
+  test('百万首曲库跨段浏览只保留六段，淘汰旧索引，续播不跨空窗', () {
+    final window = DeviceSongWindow();
+    for (var page = 0; page < 20; page++) {
+      final start = page * 50000;
+      window.put(
+        start,
+        LocalTrackPage(
+          totalCount: 1000000,
+          tracks: List.generate(
+            200,
+            (i) => LocalMusicTrack(
+              id: 'song-${start + i}',
+              title: 'Song ${start + i}',
+              artist: 'Artist',
+              duration: const Duration(minutes: 3),
+            ),
+          ),
+        ),
+      );
+    }
+    expect(window[650000], isNull);
+    expect(window[700000]?.id, 'song-700000');
+    expect(window.windowStart(950200), 950200);
+    expect(window.queueAt(950199).cursor, 950200);
+    expect(window.queueAt(950199).tracks.last.id, 'song-950199');
+  });
+
+  testWidgets('百万首首屏直达深处，补页沿用本次总数，点播从原位置续接', (tester) async {
+    final songs = await showSongs(tester, pagedTotal: 1000000);
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    expect(
+      scroll.position.maxScrollExtent,
+      greaterThan(999970 * TrackTile.extent),
+    );
+    expect(songs.reads.single.arguments['knownCount'], isNull);
+    scroll.jumpTo(888888 * TrackTile.extent);
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    final read = songs.reads.last.arguments as Map;
+    expect(read['knownCount'], 1000000);
+    expect(read['offset'], inInclusiveRange(888820, 888840));
+    expect(read['limit'], 200);
+    expect(find.byType(TrackTile).evaluate().length, lessThan(30));
+    await tester.tap(find.text('Song 888888').hitTestable());
+    await tester.pump();
+    final args = songs.commands.single.arguments as Map;
+    expect(args['trackIds'][args['startIndex']], 'song-888888');
+    expect(args['continuation']['cursor'], read['offset'] + 200);
+    localCollectionChanges.value++;
+    await tester.pumpAndSettle();
+    expect(songs.reads.last.arguments['knownCount'], isNull);
+  });
+
+  testWidgets('快滚期间曲库缩小，丢弃旧总数直接补读新末页', (tester) async {
+    var total = 1000000;
+    final songs = await showSongs(
+      tester,
+      pagedTotal: total,
+      currentTotal: () => total,
+    );
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    total = 430;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(3));
+    expect(songs.reads.last.arguments['knownCount'], isNull);
+    expect(songs.reads.last.arguments['offset'], 230);
+    expect(find.text('Song 429').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('快速拖动只读落点，末首点播没有续页', (tester) async {
+    final songs = await showSongs(tester, pagedTotal: 1000000, root: true);
+    final bar = find.byType(DeviceSongScrollbar);
+    final rect = tester.getRect(bar);
+    final drag = await tester.startGesture(
+      rect.topCenter + const Offset(0, 22),
+    );
+    await drag.moveBy(const Offset(0, 40));
+    await tester.pump();
+    await drag.moveBy(const Offset(0, 150));
+    await tester.pump();
+    await drag.moveBy(Offset(0, rect.height));
+    await tester.pump();
+    expect(find.text('1000000 / 1000000'), findsOneWidget);
+    expect(songs.reads, hasLength(1));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(songs.reads, hasLength(2));
+    expect(songs.reads.last.arguments['offset'], greaterThan(999900));
+    await tester.tap(find.text('Song 999999').hitTestable());
+    await tester.pump();
+    final args = songs.commands.single.arguments as Map;
+    expect(args['trackIds'][args['startIndex']], 'song-999999');
+    expect(args['continuation'], isNull);
   });
 
   testWidgets('深处恢复、定位、回滚只读附近窗口，点播游标使用绝对偏移', (tester) async {

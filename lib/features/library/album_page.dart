@@ -7,6 +7,9 @@ import '../../design/remembered_scroll.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageRoute;
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/detail.dart';
+import '../../design/spring_chime/jacket.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
@@ -789,42 +792,46 @@ class _Cover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget image = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x52000000),
-            blurRadius: 40,
-            spreadRadius: -14,
-            offset: Offset(0, 22),
-          ),
-        ],
-      ),
-      child: CoverImage(art, radius: 16),
-    );
+    final framed = EchoColors.of(context).springChime;
+    Widget image = framed
+        ? SpringJacket(
+            frame: SpringFrame.detail,
+            child: CoverImage(art, radius: 7, border: false),
+          )
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x52000000),
+                  blurRadius: 40,
+                  spreadRadius: -14,
+                  offset: Offset(0, 22),
+                ),
+              ],
+            ),
+            child: CoverImage(art, radius: 16),
+          );
     if (heroTag != null) image = Hero(tag: heroTag!, child: image);
-    return Center(
-      child: SizedBox.square(
-        dimension: size,
-        child: ValueListenableBuilder<double>(
-          valueListenable: offset,
-          child: image,
-          builder: (context, y, child) {
-            final scale = y < 0
-                ? 1 + math.min(-y, 160) / 700
-                : 1 - (y / size).clamp(0.0, 1.0) * .1;
-            final fade = 1 - (y / (size * 1.1)).clamp(0.0, 1.0) * .7;
-            return Opacity(
-              opacity: fade,
-              child: Transform.scale(
-                scale: scale,
-                alignment: Alignment.bottomCenter,
-                child: child,
-              ),
-            );
-          },
-        ),
+    return SpringDetail(
+      size: size,
+      artwork: ValueListenableBuilder<double>(
+        valueListenable: offset,
+        child: image,
+        builder: (context, y, child) {
+          final scale = y < 0
+              ? 1 + math.min(-y, 160) / 700
+              : 1 - (y / size).clamp(0.0, 1.0) * .1;
+          final fade = 1 - (y / (size * 1.1)).clamp(0.0, 1.0) * .7;
+          return Opacity(
+            opacity: fade,
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.bottomCenter,
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
@@ -1101,6 +1108,9 @@ class _AlbumTrackRow extends StatelessWidget {
                         AnimatedDefaultTextStyle(
                           duration: Motion.of(context, Motion.medium),
                           style: TextStyle(
+                            fontFamily: DefaultTextStyle.of(
+                              context,
+                            ).style.fontFamily,
                             fontSize: 15,
                             fontWeight: FontWeight.w500,
                             height: 1.25,

@@ -13,6 +13,8 @@ import '../../design/page_surface.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/action_sheet.dart';
 import '../../design/adaptive_layout.dart';
 import '../../design/colors.dart';
@@ -44,6 +46,7 @@ import 'device_album_catalog.dart';
 import 'device_folders_page.dart';
 import 'device_playlist_actions.dart';
 import 'device_playlist_order_page.dart';
+import 'device_song_scrollbar.dart';
 import 'device_song_window.dart';
 import 'device_track_selection.dart';
 import 'device_track.dart';
@@ -59,6 +62,7 @@ import 'nfc_music_host.dart';
 import 'playlist_track_picker.dart';
 import 'library_browse.dart';
 import 'library_browse_sheet.dart';
+import 'library_page_window.dart';
 import 'library_refresh.dart';
 import 'scan_status.dart';
 import 'scan_access_prompt.dart';
@@ -69,6 +73,8 @@ import 'track_menu.dart';
 import 'share_device_audio.dart';
 import 'track_tile.dart';
 import 'library_organize_actions.dart';
+import 'library_care_page.dart';
+import 'playlist_subscription_page.dart';
 import 'library_tag_batch.dart';
 import 'library_repair_page.dart';
 import 'hidden_tracks_page.dart';
@@ -233,6 +239,18 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   final _search = TextEditingController();
   final _position = RememberedScroll();
   final _trackList = GlobalKey();
+  final _catalogList = GlobalKey();
+  var _albumPages = LibraryPageWindow<Album?>();
+  var _groupPages = LibraryPageWindow<LocalCollectionEntry>();
+  static const _albumSize = 60, _groupSize = 50;
+  bool get _pagedAlbums =>
+      _albumGrid && _total > _albumSize * LibraryPageWindow.capacity;
+  bool get _pagedGroups =>
+      (_groupList || _playlistList) &&
+      _total > _groupSize * LibraryPageWindow.capacity;
+  bool get _pagedDetail =>
+      (_playlistDetail || _artistDetail) &&
+      _total > _groupSize * LibraryPageWindow.capacity;
 
   /// 换排序或筛选时，屏幕上的项从旧位置滑到新结果里的位置。
   late final _sortMotion = SortMotion(vsync: this);
@@ -282,7 +300,11 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   // boundaries, including repeated playlist members, for queue handoff.
   final _collectionEnds = <(int, int)>[];
   final _songs = DeviceSongWindow();
-  int get _rowCount => _allSongs ? _songs.end : _tracks.length;
+  // 大库从首屏起就有完整的滚动范围，缺行由可取消的窗口请求补齐。
+  bool get _virtualSongs => _allSongs && _total > _maxTrackPage;
+  int get _rowCount => _virtualSongs || _pagedDetail
+      ? _total
+      : (_allSongs ? _songs.end : _tracks.length);
   int? _currentMember(PlayerController player) {
     if (_editablePlaylist == null) return null;
     final state = player.nativeState;
@@ -313,6 +335,20 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
 
   int _indexOf(Track track, int? member, [int start = 0]) {
     if (_allSongs) return _songs.indexOf(track);
+    if (_pagedDetail) {
+      var first = -1;
+      for (final page in _groupPages.pages) {
+        final match = page.value.indexWhere(
+          (row) =>
+              row.track?.id == track.id &&
+              (member == null || row.member?.id == member),
+        );
+        if (match < 0) continue;
+        final index = page.key * _groupSize + match;
+        if (first == -1 || index < first) first = index;
+      }
+      return first;
+    }
     if (member == null) return _tracks.indexOf(track, start);
     final i = _playlistMembers.indexWhere((row) => row?.id == member, start);
     return i >= 0 && _tracks[i] == track ? i : -1;
@@ -568,7 +604,13 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     } else if (_pendingPage case final page?) {
       _pendingPage = null;
       unawaited(_load(more: page));
-    } else if (_songs.hasGaps || _scan != null || _position.restoring) {
+    } else if (_virtualSongs ||
+        _pagedAlbums ||
+        _pagedGroups ||
+        _pagedDetail ||
+        _songs.hasGaps ||
+        _scan != null ||
+        _position.restoring) {
       setState(() {});
     }
   }
@@ -644,6 +686,8 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       _error = null;
       _failedGap = null;
       if (more == null && !keep && !replace) {
+        _albumPages = LibraryPageWindow();
+        _groupPages = LibraryPageWindow();
         _songs.clear();
         _loadedSongQuery = null;
         _tracks = [];
@@ -662,13 +706,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         // invalidates credit counts, typing in the search field does not.
         if (!replace) _bandRevision++;
       } else if (_albumGrid) {
-        final page = await widget.library.albums(
-          query: _query,
-          offset: more ?? 0,
-          limit: keep ? math.max(window, 60) : 60,
-          sort: _browse.sort.name,
-          descending: _browse.descending,
-          browse: _browse.filtered ? _browse.nativeFilters : null,
+        final page = await _readAlbums(
+          more ?? 0,
+          keep && !_pagedAlbums ? math.max(window, _albumSize) : _albumSize,
         );
         if (!stillCurrent()) return;
         if (sorted && mounted) _sortMotion.play(context);
@@ -676,7 +716,18 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           if (keep || replace) _albums = [];
           _albums.addAll(page.albums.map(displayDeviceAlbum).nonNulls);
           _total = page.totalCount;
-          _next = page.nextOffset != null && page.nextOffset! > (more ?? 0)
+          if (more == null) _albumPages = LibraryPageWindow();
+          if (_pagedAlbums && more == null) {
+            _albumPages.put(
+              0,
+              page.albums.take(_albumSize).map(displayDeviceAlbum).toList(),
+            );
+            _albums.clear();
+          }
+          _next =
+              !_pagedAlbums &&
+                  page.nextOffset != null &&
+                  page.nextOffset! > (more ?? 0)
               ? page.nextOffset
               : null;
         });
@@ -718,7 +769,10 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           _songs.put(offset, page);
           _loadedSongQuery = (query: query, browse: browse);
           _total = page.totalCount;
-          _next = page.nextOffset != null && page.nextOffset! > offset
+          _next =
+              !_virtualSongs &&
+                  page.nextOffset != null &&
+                  page.nextOffset! > offset
               ? page.nextOffset
               : null;
         });
@@ -733,7 +787,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         };
         final first = more ?? 1;
         final artistFirstPage = _artistDetail && first == 1 && _query.isEmpty;
-        final page = keep ? (window + 49) ~/ 50 : first + batch - 1;
+        final page = keep && !_pagedDetail && !_pagedGroups
+            ? (window + 49) ~/ 50
+            : first + batch - 1;
         final countWhole = _limitedPlaylist && more == null;
         final pages = await Future.wait([
           for (var number = first; number <= page; number++)
@@ -796,8 +852,19 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             }
           }
           _total = result.total;
+          if (more == null) _groupPages = LibraryPageWindow();
+          if (_pagedGroups || _pagedDetail) {
+            for (final (i, part) in results.indexed) {
+              _groupPages.put(first - 1 + i, part.entries);
+            }
+            _entries.clear();
+          }
           if (_playlistDetail && more == null) _playlistTotal = whole ?? _total;
-          _next = result.entries.isNotEmpty && page * 50 < _total
+          _next =
+              !_pagedGroups &&
+                  !_pagedDetail &&
+                  result.entries.isNotEmpty &&
+                  page * 50 < _total
               ? page + 1
               : null;
         });
@@ -844,6 +911,83 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       ),
     );
   }
+
+  Future<LocalAlbumPage> _readAlbums(int offset, int limit) =>
+      widget.library.albums(
+        query: _query,
+        offset: offset,
+        limit: limit,
+        sort: _browse.sort.name,
+        descending: _browse.descending,
+        browse: _browse.filtered ? _browse.nativeFilters : null,
+      );
+
+  Widget _missingCatalogRow(int index, {bool grid = false}) {
+    final generation = _generation;
+    final size = grid ? _albumSize : _groupSize;
+    final key = index ~/ size;
+    bool active() =>
+        mounted &&
+        pageActive &&
+        generation == _generation &&
+        !_loading &&
+        _debounce?.isActive != true;
+    void changed() => setState(() {});
+    void validate(int total, int length, {int? revision}) {
+      if (!active()) return;
+      if (total != _total ||
+          (revision != null &&
+              revision != _playlistMembers.firstOrNull?.revision)) {
+        _refresh();
+      } else if (length != math.min(size, total - key * size)) {
+        throw const FormatException('Incomplete library window');
+      }
+    }
+
+    if (active()) {
+      if (grid) {
+        _albumPages.request(
+          key,
+          active: active,
+          changed: changed,
+          read: () async {
+            final page = await _readAlbums(key * size, size);
+            validate(page.totalCount, page.albums.length);
+            return page.albums.map(displayDeviceAlbum).toList();
+          },
+        );
+      } else {
+        _groupPages.request(
+          key,
+          active: active,
+          changed: changed,
+          read: () async {
+            final page = await _collectionPage(key + 1);
+            validate(
+              page.total,
+              page.entries.length,
+              revision: page.entries.firstOrNull?.member?.revision,
+            );
+            return page.entries;
+          },
+        );
+      }
+    }
+    final window = grid ? _albumPages : _groupPages;
+    if (window.failed(key)) {
+      return Center(
+        child: TextButton(
+          onPressed: () => setState(() => window.retry(key)),
+          child: Text(context.l10n.retry),
+        ),
+      );
+    }
+    if (grid) return ColoredBox(color: EchoColors.of(context).line);
+    return const _SongPlaceholder();
+  }
+
+  LocalCollectionEntry? _detailRow(int index) =>
+      _groupPages[index ~/ _groupSize]?.elementAtOrNull(index % _groupSize);
 
   Future<({int total, List<LocalCollectionEntry> entries})> _collectionPage(
     int page,
@@ -975,28 +1119,50 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       );
       return;
     }
-    if (index < 0 || index >= _tracks.length || _tracks[index] != track) return;
-    final start = _tracks.length <= 200 ? 0 : math.max(0, index - 50);
-    final boundary = _collectionEnds.lastWhere(
-      (end) => end.$1 > index && end.$1 <= start + 200,
-      orElse: () => (_tracks.length, 0),
-    );
-    final end = boundary.$1;
-    final cursor = end < _tracks.length ? boundary.$2 : _next;
     final source = _loadedCollection;
-    final member = _playlistMembers[index];
+    final List<Track> queue;
+    final List<LocalPlaylistMember?> members;
+    final int selectedIndex;
+    final int? cursor;
+    if (_pagedDetail) {
+      final key = index ~/ _groupSize;
+      final rows = _groupPages[key];
+      selectedIndex = index % _groupSize;
+      if (rows == null ||
+          rows.elementAtOrNull(selectedIndex)?.track?.id != track.id) {
+        return;
+      }
+      queue = [for (final row in rows) displayDeviceTrack(row.track!)];
+      members = [for (final row in rows) row.member];
+      cursor = (key + 1) * _groupSize < _total ? key + 2 : null;
+    } else {
+      if (index < 0 || index >= _tracks.length || _tracks[index] != track) {
+        return;
+      }
+      final start = _tracks.length <= 200 ? 0 : math.max(0, index - 50);
+      final boundary = _collectionEnds.lastWhere(
+        (end) => end.$1 > index && end.$1 <= start + 200,
+        orElse: () => (_tracks.length, 0),
+      );
+      final end = boundary.$1;
+      cursor = end < _tracks.length ? boundary.$2 : _next;
+      queue = _tracks.sublist(start, end);
+      members = _playlistMembers.sublist(start, end);
+      selectedIndex = index - start;
+    }
+    final member = members[selectedIndex];
     _submitted = member == null
         ? const []
         : [
-            for (var i = start; i < end; i++)
-              (_tracks[i].id, _playlistMembers[i]!.id),
+            for (var i = 0; i < queue.length; i++)
+              (queue[i].id, members[i]!.id),
           ];
-    _submittedStart = index - start;
+    _submittedStart = selectedIndex;
     _submittedRevision = null;
     player.play(
       track,
-      queue: _tracks.sublist(start, end),
-      startIndex: index - start,
+      queue: queue,
+      startIndex: selectedIndex,
       continuation:
           source != null &&
               (cursor != null || _folderId != null || member != null)
@@ -1392,6 +1558,8 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       detail: fromList ? l.trackCount(entry.count) : _playlistCount(l, entry),
       canPlay: fromList && (entry.count > 0 || smart),
       canOrganize: true,
+      canClean: AppUpdates.isAndroid && !fileList,
+      canSubscribe: AppUpdates.isAndroid && !fileList && !smart && entry.editable,
       smart: smart,
       canPin: AppUpdates.isAndroid && !fileList && !smart,
       canManageMissing: AppUpdates.isAndroid && !fileList && entry.editable,
@@ -1409,6 +1577,17 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     );
     if (action == null || !mounted) return;
     switch (action) {
+      case PlaylistAction.care:
+        await openLibraryCare(
+          context,
+          parent: LocalCollectionParent.playlist,
+          id: entry.id,
+          title: title,
+        );
+        if (mounted) _reload();
+      case PlaylistAction.subscriptions:
+        await openPlaylistSubscriptions(context, entry.id, title);
+        if (mounted) _reload();
       case PlaylistAction.play ||
           PlaylistAction.shuffle ||
           PlaylistAction.enqueue:
@@ -1657,6 +1836,8 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           ('scan', Icons.radar_rounded, l10n.scanLocalMusic),
         ('folders', Icons.folder_outlined, l10n.libraryFolderManage),
         ('hidden', Icons.visibility_off_outlined, l10n.hiddenTracks),
+        if (AppUpdates.isAndroid)
+          ('care', Icons.cleaning_services_outlined, l10n.libraryCare),
         ('repair', Icons.healing_outlined, l10n.libraryRepair),
       ],
     );
@@ -1691,6 +1872,9 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         _push(DeviceFoldersPage(library: widget.library));
       case 'hidden':
         _push(const HiddenTracksPage());
+      case 'care':
+        await openLibraryCare(context);
+        if (mounted) _reload();
       case 'repair':
         _push(LibraryRepairPage(library: widget.library));
     }
@@ -1854,6 +2038,29 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             Row(
               children: [
                 Expanded(child: _filterSummary(status)),
+                if (c.springChime)
+                  SpringArt(
+                    switch (_kind) {
+                      LocalCollectionKind.songs => 'sing-along',
+                      LocalCollectionKind.albums => 'snapshots',
+                      LocalCollectionKind.artists ||
+                      LocalCollectionKind.bands => 'encore',
+                      LocalCollectionKind.folders => 'gift-box',
+                      LocalCollectionKind.playlists => 'red-envelope',
+                      LocalCollectionKind.liked => 'lucky-heart',
+                      _ => 'parade',
+                    },
+                    width: 90,
+                    height: 40,
+                    fit: switch (_kind) {
+                      LocalCollectionKind.folders ||
+                      LocalCollectionKind.playlists ||
+                      LocalCollectionKind.liked => BoxFit.contain,
+                      _ => BoxFit.cover,
+                    },
+                    alignment: Alignment.centerRight,
+                    decodeWidth: 768,
+                  ),
                 if (_canSelect && _rowCount > 0) _selectButton(l10n),
               ],
             ),
@@ -2278,9 +2485,11 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
 
   /// 回滚和跳转都只读取附近一段。切歌、换查询或发起新一轮刷新后丢弃旧结果。
   void _mergeSongWindow(int offset, LocalTrackPage page) {
+    // 窗口边界发现了增删，旧排名已不可靠。
+    if (page.totalCount != _total) _songs.clear();
     _songs.put(offset, page);
     _total = page.totalCount;
-    _next = _songs.end < _total ? _songs.end : null;
+    _next = !_virtualSongs && _songs.end < _total ? _songs.end : null;
   }
 
   void _cancelGap() {
@@ -2295,7 +2504,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     final source = _loadedSongQuery;
     if (source == null || _loading || _debounce?.isActive == true) return;
     final generation = _generation;
-    final offset = math.max(0, index - DeviceSongWindow.pageSize);
+    var offset = _songs.windowStart(index);
     final player = PlayerScope.read(context);
     _cancelGap();
     final request = expected == null ? Completer<void>() : null;
@@ -2310,21 +2519,32 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
             ? player.track == expected
             : identical(request, _gapRequest));
     try {
-      final page = request == null
-          ? await widget.library.tracks(
+      Future<LocalTrackPage> read({int? knownCount}) => request == null
+          ? widget.library.tracks(
               query: source.query,
               browse: source.browse,
               offset: offset,
               limit: _maxTrackPage,
             )
-          : await widget.library.visibleTrackWindow(
+          : widget.library.visibleTrackWindow(
               query: source.query,
               browse: source.browse,
+              knownCount: knownCount,
               offset: offset,
               limit: _maxTrackPage,
               abort: request.future,
             );
+      var page = await read(knownCount: _total);
       if (!mounted || !valid()) return;
+      // 拖动期间扫描可能移除了整段曲目。一次补齐新末页，避免先跳回第一屏。
+      if (expected == null &&
+          page.tracks.isEmpty &&
+          page.totalCount > 0 &&
+          offset >= page.totalCount) {
+        offset = math.max(0, page.totalCount - _maxTrackPage);
+        page = await read();
+        if (!mounted || !valid()) return;
+      }
       if (expected != null &&
           page.tracks.elementAtOrNull(index - offset)?.id != expected.id) {
         // 排名查询和取页之间曲库可能改变，不能跳到同一位置的另一首歌。
@@ -2332,7 +2552,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       }
       setState(() {
         _mergeSongWindow(offset, page);
-        _failedGap = _songs[index] == null ? index : null;
+        _failedGap = index < _total && _songs[index] == null ? index : null;
       });
     } on Exception {
       if (!mounted || !valid()) return;
@@ -2378,7 +2598,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           return;
         }
         _cancelGap();
-        _gapStart = math.max(0, index - DeviceSongWindow.pageSize);
+        _gapStart = _songs.windowStart(index);
         _gapDelay = Timer(const Duration(milliseconds: 32), () {
           _gapDelay = null;
           _gapStart = null;
@@ -2461,6 +2681,34 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     }
     var start = 0;
     final member = _currentMember(player);
+    if (_pagedDetail) {
+      final generation = _generation;
+      try {
+        for (var n = 0; n * _groupSize < math.min(_total, 10000); n++) {
+          final rows = _groupPages[n] ?? (await _collectionPage(n + 1)).entries;
+          if (!mounted ||
+              !pageActive ||
+              generation != _generation ||
+              player.track != track ||
+              member != _currentMember(player)) {
+            return null;
+          }
+          final match = rows.indexWhere(
+            (row) =>
+                row.track?.id == track.id &&
+                (member == null || member == row.member?.id),
+          );
+          if (match < 0) continue;
+          setState(() => _groupPages.put(n, rows));
+          return n * _groupSize + match;
+        }
+      } on Exception {
+        if (mounted && generation == _generation) {
+          showEchoToast(context, context.l10n.libraryActionFailed);
+        }
+      }
+      return null;
+    }
     while (mounted &&
         pageActive &&
         player.track == track &&
@@ -2486,7 +2734,13 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
   }) {
     final player = PlayerScope.read(context);
     final rows = SliverChildBuilderDelegate((context, index) {
-      final track = _allSongs ? _songs[index] : _tracks[index];
+      final detail = _pagedDetail ? _detailRow(index) : null;
+      if (_pagedDetail && detail == null) return _missingCatalogRow(index);
+      final track = detail != null
+          ? displayDeviceTrack(detail.track!)
+          : _allSongs
+          ? _songs[index]
+          : _tracks[index];
       if (track == null) return _missingSong(index);
       return PlayerSelector<bool?>(
         player: player,
@@ -2495,11 +2749,12 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           if (_playlistDetail) {
             final current = _currentMember(p);
             if (current != null) {
-              if (index >= _playlistMembers.length ||
-                  _playlistMembers[index]?.id != current) {
+              if ((_pagedDetail ? detail?.member : _playlistMembers[index])
+                      ?.id !=
+                  current) {
                 return null;
               }
-            } else if (_tracks.indexOf(track) != index) {
+            } else if (_indexOf(track, null) != index) {
               return null;
             }
           }
@@ -2510,7 +2765,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
       );
     }, childCount: _rowCount);
     // 可变行高会从首行累加到当前滚动位置。仅在单行收起和等待提交时需要它。
-    if (_leave.key == null) {
+    if (_leave.key == null || _pagedDetail) {
       return SliverFixedExtentList(
         key: _trackList,
         itemExtent: TrackTile.extent,
@@ -2577,6 +2832,72 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
         _root &&
         (SettingsScope.maybeOf(context)?.flag('libraryBottomSearch') ?? false);
     final canPull = _root && !selecting && !_manualScan && !_starting;
+    final groupHeight = math.max(
+      76.0,
+      MediaQuery.textScalerOf(context).scale(40) + 30,
+    );
+    Widget groupTile(BuildContext context, int i) {
+      if (_showLiked) {
+        if (i == 0) {
+          return _slot(
+            #liked,
+            ListTile(
+              leading: const SizedBox.square(
+                dimension: 44,
+                child: PlaylistCover(covers: [], radius: 10, favorites: true),
+              ),
+              title: Text(l10n.likedPlaylist),
+              subtitle: Text(l10n.trackCount(_likedCount!)),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _openLiked,
+            ),
+          );
+        }
+        i--;
+      }
+      final group = _pagedGroups ? _detailRow(i) : _entries[i];
+      if (group == null) return _missingCatalogRow(i);
+      return _slot(
+        group.id,
+        ListTile(
+          leading: SizedBox.square(
+            dimension: 44,
+            child: CoverImage(
+              CoverArt(group.id.hashCode, localTrackId: group.coverId),
+            ),
+          ),
+          title: Text(
+            group.title.isEmpty && _kind == LocalCollectionKind.folders
+                ? l10n.libraryRootFolder
+                : group.title.isEmpty && _kind == LocalCollectionKind.genres
+                ? l10n.libraryUnknownGenre
+                : group.title.isEmpty
+                ? l10n.unknownTrack
+                : group.title,
+            maxLines: _pagedGroups ? 1 : null,
+            overflow: _pagedGroups ? TextOverflow.ellipsis : null,
+          ),
+          subtitle: Text(
+            [
+              if (group.pinned) l10n.playlistHomePinned,
+              if (group.folder.isNotEmpty) group.folder,
+              if (group.id.startsWith('local:rule:')) l10n.playlistSmart,
+              if (group.id.startsWith('files:')) l10n.playlistFileLists,
+              if (group.subtitle.isNotEmpty) group.subtitle,
+              l10n.trackCount(group.count),
+            ].join(' · '),
+            maxLines: _pagedGroups ? 1 : null,
+            overflow: _pagedGroups ? TextOverflow.ellipsis : null,
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _open(group),
+          onLongPress: _playlistList && _canManagePlaylist(group)
+              ? () => _playlistActions(group, fromList: true)
+              : null,
+        ),
+      );
+    }
+
     final content = CustomScrollView(
       controller: _scroll,
       physics: canPull ? const AlwaysScrollableScrollPhysics() : null,
@@ -2826,12 +3147,20 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
             sliver: artworkGrid(
+              gridKey: _catalogList,
               mainAxisSpacing: 16,
               crossAxisSpacing: 10,
               childAspectRatio: .7,
               captionHeight: AlbumTile.captionHeight(context),
               delegate: SliverChildBuilderDelegate((context, i) {
-                final album = _albums[i];
+                final page = _pagedAlbums ? _albumPages[i ~/ _albumSize] : null;
+                if (_pagedAlbums && page == null) {
+                  return _missingCatalogRow(i, grid: true);
+                }
+                final album = _pagedAlbums
+                    ? page!.elementAtOrNull(i % _albumSize)
+                    : _albums[i];
+                if (album == null) return const SizedBox.shrink();
                 final tag = ('album-device', album.id);
                 return _slot(
                   album.id ?? (album.title, album.artist),
@@ -2847,80 +3176,28 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                     ),
                   ),
                 );
-              }, childCount: _albums.length),
+              }, childCount: _pagedAlbums ? _total : _albums.length),
             ),
           ),
-        SliverList.builder(
-          itemCount: _entries.length + (_showLiked ? 1 : 0),
-          itemBuilder: (context, i) {
-            if (_showLiked) {
-              if (i == 0) {
-                return _slot(
-                  #liked,
-                  ListTile(
-                    leading: const SizedBox.square(
-                      dimension: 44,
-                      child: PlaylistCover(
-                        covers: [],
-                        radius: 10,
-                        favorites: true,
-                      ),
-                    ),
-                    title: Text(l10n.likedPlaylist),
-                    subtitle: Text(l10n.trackCount(_likedCount!)),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: _openLiked,
-                  ),
-                );
-              }
-              i--;
-            }
-            final group = _entries[i];
-            return _slot(
-              group.id,
-              ListTile(
-                leading: SizedBox.square(
-                  dimension: 44,
-                  child: CoverImage(
-                    CoverArt(group.id.hashCode, localTrackId: group.coverId),
-                  ),
-                ),
-                title: Text(
-                  group.title.isEmpty && _kind == LocalCollectionKind.folders
-                      ? l10n.libraryRootFolder
-                      : group.title.isEmpty &&
-                            _kind == LocalCollectionKind.genres
-                      ? l10n.libraryUnknownGenre
-                      : group.title.isEmpty
-                      ? l10n.unknownTrack
-                      : group.title,
-                ),
-                subtitle: Text(
-                  [
-                    if (group.pinned) l10n.playlistHomePinned,
-                    if (group.folder.isNotEmpty) group.folder,
-                    if (group.id.startsWith('local:rule:')) l10n.playlistSmart,
-                    if (group.id.startsWith('files:')) l10n.playlistFileLists,
-                    if (group.subtitle.isNotEmpty) group.subtitle,
-                    l10n.trackCount(group.count),
-                  ].join(' · '),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _open(group),
-                onLongPress: _playlistList && _canManagePlaylist(group)
-                    ? () => _playlistActions(group, fromList: true)
-                    : null,
-              ),
-            );
-          },
-        ),
+        if (_pagedGroups)
+          SliverFixedExtentList.builder(
+            key: _catalogList,
+            itemExtent: groupHeight,
+            itemCount: _total + (_showLiked ? 1 : 0),
+            itemBuilder: groupTile,
+          )
+        else
+          SliverList.builder(
+            itemCount: _entries.length + (_showLiked ? 1 : 0),
+            itemBuilder: groupTile,
+          ),
         ListenableBuilder(
           listenable: _leave,
           builder: (context, _) => _trackSliver(
             itemBuilder: (context, index, track, playing) {
-              final member = index < _playlistMembers.length
-                  ? _playlistMembers[index]
-                  : null;
+              final member = _pagedDetail
+                  ? _detailRow(index)?.member
+                  : _playlistMembers.elementAtOrNull(index);
               final key = member ?? track.id;
               if (selecting) {
                 final on = selected.containsKey(key);
@@ -3118,6 +3395,38 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
     return Stack(
       children: [
         list,
+        if (_virtualSongs || _pagedAlbums || _pagedGroups || _pagedDetail)
+          ValueListenableBuilder<bool>(
+            valueListenable: _searchOpen,
+            builder: (context, searching, _) {
+              final top =
+                  padding.top +
+                  (_root ? _bar : 0) +
+                  (_root && _scanning ? _scanRow : 0) +
+                  (_root && searching ? _searchRow : 0) +
+                  (selecting ? 48 : 0);
+              return Positioned(
+                right: 0,
+                top: top + 12,
+                bottom:
+                    padding.bottom +
+                    MediaQuery.viewInsetsOf(context).bottom +
+                    12,
+                child: DeviceSongScrollbar(
+                  key: ValueKey(_generation),
+                  scroll: _scroll,
+                  list: _pagedAlbums || _pagedGroups
+                      ? _catalogList
+                      : _trackList,
+                  itemExtent: _pagedGroups ? groupHeight : TrackTile.extent,
+                  leading: _showLiked ? 1 : 0,
+                  label: _scopeLabel(l10n),
+                  count: _total,
+                  topInset: top,
+                ),
+              );
+            },
+          ),
         if (_failedGap case final failed?)
           Center(
             child: ListenableBuilder(
@@ -3129,7 +3438,7 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                     (_scroll.position.viewportDimension / TrackTile.extent)
                         .ceil();
                 // 首个未命中的下标可能在预加载区。只在屏内有缺行时显示一个重试入口。
-                for (var i = first; i <= first + rows && i < _songs.end; i++) {
+                for (var i = first; i <= first + rows && i < _rowCount; i++) {
                   if (i >= 0 &&
                       (failed - i).abs() < DeviceSongWindow.pageSize &&
                       _songs[i] == null) {
@@ -3168,7 +3477,10 @@ class _DeviceLibraryPageState extends State<DeviceLibraryPage>
                       reveal:
                           index < 0 &&
                               current != null &&
-                              (_next != null || _allSongs && _songs.hasGaps)
+                              (_next != null ||
+                                  _virtualSongs ||
+                                  _pagedDetail ||
+                                  _allSongs && _songs.hasGaps)
                           ? _revealCurrent
                           : null,
                       topInset:

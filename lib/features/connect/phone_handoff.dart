@@ -13,8 +13,10 @@ import 'remote_controller.dart';
 /// Switching the remote control alone never calls this path.
 final class PhoneHandoff {
   PhoneHandoff._(this._remote, this._session, this.device, this._player)
-    : _state = _player.nativeState;
+    : _state = _player.nativeState,
+      _target = _remote.sessionKey;
 
+  final Object _target;
   final RemoteController _remote;
   final CompanionSession _session;
   final LinkDevice device;
@@ -47,6 +49,7 @@ final class PhoneHandoff {
       (_state.hasNext || _state.hasPrevious);
 
   bool get _sameDevice =>
+      _target == _remote.sessionKey &&
       identical(_remote.companion, _session) &&
       _remote.connectedDevice?.canControlPlayback == true &&
       _remote.connectedDevice?.id == device.id;
@@ -76,21 +79,24 @@ final class PhoneHandoff {
       var accepted = false;
       try {
         if (queue) {
-          final snapshot = await const LocalPlaybackQueue().snapshot();
           final index = _state.queueIndex;
-          if (!_isCurrent() ||
-              index == null ||
-              index < 0 ||
-              index >= snapshot.tracks.length ||
-              snapshot.revision != _state.queueRevision ||
-              snapshot.tracks[index].id != id) {
+          if (index == null || index < 0) {
             report(l10n.queueChanged);
             return;
           }
           final start = index > 15 ? index - 15 : 0;
+          final page = await const LocalPlaybackQueue().window(
+            offset: start,
+            limit: 50,
+            revision: _state.queueRevision,
+          );
+          if (!_isCurrent() || page[index]?.id != id) {
+            report(l10n.queueChanged);
+            return;
+          }
           startIndex = index - start;
-          ids = snapshot.tracks
-              .skip(start)
+          ids = page.tracks
+              .skip(start - page.offset)
               .take(50)
               .map((row) => row.id)
               .toList();
@@ -104,7 +110,8 @@ final class PhoneHandoff {
           queue: ids,
           startIndex: startIndex,
           expectedSession: _session,
-          isCurrent: _isCurrent,
+          isCurrent: () =>
+              _isCurrent() && _player.nativeState.playing == _state.playing,
         );
         if (!accepted || !_isCurrent()) return;
         if (_player.playing || _player.buffering) {
@@ -119,7 +126,11 @@ final class PhoneHandoff {
         report(l10n.castSentToPc(device.name));
       } on LinkException catch (error) {
         report(
-          error.code == 'queueChanged' ? l10n.queueChanged : l10n.linkFailure,
+          error.code == 'queueChanged' || error.code == 'stale_queue'
+              ? l10n.queueChanged
+              : error.code == 'mobileHandoffNotReady'
+              ? l10n.linkQueueHandoffNotReady
+              : l10n.linkFailure,
         );
       } on PlatformException catch (error) {
         report(

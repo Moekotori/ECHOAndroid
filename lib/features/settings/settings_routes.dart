@@ -10,6 +10,7 @@ import '../headphone/headphone_correction_page.dart';
 import '../licenses/licenses_page.dart';
 import '../lyrics/jizura/jizura_settings_page.dart';
 import '../lyrics/lyrics_style_page.dart';
+import '../lyrics/ai_lyrics_page.dart';
 import '../lyrics/word_highlight_page.dart';
 import '../plugins/plugin_appearance_page.dart';
 import '../plugins/plugins_page.dart';
@@ -42,6 +43,7 @@ Widget buildSettingsPage(
     'lyricsStyle' => const LyricsStylePage(),
     'wordHighlight' => const WordHighlightPage(),
     'jizura' => const JizuraSettingsPage(),
+    'aiLyrics' => const AiLyricsPage(),
     'pluginLyricsAppearance' => const PluginAppearancePage(lyricsOnly: true),
     'licenses' => LicensesPage(
       android:
@@ -73,12 +75,14 @@ void pushSettingsPage(
   navigator.push(settingsPageRoute(pageId, rowId: rowId));
 }
 
-bool canRestoreSettingsPage(BuildContext context, String id) => switch (id) {
+bool canRestoreSettingsPage(BuildContext context, String id) =>
+    settingPageAvailable(id) && switch (id) {
   'pluginAppearance' ||
   'themeGallery' ||
   'lyricsStyle' ||
   'wordHighlight' ||
   'jizura' ||
+  'aiLyrics' ||
   'pluginLyricsAppearance' ||
   'licenses' ||
   'diagnostics' => true,

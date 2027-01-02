@@ -1,0 +1,208 @@
+--- a/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoLibraryRepository.kt
+@@ -1295,12 +1295,6 @@
+                 .associateBy(TrackFingerprint::id)
+             val importedScanIds = importedLocalScanIds(existingFingerprints.keys)
+             emitProgress(phase = LibraryScanPhase.QueryingMediaStore)
+-            val editedTracks = if (relativePathLike == null) {
+-                dao.getMetadataEditedTracks(source)
+-            } else {
+-                dao.getMetadataEditedTracksInRelativePath(source, relativePathLike)
+-                    .filter { it.relativePath?.startsWith(requireNotNull(normalizedRelativePath)) == true }
+-            }.associateBy(LibraryTrackEntity::id)
+             val documentFingerprints = dao.getDocumentFingerprints().let { documents ->
+                 if (normalizedRelativePath == null) documents
+                 else documents.filter { it.relativePath?.startsWith(normalizedRelativePath) == true }
+@@ -1368,7 +1362,7 @@
+                     val classified = classifyScanBatch(
+                         batch = accepted,
+                         existingFingerprints = existingFingerprints,
+-                        editedTracks = editedTracks,
++                        editedTracks = editedScanRows(dao, accepted, existingFingerprints),
+                         scanRunId = scanRunId,
+                     )
+                     seenIds.addAll(classified.seenIds)
+@@ -1403,7 +1397,7 @@
+             liveIds.addAll(seenIds)
+             // SAF rows are still live while MediaStore finishes indexing the same files.
+             // They must participate in reconciliation even on the first MediaStore scan.
+-            liveIds.addAll(documentFingerprints.map { it.id })
++            documentFingerprints.mapTo(liveIds) { it.id }
+             coroutineContext.ensureActive()
+             // An alias merge deletes its source, so apply the same scope gate as missing-file cleanup.
+             fun completeVolume(path: String?) = LibraryScanPolicy.mediaStoreRowWithinVolumeScopes(
+@@ -1589,16 +1583,6 @@
+                     )
+                 ).filter { owns(it.relativePath) }.associateBy(TrackFingerprint::id)
+             val importedScanIds = importedLocalScanIds(existingFingerprints.keys)
+-            val editedTracks = (
+-                dao.getMetadataEditedTracksInRelativePath(
+-                    source = LibrarySource.MediaStore.id,
+-                    relativePathLike = relativePathLike,
+-                ) +
+-                    dao.getMetadataEditedTracksInRelativePath(
+-                        source = source,
+-                        relativePathLike = relativePathLike,
+-                    )
+-                ).filter { owns(it.relativePath) }.associateBy(LibraryTrackEntity::id)
+             val duplicateAliases = LinkedHashMap<String, String>()
+             val seenIds = HashSet<String>(existingFingerprints.size)
+             val unresolvedMediaStoreIds = HashSet<String>()
+@@ -1671,7 +1655,7 @@
+                     val classified = classifyScanBatch(
+                         batch = accepted,
+                         existingFingerprints = existingFingerprints,
+-                        editedTracks = editedTracks,
++                        editedTracks = editedScanRows(dao, accepted, existingFingerprints),
+                         scanRunId = scanRunId,
+                     )
+                     seenIds.addAll(classified.seenIds)
+@@ -2709,6 +2693,16 @@
+         return LibraryScanDeletion(deletedCount = deleted, summaryKeys = summaryKeys.build())
+     }
+ 
++    // Only changed, previously indexed rows can carry local edits. Keep full entities batch-local.
++    private suspend fun editedScanRows(
++        dao: LibraryTrackDao,
++        batch: List<LibraryTrackEntity>,
++        existing: Map<String, TrackFingerprint>,
++    ): Map<String, LibraryTrackEntity> {
++        val ids = batch.mapNotNull { it.id.takeIf(existing::containsKey) }
++        return ids.chunked(400).flatMap { dao.editedScanRowsById(it) }.associateBy { it.id }
++    }
++
+     private fun classifyScanBatch(
+         batch: List<LibraryTrackEntity>,
+         existingFingerprints: Map<String, TrackFingerprint>,
+--- a/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryTrackDao.kt
+@@ -185,6 +185,9 @@
+ 
+     @RawQuery
+     suspend fun trackIdsForDeletion(query: SupportSQLiteQuery): List<String>
++
++    @Query("SELECT * FROM library_tracks WHERE metadataEditedAtEpochMs IS NOT NULL AND id IN (:ids)")
++    suspend fun editedScanRowsById(ids: List<String>): List<LibraryTrackEntity>
+ 
+     @Query("SELECT * FROM library_tracks WHERE source = :source AND metadataEditedAtEpochMs IS NOT NULL")
+     suspend fun getMetadataEditedTracks(source: String): List<LibraryTrackEntity>
+--- a/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
++++ b/core/data/src/main/java/app/echo/android/data/MediaStoreTrackScanner.kt
+@@ -453,6 +453,25 @@
+             querySucceeded = true
+             val changedMediaIds = ArrayList<Long>()
+             var volumeComplete = true
++            suspend fun flushChanged() {
++                if (changedMediaIds.isEmpty()) return
++                val chunk = changedMediaIds.toList()
++                changedMediaIds.clear()
++                coroutineContext.ensureActive()
++                val placeholders = chunk.joinToString(",") { "?" }
++                val chunkSelection =
++                    "$selection AND ${MediaStore.Audio.Media._ID} IN ($placeholders)"
++                val chunkArgs = (selectionArgs ?: emptyArray()) +
++                    chunk.map(Long::toString)
++                val cursor = queryAudioListing(collection, chunkSelection, chunkArgs)
++                if (cursor == null) {
++                    volumeComplete = false
++                    return
++                }
++                if (!cursor.use { listing -> consumeFullListing(listing, collection, chunk) }) {
++                    volumeComplete = false
++                }
++            }
+             probe.use { listing ->
+                 if (listing.incompleteScanListing()) volumeComplete = false
+                 estimatedTotal += listing.count.coerceAtLeast(0)
+@@ -479,6 +498,12 @@
+                 val displayNameIndex = listing.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                 val unchangedIds = ArrayList<String>()
+                 while (listing.moveToNext()) {
++                    // Flush before the next probe, including branches that continue early.
++                    if (unchangedIds.size >= IdChunkSize) {
++                        onUnchangedIds(unchangedIds.toList())
++                        unchangedIds.clear()
++                    }
++                    if (changedMediaIds.size >= IdChunkSize) flushChanged()
+                     coroutineContext.ensureActive()
+                     if (listing.isNull(idIndex)) {
+                         volumeComplete = false
+@@ -574,22 +599,7 @@
+                 }
+                 if (listing.incompleteScanListing()) volumeComplete = false
+             }
+-            for (chunk in changedMediaIds.chunked(IdChunkSize)) {
+-                coroutineContext.ensureActive()
+-                val placeholders = chunk.joinToString(",") { "?" }
+-                val chunkSelection =
+-                    "$selection AND ${MediaStore.Audio.Media._ID} IN ($placeholders)"
+-                val chunkArgs = (selectionArgs ?: emptyArray()) +
+-                    chunk.map(Long::toString)
+-                val cursor = queryAudioListing(collection, chunkSelection, chunkArgs)
+-                if (cursor == null) {
+-                    volumeComplete = false
+-                    continue
+-                }
+-                if (!cursor.use { listing -> consumeFullListing(listing, collection, chunk) }) {
+-                    volumeComplete = false
+-                }
+-            }
++            flushChanged()
+             val fallbackComplete = scanFallbackFiles(collection, relativePathPrefix)
+             if (volumeComplete && fallbackComplete) completeVolumeScopes += volumeScope
+         }
+--- a/core/data/src/main/java/app/echo/android/data/LibraryScanFilter.kt
++++ b/core/data/src/main/java/app/echo/android/data/LibraryScanFilter.kt
+@@ -12,9 +12,13 @@
+ }
+ 
+ /** Compute once per snapshot: restoring a CUE's whole file is a refresh, not a new import. */
+-internal fun importedLocalScanIds(ids: Set<String>): Set<String> = buildSet(ids.size) {
+-    addAll(ids)
+-    ids.forEach { add(CueSheetPolicy.baseTrackId(it)) }
++internal fun importedLocalScanIds(ids: Set<String>): Set<String> {
++    // A normal library needs no second copy of every ID just to support CUE parents.
++    if (ids.none { CueSheetPolicy.baseTrackId(it) != it }) return ids
++    return buildSet(ids.size) {
++        addAll(ids)
++        ids.forEach { add(CueSheetPolicy.baseTrackId(it)) }
++    }
+ }
+ 
+ internal fun LibraryScanOptions.includesDirectory(relativePath: String?): Boolean {
+--- a/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
++++ b/core/data/src/main/java/app/echo/android/data/EchoSharedLocalCatalog.kt
+@@ -81,13 +81,26 @@
+             }
+             val direction = if (descending) "DESC" else "ASC"
+             val offset = (query.page - 1) * 50
+-            val body = """$local, rows_ AS ($regular UNION ALL
+-                SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists WHERE source='file-playlist')
+-                SELECT rows_.* FROM rows_ JOIN library_playlists p ON p.id=rows_.id
+-                LEFT JOIN mobile_playlist_layout m ON m.playlistId=p.id
+-                LEFT JOIN library_smart_rules r ON r.playlistId=p.id WHERE 1=1$where
+-                ORDER BY CASE WHEN m.pinned=1 OR r.pinned=1 THEN 0 ELSE 1 END,
+-                $column $direction, p.name COLLATE NOCASE, p.id LIMIT 50 OFFSET ?"""
++            // Name/date order only needs membership and artwork for the requested IDs.
++            // Sorting by size still requires the actual visible membership of every candidate.
++            val order = """ORDER BY CASE WHEN m.pinned=1 OR r.pinned=1 THEN 0 ELSE 1 END,
++                $column $direction, p.name COLLATE NOCASE, p.id"""
++            val body = if (sort == "count") {
++                """$local, rows_ AS ($regular UNION ALL
++                    SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists WHERE source='file-playlist')
++                    SELECT rows_.* FROM rows_ JOIN library_playlists p ON p.id=rows_.id
++                    LEFT JOIN mobile_playlist_layout m ON m.playlistId=p.id
++                    LEFT JOIN library_smart_rules r ON r.playlistId=p.id WHERE 1=1$where
++                    $order LIMIT 50 OFFSET ?"""
++            } else {
++                """$local, selected AS (SELECT p.id $projection $order LIMIT 50 OFFSET ?),
++                    rows_ AS ($regular AND p.id IN (SELECT id FROM selected) UNION ALL
++                        SELECT 'playlist', id, name, '', trackCount, NULL FROM library_playlists
++                        WHERE source='file-playlist' AND id IN (SELECT id FROM selected))
++                    SELECT rows_.* FROM rows_ JOIN library_playlists p ON p.id=rows_.id
++                    LEFT JOIN mobile_playlist_layout m ON m.playlistId=p.id
++                    LEFT JOIN library_smart_rules r ON r.playlistId=p.id $order"""
++            }
+             val entries = database.query(SimpleSQLiteQuery(body, (args + offset).toTypedArray())).use { cursor ->
+                 buildList { while (cursor.moveToNext()) add(entry(cursor)) }
+             }

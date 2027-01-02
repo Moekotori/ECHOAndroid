@@ -101,15 +101,17 @@
                  LibraryTrackSortMode.Duration, LibraryTrackSortMode.DurationAscending -> "index_library_tracks_durationMs_title_id"
 --- a/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
 +++ b/core/data/src/main/java/app/echo/android/data/LocalBrowsePage.kt
-@@ -11,14 +11,48 @@
+@@ -11,14 +11,53 @@
      limit: Int,
      sort: LibraryTrackSortMode,
      filter: LibraryTrackFilter,
-+): Pair<List<LibraryTrackEntity>, Int> = browseTrackWindow(query, offset, limit, sort, filter, null)
++    knownCount: Int? = null,
++): Pair<List<LibraryTrackEntity>, Int> = browseTrackWindow(query, offset, limit, sort, filter, null, knownCount)
 +
 +internal suspend fun EchoLibraryDatabase.browseTrackWindow(
 +    query: String, offset: Int, limit: Int, sort: LibraryTrackSortMode,
 +    filter: LibraryTrackFilter, scope: LibraryTrackFilterSql?,
++    knownCount: Int? = null,
  ): Pair<List<LibraryTrackEntity>, Int> = withTransaction {
      val dao = trackDao()
 -    val count = dao.queryTrackCount(LibraryTrackQueryBuilder.boundQuery(
@@ -126,6 +128,9 @@
 +            query, candidate, sort, idsOnly = true, limit = limit, offset = offset, filter = filter, scope = scope,
 +        ))
 +        val total = if (rows.size < limit && (offset == 0 || rows.isNotEmpty())) offset + rows.size
++            // Only interior, full windows can reuse the current view's count.
++            // Recheck the boundary and empty deep reads after a library change.
++            else if (rows.size == limit && knownCount != null && offset.toLong() + limit < knownCount) knownCount
 +            else dao.queryTrackCount(LibraryTrackQueryBuilder.boundQuery(
 +                query, candidate, sort, filter = filter, countOnly = true, scope = scope,
 +            ))

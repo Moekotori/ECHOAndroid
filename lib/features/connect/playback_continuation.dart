@@ -11,18 +11,34 @@ String linkPlaybackSourceKey(CompanionSession session, LinkDevice device) =>
     ? 'device:${device.id}'
     : 'origin:${session.target.origin}';
 
-bool canContinuePcTrack(RemotePlayback state) =>
+bool canContinuePcTrack(RemotePlayback state, [CompanionSession? session]) =>
+    session?.phoneLibrary?.localQueueFor(state) != null || _canStream(state);
+
+bool _canStream(RemotePlayback state) =>
     state.trackId?.isNotEmpty == true &&
+    !RegExp(r'^(?:item-\d+-\d+|[a-fA-F0-9]{32})$').hasMatch(state.trackId!) &&
     state.state != 'stopped' &&
     (state.playbackId != null || state.currentQueueId != null);
+
+bool _samePhoneSelection(LocalPlaybackSnapshot a, LocalPlaybackSnapshot b) =>
+    a.queueRevision == b.queueRevision &&
+    a.queueIndex == b.queueIndex &&
+    a.trackId == b.trackId &&
+    a.linkSourceKey == b.linkSourceKey &&
+    a.linkTrackId == b.linkTrackId;
 
 Future<RemotePlayback> continueOnPhone(
   CompanionSession session,
   PlayerController phone,
   bool Function() isCurrent,
 ) async {
+  final before = phone.nativeState;
   final first = await session.read();
   if (!isCurrent()) return first;
+  if (session.phoneLibrary?.localQueueFor(first) != null) {
+    if (!_samePhoneSelection(before, phone.nativeState)) throw _queueChanged;
+    return _takeBackCast(session, phone, first, isCurrent);
+  }
   if (!canContinuePcTrack(first)) {
     throw const LinkException(
       'No track to resume',
@@ -40,7 +56,8 @@ Future<RemotePlayback> continueOnPhone(
   if (!isCurrent()) return first;
   final latest = await session.read();
   if (!isCurrent()) return latest;
-  if (!_samePlayback(first, latest) ||
+  if (!_samePhoneSelection(before, phone.nativeState) ||
+      !_samePlayback(first, latest) ||
       sourceKey != linkPlaybackSourceKey(session, session.currentDevice!)) {
     throw const LinkException(
       'The computer switched tracks',
@@ -80,9 +97,11 @@ Future<RemotePlayback> continueOnPc(
   PlayerController phone,
   bool Function() isCurrent,
 ) async {
+  final before = phone.nativeState;
   final current = await session.read();
   if (!isCurrent()) return current;
   final state = phone.nativeState;
+  if (!_samePhoneSelection(before, state)) throw _queueChanged;
   final id = state.linkTrackId;
   if (id == null ||
       state.linkSourceKey !=
@@ -111,23 +130,64 @@ const _queueChanged = LinkException(
   code: 'mobileTrackChanged',
 );
 
+/// A phone-originated queue has no PC catalogue IDs. Restore the exact
+/// occurrence locally and only then release the corresponding PC instance.
+Future<RemotePlayback> _takeBackCast(
+  CompanionSession session,
+  PlayerController phone,
+  RemotePlayback source,
+  bool Function() isCurrent,
+) async {
+  final cast = session.phoneLibrary?.localQueueFor(source);
+  final local = LocalPlayback.device;
+  if (cast == null || local == null || !phone.isNative) throw _queueChanged;
+  final id = cast.ids[cast.index];
+  final revision = phone.nativeState.queueRevision;
+  await local.play(
+    id,
+    trackIds: cast.ids,
+    startIndex: cast.index,
+    from: Duration(
+      milliseconds: _resumePosition(source.positionMs, source.durationMs),
+    ),
+  );
+  await _waitForPhone(
+    phone,
+    isCurrent,
+    matches: (state) =>
+        state.queueRevision != revision &&
+        state.queueIndex == cast.index &&
+        state.trackId == id &&
+        state.linkTrackId == null &&
+        state.playing &&
+        !state.buffering,
+  );
+  return _pauseSource(session, source, isCurrent);
+}
+
 /// Install the current selection first, then continue the same queue in pages.
 Future<RemotePlayback> handoffQueueToPhone(
   CompanionSession session,
   PlayerController phone,
   bool Function() isCurrent,
 ) async {
+  final phoneBefore = phone.nativeState;
   final source = await session.read();
   if (!isCurrent()) return source;
+  if (!_samePhoneSelection(phoneBefore, phone.nativeState)) throw _queueChanged;
+  if (session.phoneLibrary?.localQueueFor(source) != null) {
+    return _takeBackCast(session, phone, source, isCurrent);
+  }
   if (!canContinuePcTrack(source) || source.currentQueueId == null) {
     return continueOnPhone(session, phone, isCurrent);
   }
-  final phoneBefore = phone.nativeState.queueRevision;
   final device = session.currentDevice!;
   final occurrence = source.currentQueueId!;
-  final ordinal = int.tryParse(occurrence.split(':').last);
   final first = await session.queue();
   if (!isCurrent()) return source;
+  final ordinal = first.currentIndex == null
+      ? int.tryParse(occurrence.split(':').last)
+      : first.currentIndex! + 1;
   if (first.pageSize <= 0 ||
       ordinal == null ||
       ordinal < 1 ||
@@ -170,7 +230,7 @@ Future<RemotePlayback> handoffQueueToPhone(
   if (!isCurrent()) return latest;
   if (!_samePlayback(source, latest) ||
       source.queueRevision != latest.queueRevision ||
-      phone.nativeState.queueRevision != phoneBefore) {
+      !_samePhoneSelection(phoneBefore, phone.nativeState)) {
     throw _queueChanged;
   }
   await const LocalPlaybackQueue().playLinkHandoff(
@@ -186,17 +246,25 @@ Future<RemotePlayback> handoffQueueToPhone(
     phone,
     isCurrent,
     matches: (state) =>
-        state.queueRevision != phoneBefore &&
+        state.queueRevision != phoneBefore.queueRevision &&
         state.queueIndex == 0 &&
         state.linkTrackId == initial.trackId &&
         state.linkSourceKey == initial.sourceKey &&
         !state.buffering &&
-        (!latest.playing || state.playing),
+        state.playing == latest.playing,
   );
+  return _pauseSource(session, latest, isCurrent);
+}
+
+Future<RemotePlayback> _pauseSource(
+  CompanionSession session,
+  RemotePlayback latest,
+  bool Function() isCurrent,
+) async {
   if (!isCurrent() ||
       !latest.playing ||
       latest.playbackId == null ||
-      device.capabilities['guardedHandoffPause'] != true) {
+      session.currentDevice?.capabilities['guardedHandoffPause'] != true) {
     return latest;
   }
   try {
@@ -344,9 +412,11 @@ Future<RemotePlayback> handoffQueueToPc(
   bool Function() isCurrent, {
   void Function()? onPartial,
 }) async {
+  final before = phone.nativeState;
   final target = await session.read();
   if (!isCurrent()) return target;
   final current = phone.nativeState;
+  if (!_samePhoneSelection(before, current)) throw _queueChanged;
   final source = linkPlaybackSourceKey(session, session.currentDevice!);
   final index = current.queueIndex;
   final id = current.trackId;
@@ -454,8 +524,18 @@ Future<RemotePlayback> handoffQueueToPc(
       trackId: id,
     );
   }
-  final device = session.currentDevice!;
   if (!isCurrent()) return response;
+  final device = session.currentDevice!;
+  void checkSelection() {
+    final active = session.currentPlayback;
+    if (active?.currentQueueId != confirmedOccurrence ||
+        active?.playbackId != response.playbackId ||
+        active?.playing != true) {
+      throw _queueChanged;
+    }
+  }
+
+  checkSelection();
   if (device.supportsPlaybackAction('setPlaybackOrder')) {
     final mode = switch ((current.shuffle, current.repeat)) {
       (true, LocalRepeatMode.one) => LinkPlaybackOrder.shuffleRepeatOne,
@@ -465,10 +545,13 @@ Future<RemotePlayback> handoffQueueToPc(
       (false, LocalRepeatMode.all) => LinkPlaybackOrder.repeatAll,
       _ => LinkPlaybackOrder.sequential,
     };
-    response = await session.setPlaybackOrder(mode);
+    if (device.supportsPlaybackOrder(mode)) {
+      response = await session.setPlaybackOrder(mode);
+    }
   }
   if (guarded && response.playbackId != selectedPlaybackId) throw _queueChanged;
   if (isCurrent() && device.supportsPlaybackAction('setPlaybackRate')) {
+    checkSelection();
     response = await session.setPlaybackRate(current.speed.clamp(.5, 2.0));
   }
   return response;
@@ -477,9 +560,10 @@ Future<RemotePlayback> handoffQueueToPc(
 bool _samePlayback(RemotePlayback expected, RemotePlayback actual) =>
     canContinuePcTrack(actual) &&
     expected.trackId == actual.trackId &&
-    (expected.playbackId != null
-        ? expected.playbackId == actual.playbackId
-        : expected.currentQueueId == actual.currentQueueId);
+    expected.epoch == actual.epoch &&
+    (expected.playbackId == null || expected.playbackId == actual.playbackId) &&
+    (expected.currentQueueId == null ||
+        expected.currentQueueId == actual.currentQueueId);
 
 int _resumePosition(int position, int duration) => duration > 0
     ? position.clamp(0, duration - 1)

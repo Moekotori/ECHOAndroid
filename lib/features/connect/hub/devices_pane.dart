@@ -890,7 +890,7 @@ class _LinkHero extends StatelessWidget {
   Widget _card(BuildContext context) {
     final c = EchoColors.of(context);
     final now = remote.connectedPlayback;
-    final cover = now == null ? const CoverArt(7) : pcCover(now);
+    final cover = now == null ? const CoverArt(7) : pcCover(now, remote);
     final ink = c.tintInk(cover.hue);
     final playing = now?.playing ?? false;
     final actions = LinkDeviceActions(context, remote, services);

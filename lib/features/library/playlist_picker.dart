@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
+import '../../design/echo_dialog.dart';
 import '../../design/empty_state.dart';
 import '../../design/presence.dart';
 import '../../design/press_highlight.dart';
@@ -12,6 +13,28 @@ import '../../design/sheet_frame.dart';
 import '../../l10n/localization.dart';
 import 'playlist_cover.dart';
 import 'playlist_name_sheet.dart';
+
+Future<bool> confirmQueueSelection(BuildContext context, int local, int skipped) async {
+  final l = context.l10n;
+  final confirmed = await showEchoDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(l.addToPlaylist),
+      content: Text(l.queueLocalSelection(local, skipped)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog, false),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog, true),
+          child: Text(l.addToPlaylist),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
 
 /// A playlist the user can add tracks to, as one row of [PlaylistPicker].
 @immutable

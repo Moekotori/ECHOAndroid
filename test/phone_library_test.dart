@@ -6,6 +6,97 @@ import 'package:echo_link/echo_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('phone casts bind destination and reject superseded receipts', () async {
+    var revision = 1;
+    final session = await _session(_Host([]), (route, body) {
+      if (!route.endsWith('/status') && !route.endsWith('/command')) {
+        return _defaultReply(route);
+      }
+      String occurrence() => 'pcepoch.$revision:${revision == 3 ? 2 : 1}';
+      if (route.endsWith('/command')) {
+        expect(body['handoffFrom'], {
+          'epoch': 'pc-epoch',
+          'revision': revision,
+          'currentQueueId': occurrence(),
+          'playbackId': 'p$revision',
+          'playing': true,
+        });
+        expect(body['positionMs'], 0);
+        revision++;
+      }
+      return {
+        'device': {'id': 'pc', 'name': 'PC'},
+        'capabilities': {
+          'guardedPhoneHandoff': true,
+          'guardedQueueHandoff': true,
+        },
+        'playback': {
+          'epoch': 'pc-epoch',
+          'revision': revision,
+          'state': 'playing',
+          'positionMs': 0,
+          'durationMs': 5000,
+          'queue': {
+            'revision': revision,
+            'currentQueueId': occurrence(),
+            'total': revision == 3 ? 2 : 1,
+          },
+          'playbackId': 'p$revision',
+        },
+        'handoffReceipt': {
+          'queueId': occurrence(),
+          'playbackId': revision == 4 ? 'old' : 'p$revision',
+        },
+      };
+    });
+    final library = session.phoneLibrary!;
+    await library.start(name: 'Phone');
+    expect((await library.play('a')).playbackId, 'p2');
+    final duplicate = await library.replaceQueue(['a', 'a'], startIndex: 1);
+    expect(duplicate.playbackId, 'p3');
+    expect(library.localQueueFor(duplicate)?.index, 1);
+    expect(library.localQueueFor(duplicate)?.ids, ['a', 'a']);
+    await expectLater(
+      library.play('b'),
+      throwsA(
+        isA<LinkException>().having((e) => e.code, 'code', 'stale_queue'),
+      ),
+    );
+    expect(revision, 4);
+    expect(library.localQueueFor(session.currentPlayback!), isNull);
+    await library.stop();
+    expect(library.localQueueFor(duplicate), isNull);
+  });
+
+  test('switching zones while preparing a cast drops the command', () async {
+    var zone = 1;
+    final host = _Host([]);
+    final session = await _session(host, (route, body) {
+      expect(route.endsWith('/command'), isFalse);
+      return {
+        ..._defaultReply(route),
+        if (route.endsWith('/status'))
+          'capabilities': {
+            'activeZone': zone,
+            'playbackZones': [1, 2],
+          },
+      };
+    });
+    final library = session.phoneLibrary!;
+    await library.start(name: 'Phone');
+    host.delayedTracks = Completer<List<PhoneLibraryTrack>>();
+    final sending = library.play('song');
+    zone = 2;
+    await session.selectZone(zone);
+    host.delayedTracks!.complete([_track('song')]);
+    await expectLater(
+      sending,
+      throwsA(
+        isA<LinkException>().having((e) => e.code, 'code', 'zone_changed'),
+      ),
+    );
+  });
+
   for (final needsAddress in [true, false]) {
     test(
       'registered but not yet reachable, needsAddress=$needsAddress',

@@ -48,7 +48,7 @@ class LinkTransport {
   }
 
   static final _zonePath = RegExp(
-    r'^/echo-link/v[12]/(status|queue|dsp|playback/command|actions/playback|events(/ticket)?|artwork/current|big-screen/lyrics)$',
+    r'^/echo-link/v[12]/(status|queue|dsp|outputs|plugins|personal-state|playback/command|actions/playback|events(/ticket)?|artwork/current|big-screen/lyrics)$',
   );
 
   static const readTimeout = Duration(seconds: 6);

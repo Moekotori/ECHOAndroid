@@ -21,6 +21,7 @@ class SettingsDetailPage extends StatelessWidget {
         : null;
     return LargeTitleScaffold(
       title: page.title,
+      settingsSection: page.id,
       largeTitle: !page.hero,
       onBack: () => Navigator.of(context).maybePop(),
       slivers: [

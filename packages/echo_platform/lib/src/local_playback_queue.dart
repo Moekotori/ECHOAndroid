@@ -23,6 +23,40 @@ typedef LocalQueueSnapshot = ({
   List<int>? shuffleOrder,
 });
 
+/// A contiguous range in the native playlist. Indices always identify
+/// occurrences in the original queue, including repeated track IDs.
+class LocalQueuePage {
+  const LocalQueuePage({
+    required this.revision,
+    required this.total,
+    required this.offset,
+    required this.tracks,
+    required this.nextUpIndices,
+    this.shuffleRevision,
+    this.shuffleOrder,
+  });
+
+  final int revision, total, offset;
+  final List<LocalQueueTrack> tracks;
+  final int? shuffleRevision;
+  final List<int>? shuffleOrder;
+
+  /// At most two manual entries suffice to test whether any is not current.
+  final List<int> nextUpIndices;
+
+  LocalQueueTrack? operator [](int index) =>
+      index < offset ? null : tracks.elementAtOrNull(index - offset);
+
+  LocalQueueSnapshot? get complete => tracks.length == total
+      ? (
+          revision: revision,
+          shuffleRevision: shuffleRevision,
+          shuffleOrder: shuffleOrder,
+          tracks: tracks,
+        )
+      : null;
+}
+
 final class LocalPlaybackQueue {
   const LocalPlaybackQueue();
 
@@ -119,16 +153,84 @@ final class LocalPlaybackQueue {
     'id': trackId,
   });
 
-  Future<LocalQueueSnapshot> snapshot({LocalQueueSnapshot? reuse}) async {
-    final result = (await _channel.invokeMapMethod<Object?, Object?>(
-      'queueSnapshot',
-      reuse == null ? null : {'knownRevision': reuse.revision},
-    ))!;
+  static LocalQueueTrack _track(Map<Object?, Object?> row) => (
+    id: row['id'] as String,
+    title: row['title'] as String? ?? '',
+    artist: row['artist'] as String? ?? '',
+    album: row['album'] as String? ?? '',
+    duration: Duration(milliseconds: row['durationMs'] as int),
+    hasArtwork: row['hasArtwork'] == true,
+    nextUp: row['nextUp'] == true,
+    smartRadioReasons:
+        (row['smartRadioReasons'] as List?)?.cast<String>() ?? const [],
+    entryId: row['entryId'] as String?,
+  );
+
+  /// Initial reads may be clamped after an edit. Every continuation and
+  /// handoff must match both the original offset and timeline revision.
+  Future<LocalQueuePage> window({
+    required int offset,
+    required int limit,
+    int? revision,
+    bool includeNextUp = false,
+  }) async {
+    RangeError.checkNotNegative(offset, 'offset');
+    RangeError.checkValueInInterval(limit, 1, 256, 'limit');
+    final result = (await _channel
+        .invokeMapMethod<Object?, Object?>('queueSnapshot', {
+          'window': true,
+          'offset': offset,
+          'limit': limit,
+          'expectedRevision': ?revision,
+          if (includeNextUp) 'includeNextUp': true,
+        }))!;
+    final rows = (result['items'] as List).cast<Map<Object?, Object?>>();
+    final actual = result['revision'] as int;
+    final total = result['total'] as int? ?? rows.length;
+    final start = result['offset'] as int? ?? 0;
+    final legacy = result['total'] == null && result['offset'] == null;
+    final manual =
+        (result['nextUpIndices'] as List?)?.cast<int>() ?? const <int>[];
+    if (start < 0 ||
+        start > offset ||
+        start + rows.length > total ||
+        (total > 0 && rows.isEmpty) ||
+        manual.length > 2 ||
+        manual.any((i) => i < 0 || i >= total) ||
+        (revision != null &&
+            (revision != actual || (!legacy && start != offset))) ||
+        (!legacy && rows.length != (total - start).clamp(0, limit))) {
+      throw PlatformException(code: 'queueChanged');
+    }
+    return LocalQueuePage(
+      revision: actual,
+      offset: start,
+      total: total,
+      tracks: List.unmodifiable(rows.map(_track)),
+      nextUpIndices: manual,
+      shuffleRevision: result['shuffleRevision'] as int?,
+      shuffleOrder: (result['shuffleOrder'] as List?)?.cast<int>(),
+    );
+  }
+
+  Future<LocalQueueSnapshot> snapshot({
+    LocalQueueSnapshot? reuse,
+    bool Function()? isCurrent,
+  }) async {
+    Future<Map<Object?, Object?>> page(int offset, [int? expected]) async =>
+        (await _channel.invokeMapMethod<Object?, Object?>('queueSnapshot', {
+          'limit': 200,
+          'offset': offset,
+          'expectedRevision': ?expected,
+          if (offset == 0 && reuse != null) 'knownRevision': reuse.revision,
+        }))!;
+
+    var result = await page(0);
     final revision = result['revision'] as int;
     final order = (result['shuffleOrder'] as List?)?.cast<int>();
     final orderRevision = result['shuffleRevision'] as int?;
     if (result['items'] == null && reuse != null) {
-      if (revision != reuse.revision) return snapshot();
+      if (revision != reuse.revision) return snapshot(isCurrent: isCurrent);
       return (
         revision: revision,
         shuffleRevision: orderRevision,
@@ -136,26 +238,31 @@ final class LocalPlaybackQueue {
         tracks: reuse.tracks,
       );
     }
+    // Older native implementations return the entire list without a total.
+    final total = result['total'] as int? ?? (result['items'] as List).length;
+    final tracks = <LocalQueueTrack>[];
+    while (true) {
+      final rows = result['items'] as List?;
+      if (result['revision'] != revision ||
+          (result['total'] ?? total) != total ||
+          (result['offset'] ?? 0) != tracks.length ||
+          rows == null ||
+          (rows.isEmpty && tracks.length < total) ||
+          tracks.length + rows.length > total ||
+          isCurrent?.call() == false) {
+        throw PlatformException(code: 'queueChanged');
+      }
+      for (final row in rows.cast<Map<Object?, Object?>>()) {
+        tracks.add(_track(row));
+      }
+      if (tracks.length == total) break;
+      result = await page(tracks.length, revision);
+    }
     return (
       revision: revision,
       shuffleRevision: orderRevision,
       shuffleOrder: order,
-      tracks: List<LocalQueueTrack>.unmodifiable([
-        for (final row
-            in (result['items'] as List).cast<Map<Object?, Object?>>())
-          (
-            id: row['id'] as String,
-            title: row['title'] as String? ?? '',
-            artist: row['artist'] as String? ?? '',
-            album: row['album'] as String? ?? '',
-            duration: Duration(milliseconds: row['durationMs'] as int),
-            hasArtwork: row['hasArtwork'] == true,
-            nextUp: row['nextUp'] == true,
-            smartRadioReasons:
-                (row['smartRadioReasons'] as List?)?.cast<String>() ?? const [],
-            entryId: row['entryId'] as String?,
-          ),
-      ]),
+      tracks: List<LocalQueueTrack>.unmodifiable(tracks),
     );
   }
 

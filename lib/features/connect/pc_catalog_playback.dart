@@ -13,13 +13,14 @@ class PcCatalogPlayback {
     required this.kind,
     required this.query,
     this.sort,
+    this.filters,
     this.parentKind,
     this.parentId,
   });
 
   final LinkCatalogKind kind;
   final String query;
-  final String? sort, parentId;
+  final String? sort, parentId, filters;
   final LinkCatalogParent? parentKind;
 
   Future<LinkCatalogPage> _read(
@@ -30,6 +31,7 @@ class PcCatalogPlayback {
     final result = await session.catalog.browse(
       kind: kind,
       query: query,
+      filters: filters,
       sort: sort,
       parentKind: parentKind,
       parentId: parentId,
@@ -69,12 +71,15 @@ class PcCatalogPlayback {
     if (!device.canControlPlayback) {
       throw const LinkException('Read-only library');
     }
-    if (device.capabilities['catalogPlayback'] == true) {
+    if (device.capabilities['catalogPlayback'] == true &&
+        (filters == null ||
+            device.capabilities['catalogPlaybackFilters'] == true)) {
       await session.playCatalog(
         track: track,
         kind: kind,
         page: page.page,
         query: query,
+        filters: filters,
         sort: sort,
         parentKind: parentKind,
         parentId: parentId,
@@ -134,6 +139,7 @@ class PcCatalogPlayback {
       'sourceKey': sourceKey,
       'kind': kind.name,
       'query': query,
+      'filters': ?filters,
       'sort': ?sort,
       'parentKind': ?parentKind?.name,
       'parentId': ?parentId,
@@ -160,6 +166,7 @@ class PcCatalogPlayback {
     final scope = PcCatalogPlayback(
       kind: LinkCatalogKind.values.byName(cursor['kind'] as String),
       query: cursor['query'] as String,
+      filters: cursor['filters'] as String?,
       sort: cursor['sort'] as String?,
       parentKind: cursor['parentKind'] == null
           ? null

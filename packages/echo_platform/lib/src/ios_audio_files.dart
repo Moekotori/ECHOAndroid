@@ -4,6 +4,17 @@ class IosAudioFiles {
   const IosAudioFiles();
 
   static const _methods = MethodChannel('app.echo.platform/ios-audio-files');
+  static const _open = EventChannel('app.echo.platform/ios-audio-files/open');
+  Stream<({String id, int count})> get incomingDocuments =>
+      _open.receiveBroadcastStream().map((value) {
+        final row = value as Map;
+        return (id: row['id'] as String, count: row['count'] as int);
+      });
+
+  Future<List<String>> resolveDocuments(String id, {required bool accept}) async =>
+      await _methods.invokeListMethod<String>('resolveDocuments', {
+        'id': id, 'accept': accept,
+      }) ?? const [];
   static const _events = EventChannel(
     'app.echo.platform/ios-audio-files/state',
   );
@@ -30,6 +41,7 @@ class IosAudioFiles {
       await _methods.invokeMapMethod<Object?, Object?>('catalog') ?? const {};
 
   Future<int?> importFiles() => _methods.invokeMethod<int>('importFiles');
+  Future<int?> importFolder() => _methods.invokeMethod<int>('importFolder');
   Future<int?> relinkFile(String id) =>
       _methods.invokeMethod<int>('relinkFile', {'id': id});
   Future<String?> lyrics(String id) =>
@@ -84,6 +96,7 @@ class IosAudioFiles {
     List<String>? expectedIds,
     String? expectedName,
     String? syncKey,
+    int? queueRevision,
   }) => _methods.invokeMethod<String>('replacePlaylist', {
     'id': ?id,
     'name': ?name,
@@ -91,6 +104,7 @@ class IosAudioFiles {
     'expectedIds': ?expectedIds,
     'expectedName': ?expectedName,
     'syncKey': ?syncKey,
+    'queueRevision': ?queueRevision,
   });
 
   Future<bool> deletePlaylist(

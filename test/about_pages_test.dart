@@ -75,7 +75,18 @@ void main() {
     final catalog = (await tester.runAsync(
       () => loadLicenseCatalog(android: false),
     ))!;
-    expect(catalog.bundled.map((c) => c.name), ['AutoEq', 'JIZURA']);
+    expect(catalog.bundled.map((c) => c.name), [
+      'ECHO Mobile',
+      'ECHOAndroid',
+      'AutoEq',
+      'JIZURA',
+    ]);
+    expect(catalog.bundled.first.license, 'GPL-3.0-only');
+    expect(
+      catalog.bundled.first.entries.single.paragraphs.first.text,
+      contains('GNU GENERAL PUBLIC LICENSE'),
+    );
+    expect(catalog.bundled[1].license, 'AGPL-3.0-only');
     expect(catalog.bundled.last.license, 'MIT');
     final names = catalog.packages.map((c) => c.name).toList();
     expect(names.indexOf('Alpha'), lessThan(names.indexOf('zeta')));

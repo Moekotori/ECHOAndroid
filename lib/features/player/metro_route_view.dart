@@ -1113,11 +1113,11 @@ class _LyricBoard extends StatelessWidget {
         final at = i.clamp(0, lines.length - 1);
         final line = lines[at];
         final settings = SettingsScope.maybeOf(context);
-        final secondary = [
-          if (settings?.flag('lyricsPronunciation') == true)
-            ?line.pronunciation,
-          if (settings?.flag('translation') == true) ?line.translationFor(''),
-        ];
+        final secondary = line.companions(
+          showPronunciation: settings?.flag('lyricsPronunciation') == true,
+          showTranslation: settings?.flag('translation') == true,
+          language: settings?.text('lyricsTranslationLanguage') ?? '',
+        );
         // 按实际字号分配行数。空间不足时先保留当前句，再排注音、翻译和相邻歌词。
         final scaler = MediaQuery.textScalerOf(context);
         final currentSize = box.maxHeight < 100 ? 20.0 : 25.0;

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/colors.dart';
 import '../../design/cover_tint.dart';
 import '../../design/echo_haptics.dart';
@@ -61,6 +63,7 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage> {
     }
 
     final groups = <(String, List<ThemePreset?>)>[];
+    ThemePreset? spring;
     for (final family in ThemeFamily.values) {
       final label = _familyLabel(l10n, family);
       final wholeFamily =
@@ -70,18 +73,22 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage> {
       bool matches(String id) =>
           wholeFamily ||
           _term(themePresetName(l10n, id)).contains(query) ||
-          _term(id).contains(query);
+          _term(id).contains(query) ||
+          (id == 'echo.spring-chime' && '新春新年春节春節春铃贺岁春鈴賀歲'.contains(query));
       final presets = <ThemePreset?>[
         if (family == ThemeFamily.clean && matches('')) null,
         for (final preset in themePresets)
           if (preset.family == family && matches(preset.id)) preset,
       ];
+      final feature = presets.indexWhere((p) => p?.id == 'echo.spring-chime');
+      if (feature >= 0) spring = presets.removeAt(feature);
       if (presets.isNotEmpty) groups.add((label, presets));
     }
 
     return LargeTitleScaffold(
       readableWidth: false,
       title: l10n.themeGallery,
+      settingsSection: 'appearance',
       onBack: () => Navigator.of(context).maybePop(),
       slivers: [
         SliverToBoxAdapter(
@@ -123,13 +130,15 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage> {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(6),
-                    child: CustomPaint(
-                      size: const Size(38, 54),
-                      painter: ThemeMiniScreen(
-                        hue: CoverTint.of(context),
-                        palette: palette(selected),
-                      ),
-                    ),
+                    child: current == 'echo.spring-chime'
+                        ? const SpringArt('peek', width: 46, height: 54)
+                        : CustomPaint(
+                            size: const Size(38, 54),
+                            painter: ThemeMiniScreen(
+                              hue: CoverTint.of(context),
+                              palette: palette(selected),
+                            ),
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -160,7 +169,23 @@ class _ThemeGalleryPageState extends State<ThemeGalleryPage> {
               ),
             ),
           ),
-        if (groups.isEmpty)
+        if (spring case final preset?)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: _SpringPreview(
+                    selected: current == preset.id,
+                    onTap: () => choose(preset),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (groups.isEmpty && spring == null)
           EchoEmptyState(
             title: l10n.searchNoResultsTitle(_search.text.trim()),
             detail: l10n.searchNoResultsDetail,
@@ -237,6 +262,7 @@ String _familyLabel(AppLocalizations l, ThemeFamily family) => switch (family) {
 
 /// 设置行右侧显示的当前主题名。
 String themePresetName(AppLocalizations l, String id) => switch (id) {
+  'echo.spring-chime' => l.themePresetSpringChime,
   'classic' => l.themePresetClassic,
   'sunsetCassette' => l.themePresetSunsetCassette,
   'tidalGlass' => l.themePresetTidalGlass,
@@ -295,6 +321,89 @@ String themePresetName(AppLocalizations l, String id) => switch (id) {
   'lunarOrange' => l.themePresetLunarOrange,
   _ => l.themePresetDefault,
 };
+
+/// 与主题包使用同一幅窄屏卷轴和六色样本。这里点按只选择主题。
+class _SpringPreview extends StatelessWidget {
+  const _SpringPreview({required this.selected, required this.onTap});
+
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = EchoColors.of(context);
+    final label = context.l10n.themePresetSpringChime;
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Pressable(
+        onTap: onTap,
+        semanticLabel: label,
+        scale: .98,
+        child: Column(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(15),
+              child: const AspectRatio(
+                aspectRatio: 1536 / 562,
+                child: SpringArt(
+                  'spring-scroll',
+                  night: 'moon-scroll',
+                  fit: BoxFit.fill,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 9, 4, 1),
+              child: Row(
+                children: [
+                  if (selected) ...[
+                    Icon(
+                      Icons.check_circle_rounded,
+                      color: c.accent ?? c.fg,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                  for (final color in const [
+                    0xffbd264b,
+                    0xffed6179,
+                    0xffffc487,
+                    0xfffff1ec,
+                    0xffa99bdd,
+                    0xff1e1b31,
+                  ])
+                    Container(
+                      margin: const EdgeInsetsDirectional.only(start: 4),
+                      width: 13,
+                      height: 13,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color(color),
+                        border: Border.all(color: c.line),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _PresetTile extends StatelessWidget {
   const _PresetTile({

@@ -1,8 +1,6 @@
 import AVFoundation
-import CryptoKit
 import Flutter
 import Foundation
-import ImageIO
 import MediaPlayer
 import UIKit
 import UniformTypeIdentifiers
@@ -40,11 +38,22 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private let catalog = IosMusicCatalog()
+    private let fileActions = IosFileActions()
     private let defaults = UserDefaults.standard
     private let imports = DispatchQueue(label: "app.echo.platform.ios.import")
+    private let artworkQueue = DispatchQueue(label: "app.echo.platform.ios.artwork", qos: .userInitiated)
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var audioPolicy = IosAudioSessionPolicy()
+    private var mixWithOthers = false
+    private var routeInfo = IosAudioRoute.snapshot()
+    private var savedQueueRevision: Int?
+    private var savedSelection = (-1, -1)
+    private var lastCheckpoint: Double = 0
     private let player = AVPlayer()
     private let dsp = IosPlaybackDsp()
     private let files = Events()
+    private let documents = Events()
+    private var offered: IosDocumentOffer?
     private let transport = Events()
     private let renew: FlutterMethodChannel
     private var queue: [Entry] = [] { didSet { orderDirty = true } }
@@ -68,6 +77,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     private var repeatMode = "off"
     private var shuffle = false
     private var speed: Float = 1
+    private var nightcore = false
     private var playingIntent = false
     private var ended = false
     private var issue: String?
@@ -80,6 +90,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     private var attachingLyrics: IosMusicTrack?
     private var attachingWholeLyrics = false
     private var importingPlaylist = false
+    private var importingFolder = false
     private var exportingPlaylist: URL?
     private var timeObserver: Any?
     private var playbackWatch: NSKeyValueObservation?
@@ -91,12 +102,14 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
 
     private var selected: Entry? { queue.indices.contains(index) ? queue[index] : nil }
 
-    static func register(_ messenger: FlutterBinaryMessenger) {
+    static func register(_ messenger: FlutterBinaryMessenger) -> LocalAudioFiles {
         let host = LocalAudioFiles(messenger)
         FlutterMethodChannel(name: "app.echo.platform/ios-audio-files", binaryMessenger: messenger)
             .setMethodCallHandler(host.filesCall)
         FlutterEventChannel(name: "app.echo.platform/ios-audio-files/state", binaryMessenger: messenger)
             .setStreamHandler(host.files)
+        FlutterEventChannel(name: "app.echo.platform/ios-audio-files/open", binaryMessenger: messenger)
+            .setStreamHandler(host.documents)
         FlutterMethodChannel(name: "app.echo.platform/playback", binaryMessenger: messenger)
             .setMethodCallHandler(host.playbackCall)
         FlutterEventChannel(name: "app.echo.platform/playback/state", binaryMessenger: messenger)
@@ -104,12 +117,14 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         host.registerSongStorage(messenger)
         FlutterMethodChannel(name: "app.echo.platform/library", binaryMessenger: messenger)
             .setMethodCallHandler(host.collectionsCall)
+        return host
     }
 
     init(_ messenger: FlutterBinaryMessenger) {
         renew = FlutterMethodChannel(name: "app.echo.platform/link-playback", binaryMessenger: messenger)
         super.init()
         files.changed = { [weak self] in self?.emitCatalog() }
+        documents.changed = { [weak self] in self?.emitOffer() }
         transport.changed = { [weak self] in self?.publish() }
         player.actionAtItemEnd = .pause
         playbackWatch = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -117,19 +132,27 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 2), queue: .main
-        ) { [weak self] _ in self?.emitPlayback() }
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.emitPlayback()
+            if self.playingIntent, ProcessInfo.processInfo.systemUptime - self.lastCheckpoint >= 15 {
+                self.persist()
+            }
+        }
         let center = NotificationCenter.default
-        notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.emitPlayback()
+        notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            self?.routeChanged(note)
         })
         notifications.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
             self.complete()
         })
         notifications.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            guard let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  value == AVAudioSession.InterruptionType.began.rawValue else { return }
-            self?.pause()
+            self?.interruption(note)
+        })
+        notifications.append(center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+            self.fail("iosAudioFilesStream")
         })
         notifications.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.persist()
@@ -137,27 +160,31 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.emitCatalog()
         })
-        let oldTracks = catalog.tracks.filter { $0.albumArtist == nil }
-        let noGenre = catalog.tracks.filter { $0.genre == nil }
-        if !oldTracks.isEmpty || !noGenre.isEmpty {
+        let oldTracks = catalog.tracks.filter { $0.albumArtist == nil || $0.genre == nil || $0.codec == nil }
+        if !oldTracks.isEmpty {
             let directory = catalog.directory
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let values = IosMusicCatalog.readAlbumArtists(oldTracks, in: directory)
-                let genres = IosMusicCatalog.readGenres(noGenre, in: directory)
+                let updates = IosMusicCatalog.readMissingTags(oldTracks, in: directory)
                 DispatchQueue.main.async {
-                    self?.catalog.updateAlbumArtists(values)
-                    self?.catalog.updateGenres(genres)
-                    self?.emitCatalog()
+                    guard let self, self.catalog.updateTags(updates) else { return }
+                    self.emitCatalog()
+                    self.emitPlayback()
                 }
             }
         }
         installCommands()
+        shuffle = defaults.bool(forKey: "echo.audioFiles.shuffle")
+        if let mode = defaults.string(forKey: "echo.audioFiles.repeat"), ["off", "one", "all"].contains(mode) {
+            repeatMode = mode
+        }
         let remembered = defaults.stringArray(forKey: "echo.audioFiles.queue") ?? []
+        let filesOnDisk = catalog.availableFiles()
         let entries = remembered.enumerated().compactMap { offset, id in
-            catalog.track(id).map { (offset, localEntry($0)) }
+            catalog.track(id).flatMap { filesOnDisk.contains($0.file) ? (offset, localEntry($0)) : nil }
         }
         queue = entries.map { $0.1 }
-        if let id = defaults.string(forKey: "echo.audioFiles.selection"), let item = catalog.track(id) {
+        if let id = defaults.string(forKey: "echo.audioFiles.selection"), let item = catalog.track(id),
+           filesOnDisk.contains(item.file) {
             if queue.isEmpty { queue = [localEntry(item)] }
             let offset = defaults.object(forKey: "echo.audioFiles.selectionIndex") as? Int
             if let saved = entries.firstIndex(where: { $0.0 == offset && $0.1.id == id })
@@ -189,6 +216,28 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         let args = call.arguments as? [String: Any] ?? [:]
         let id = args["trackId"] as? String ?? ""
         switch call.method {
+        case "shareOriginalAudio":
+            guard let track = catalog.track(id), catalog.isAvailable(track) else {
+                return result(error("iosAudioFilesMissing"))
+            }
+            fileActions.shareAudio(track, directory: catalog.directory, from: pickerPresenter(), result: result)
+        case "shareEchoImage":
+            fileActions.shareImage((args["png"] as? FlutterStandardTypedData)?.data, from: pickerPresenter(), result: result)
+        case "loadLyricsFont", "resetLyricsFont":
+            fileActions.loadFont(reset: call.method == "resetLyricsFont", result: result)
+        case "importLyricsFont", "pickBackgroundImage":
+            fileActions.pick(font: call.method == "importLyricsFont", from: pickerPresenter(), result: result)
+        case "setLyricsOffset":
+            guard catalog.track(id) != nil, let offset = args["offsetMs"] as? Int,
+                  (-30_000...30_000).contains(offset) else { return result(error("iosAudioFilesLyrics")) }
+            defaults.set(offset, forKey: "echo.audioFiles.lyricOffset." + id)
+            result(nil)
+        case "exportTrackLyrics":
+            guard let name = args["fileName"] as? String, !name.isEmpty,
+                  !name.contains("/"), !name.contains("\\"), ![".", ".."].contains(name),
+                  let text = args["text"] as? String, text.utf8.count <= 16 * 1024 * 1024
+            else { return result(error("iosAudioFilesLyrics")) }
+            exportDocument(name: name, text: text, result: result)
         case "isFavorite":
             result(catalog.isFavorite(id))
         case "collectionChange" where args["action"] as? String == "toggleFavorite":
@@ -201,21 +250,8 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             guard let track = catalog.track(args["id"] as? String ?? "") else { return result(nil) }
             let url = catalog.directory.appendingPathComponent(track.file)
             let dimension = max(32, min(args["size"] as? Int ?? 128, 512))
-            imports.async {
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: dimension,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                ]
-                let metadata = AVURLAsset(url: url).commonMetadata
-                let raw = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork).first?.dataValue
-                let thumbnail = raw.flatMap { data -> Data? in
-                    guard data.count <= 8 * 1024 * 1024,
-                          let source = CGImageSourceCreateWithData(data as CFData, nil),
-                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                    else { return nil }
-                    return UIImage(cgImage: image).jpegData(compressionQuality: 0.84)
-                }
+            artworkQueue.async {
+                let thumbnail = IosArtwork.embedded(at: url, dimension: dimension)?.jpegData(compressionQuality: 0.84)
                 DispatchQueue.main.async {
                     result(thumbnail.map { FlutterStandardTypedData(bytes: $0) })
                 }
@@ -225,10 +261,38 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    func offerDocuments(_ urls: [URL]) -> Bool {
+        guard offered == nil, picking == nil, !fileActions.busy else { return false }
+        offered = IosDocumentOffer(urls)
+        emitOffer()
+        return true
+    }
+
+    private func emitOffer() {
+        if let offered { documents.sink?(["id": offered.id, "count": offered.urls.count]) }
+    }
+
     private func filesCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
         switch call.method {
         case "supported": result(true)
+        case "resolveDocuments":
+            guard let batch = offered, batch.id == args["id"] as? String else { return result(nil) }
+            offered = nil
+            guard args["accept"] as? Bool == true else { return result(nil) }
+            let target = catalog.directory
+            imports.async { [weak self] in
+                let tracks = withExtendedLifetime(batch) {
+                    IosMusicCatalog.importAudio(batch.urls, into: target)
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard !tracks.isEmpty else { return result(self.error("iosAudioFilesImport")) }
+                    self.catalog.append(tracks)
+                    self.emitCatalog()
+                    result(tracks.map(\.id))
+                }
+            }
         case "catalog": result(catalog.state())
         case "lyrics":
             guard let id = args["id"] as? String, let track = catalog.track(id) else { return result(nil) }
@@ -246,6 +310,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         case "lyricsDocuments":
             guard let id = args["id"] as? String, let track = catalog.track(id) else { return result(nil) }
             let directory = catalog.directory
+            let offset = defaults.integer(forKey: "echo.audioFiles.lyricOffset." + id)
             imports.async {
                 var sources = IosLocalLyrics.documents(for: id, in: directory)
                 if !sources.contains(where: { $0["role"] == "embedded" }),
@@ -253,6 +318,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
                     sources.append(["role": "embedded", "text": text, "name": "embedded.lrc", "whole": "1"])
                 }
                 let values: [String: Any] = [
+                    "offsetMs": offset,
                     "selected": IosLocalLyrics.documents(for: id, in: directory, selected: true),
                     "sources": sources, "startMs": (track.cueStartUs ?? 0) / 1000,
                     "endMs": (track.cueEndUs ?? 0) / 1000, "beforeMs": track.cueBeforeMs ?? 0
@@ -269,6 +335,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             }
         case "publication": result(catalog.state(forPublication: true))
         case "importFiles": openPicker(result)
+        case "importFolder": openPicker(result, folder: true)
         case "importLyrics":
             guard let id = args["id"] as? String, let track = catalog.track(id)
             else { return result(error("iosAudioFilesMissing")) }
@@ -323,6 +390,9 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             files.sink?(["favorites": catalog.favoriteIds])
             result(nil)
         case "replacePlaylist":
+            if let expected = args["queueRevision"] as? Int, expected != revision {
+                return result(error("queueChanged"))
+            }
             guard let items = args["trackIds"] as? [String],
                   let id = catalog.replacePlaylist(args["id"] as? String, name: args["name"] as? String,
                     trackIds: items, expectedIds: args["expectedIds"] as? [String],
@@ -381,10 +451,11 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
                 default: repeatMode = "off"
                 }
                 speed = Float(min(max(number(args["rate"], defaultValue: 1), 0.5), 2))
+                nightcore = false
             }
             replace(rows, at: 0, position: number(args["positionMs"]) / 1_000,
                     play: args["playing"] as? Bool ?? true, cursor: cursor)
-        case "toggle": toggle()
+        case "toggle": toggle(play: args["play"] as? Bool)
         case "linkHandoffWindow":
             guard args["revision"] as? Int == revision, args["index"] as? Int == index,
                   let source = args["source"] as? String, selected?.source == source else {
@@ -422,9 +493,23 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
                 orderDirty = true
                 shuffle = requestedShuffle
             }
+            defaults.set(repeatMode, forKey: "echo.audioFiles.repeat")
+            defaults.set(shuffle, forKey: "echo.audioFiles.shuffle")
             publish()
+        case "setMixWithOtherApps":
+            let requested = args["enabled"] as? Bool == true
+            if requested != mixWithOthers, playingIntent {
+                do { try configureSession(mix: requested) }
+                catch { return result(self.error("iosAudioFilesOutput")) }
+            }
+            mixWithOthers = requested
+        case "setAudioRoutePolicy":
+            audioPolicy.configure(pause: args["pauseOnDisconnect"] as? Bool ?? true,
+                                  resume: args["resumeOnReconnect"] as? Bool ?? false)
         case "setPlaybackSpeed":
             speed = Float(min(max(number(args["speed"], defaultValue: 1), 0.5), 2))
+            nightcore = args["nightcore"] as? Bool ?? false
+            player.currentItem?.audioTimePitchAlgorithm = nightcore ? .varispeed : .timeDomain
             if playingIntent, !waitingToStart, !waitingForDsp, player.currentItem != nil { player.rate = speed }
             publish()
         case "setPlaybackDsp":
@@ -453,13 +538,24 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             index = match
             select(at: number(args["positionMs"]) / 1_000, play: true)
         case "queueSnapshot":
-            let items = queue.map {
-                ["id": $0.id, "title": $0.title, "artist": $0.artist, "album": $0.album,
-                 "durationMs": $0.durationMs, "hasArtwork": $0.hasArtwork] as [String: Any]
+            let window = args["window"] as? Bool == true
+            let limit = (args["limit"] as? Int).map { min(256, max(1, $0)) } ?? queue.count
+            let expected = args["expectedRevision"] as? Int
+            let requested = args["offset"] as? Int ?? 0
+            let offset = window && expected == nil ? min(requested, max(0, queue.count - limit)) : requested
+            guard (0...queue.count).contains(offset),
+                  (expected == nil && (offset == 0 || window)) || expected == revision else {
+                return result(error("queueChanged"))
             }
-            updateOrder()
-            var snapshot: [String: Any] = ["revision": revision, "items": items]
-            if shuffle {
+            var snapshot: [String: Any] = ["revision": revision, "total": queue.count, "offset": offset]
+            if args["knownRevision"] as? Int != revision {
+                snapshot["items"] = queue.dropFirst(offset).prefix(limit).map {
+                    ["id": $0.id, "title": $0.title, "artist": $0.artist, "album": $0.album,
+                     "durationMs": $0.durationMs, "hasArtwork": $0.hasArtwork] as [String: Any]
+                }
+            }
+            if !window && offset == 0 && shuffle {
+                updateOrder()
                 snapshot["shuffleOrder"] = randomOrder.indices
                 snapshot["shuffleRevision"] = randomOrder.revision
             }
@@ -558,8 +654,20 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
 
     private func select(at position: Double, play: Bool) {
         guard let entry = selected else { return }
+        audioPolicy.cancel()
         generation += 1
         let version = generation
+        nowPlayingArtwork = nil
+        if entry.hasArtwork, entry.url.isFileURL {
+            artworkQueue.async { [weak self] in
+                guard let image = IosArtwork.embedded(at: entry.url, dimension: 768) else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.generation == version else { return }
+                    self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    self.updateNowPlaying()
+                }
+            }
+        }
         advanceFrom = nil
         issue = nil
         ended = false
@@ -593,6 +701,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
 
     private func install(_ entry: Entry, url: URL, version: Int) {
         let item = AVPlayerItem(url: url)
+        item.audioTimePitchAlgorithm = nightcore ? .varispeed : .timeDomain
         if let end = entry.end { item.forwardPlaybackEndTime = stamp(end) }
         itemWatch = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
@@ -616,39 +725,90 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         publish()
     }
 
+    private func routeChanged(_ notification: Notification) {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        routeInfo = IosAudioRoute.snapshot()
+        let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+        let external = IosAudioRoute.isExternal(route)
+        if raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+           IosAudioRoute.isExternal(previous), !external {
+            if audioPolicy.lostOutput(generation: generation, playing: playingIntent) {
+                pause(automatic: true)
+                return
+            }
+            // AVPlayer may have already paused on removal. Respect an explicit
+            // choice to continue, unless a pause or interruption intervened.
+            if playingIntent, !audioPolicy.pauseOnDisconnect, player.rate == 0 {
+                beginIfRequested()
+            }
+        } else if raw == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue,
+                  external, !IosAudioRoute.isExternal(previous),
+                  audioPolicy.gainedOutput(generation: generation), !playingIntent {
+            toggle(play: true)
+            return
+        }
+        emitPlayback()
+    }
+
+    private func interruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch kind {
+        case .began:
+            audioPolicy.beginInterruption(generation: generation, playing: playingIntent)
+            if playingIntent { pause(automatic: true, deactivate: false) }
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if audioPolicy.endInterruption(generation: generation, allowed: options.contains(.shouldResume)),
+               !playingIntent { toggle(play: true) }
+        @unknown default: audioPolicy.cancel()
+        }
+    }
+
+    private func configureSession(mix: Bool) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: mix ? [.mixWithOthers] : [])
+        try session.setActive(true)
+        routeInfo = IosAudioRoute.snapshot()
+    }
+
     private func beginIfRequested() {
         guard playingIntent, !waitingToStart, player.currentItem != nil else { return }
         waitingForDsp = dsp.waitingForLocalProcessing
         guard !waitingForDsp else { return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback)
-            try AVAudioSession.sharedInstance().setActive(true)
+            try configureSession(mix: mixWithOthers)
             player.playImmediately(atRate: speed)
-            if let row = selected, row.linkId == nil, let recent = catalog.played(row.id) {
-                files.sink?(["recent": recent])
-            }
         } catch { fail("iosAudioFilesOutput") }
     }
 
-    private func toggle() {
-        if playingIntent { pause(); return }
+    private func toggle(play: Bool? = nil) {
+        audioPolicy.cancel()
+        if !(play ?? !playingIntent) { pause(); return }
         if selected != nil {
             playingIntent = true
             if ended || issue != nil || player.currentItem == nil || player.currentItem?.status == .failed {
                 select(at: ended ? 0 : pendingPosition, play: true)
             } else { beginIfRequested(); publish() }
         } else if !catalog.tracks.isEmpty {
-            replace(catalog.tracks.map(localEntry), at: 0, position: 0, play: true)
+            let available = catalog.availableFiles()
+            let items = catalog.tracks.filter { available.contains($0.file) }.map(localEntry)
+            if !items.isEmpty { replace(items, at: 0, position: 0, play: true) }
         }
     }
 
-    private func pause() {
+    private func pause(automatic: Bool = false, deactivate: Bool = true) {
+        if !automatic { audioPolicy.cancel() }
         advanceFrom = nil
         playingIntent = false
         waitingForDsp = false
         player.pause()
         publish()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if deactivate {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
     }
 
     private func seek(_ seconds: Double) {
@@ -760,6 +920,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func complete() {
+        guard playingIntent else { return }
         updateOrder()
         if sleepMinutes == -1 {
             installSleep(0)
@@ -781,6 +942,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func fail(_ value: String) {
+        audioPolicy.cancel()
         if let entry = selected { pendingPosition = position(entry) }
         issue = value
         playingIntent = false
@@ -790,6 +952,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         dsp.clear()
         player.pause()
         publish()
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     private func installCommands() {
@@ -812,28 +975,53 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func publish() {
+        if playingIntent, player.timeControlStatus == .playing, let row = selected,
+           row.linkId == nil, let recent = catalog.played(row.id) {
+            files.sink?(["recent": recent])
+        }
+        updateNowPlaying()
+        persist()
+        emitPlayback()
+    }
+
+    private func updateNowPlaying() {
+        updateOrder()
+        let commands = MPRemoteCommandCenter.shared()
+        let wrap = repeatMode == "all" && queue.count > 1
+        commands.nextTrackCommand.isEnabled = selected != nil && (entriesRemaining > 1 || linkCursor != nil || wrap)
+        commands.previousTrackCommand.isEnabled = selected != nil && ((shuffle ? randomOrder.position : index) > 0 || wrap)
+        commands.changePlaybackPositionCommand.isEnabled = selected.map { duration($0) > 0 } ?? false
         if let entry = selected {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            var info: [String: Any] = [
                 MPMediaItemPropertyTitle: entry.title, MPMediaItemPropertyArtist: entry.artist,
                 MPMediaItemPropertyAlbumTitle: entry.album, MPMediaItemPropertyPlaybackDuration: duration(entry),
                 MPNowPlayingInfoPropertyElapsedPlaybackTime: position(entry),
                 MPNowPlayingInfoPropertyPlaybackRate: player.timeControlStatus == .playing ? speed : 0,
+                MPNowPlayingInfoPropertyPlaybackQueueIndex: shuffle ? randomOrder.position : index,
+                MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: speed,
             ]
-            persist()
+            info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         } else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         }
-        emitPlayback()
     }
 
     private func persist() {
+        lastCheckpoint = ProcessInfo.processInfo.systemUptime
         guard let entry = selected, entry.linkId == nil else { return }
-        let local = queue.filter { $0.linkId == nil }
-        let offset = queue.prefix(index).filter { $0.linkId == nil }.count
-        defaults.set(local.map(\.id), forKey: "echo.audioFiles.queue")
-        defaults.set(entry.id, forKey: "echo.audioFiles.selection")
-        defaults.set(offset, forKey: "echo.audioFiles.selectionIndex")
-        defaults.set(position(entry), forKey: "echo.audioFiles.position")
+        if savedQueueRevision != revision {
+            defaults.set(queue.filter { $0.linkId == nil }.map(\.id), forKey: "echo.audioFiles.queue")
+            savedQueueRevision = revision
+        }
+        if savedSelection != (revision, index) {
+            let offset = queue.prefix(index).filter { $0.linkId == nil }.count
+            defaults.set(entry.id, forKey: "echo.audioFiles.selection")
+            defaults.set(offset, forKey: "echo.audioFiles.selectionIndex")
+            savedSelection = (revision, index)
+        }
+        defaults.set(ended ? 0 : position(entry), forKey: "echo.audioFiles.position")
     }
 
     private func emitCatalog() { files.sink?(catalog.state()) }
@@ -847,12 +1035,22 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             "playing": player.timeControlStatus == .playing, "buffering": playingIntent && player.timeControlStatus != .playing && !ended,
             "ended": ended, "positionMs": entry.map { ms(position($0)) } ?? 0, "durationMs": entry.map { ms(duration($0)) } ?? 0,
             "speed": Double(speed), "hasNext": index + 1 < queue.count || linkCursor != nil || wraps, "hasPrevious": index > 0 || wraps,
-            "exclusive": false, "output": "system", "sleepTimerMinutes": sleepMinutes,
+            "exclusive": false, "output": "system", "sleepTimerMinutes": sleepMinutes, "nightcore": nightcore,
         ]
         if let entry {
             data["trackId"] = entry.id; data["title"] = entry.title; data["artist"] = entry.artist; data["album"] = entry.album
             data["linkTrackId"] = entry.linkId; data["linkSourceKey"] = entry.source
             data["hasArtwork"] = entry.hasArtwork
+            data["decoderName"] = "AVPlayer"
+            if let row = catalog.track(entry.id) {
+                data["sourceSampleRateHz"] = row.sampleRateHz
+                data["sourceMetadataReady"] = row.codec != nil
+                data["sourceMimeType"] = row.sourceMimeType
+                data["localTagsUpdated"] = true
+                data["tagTrackNumber"] = row.trackNumber ?? row.cueNumber
+                data["tagDiscNumber"] = row.discNumber
+                data["tagYear"] = row.year
+            }
         }
         if shuffle, entry != nil {
             let next = randomOrder.neighbor(1, wrap: wraps && linkCursor == nil)
@@ -877,14 +1075,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         }
         data["error"] = issue
         data.merge(dsp.wire(playing: player.timeControlStatus == .playing)) { _, new in new }
-        if let route = AVAudioSession.sharedInstance().currentRoute.outputs.first {
-            data["audioRouteName"] = route.portName
-            if !route.uid.isEmpty {
-                data["audioRouteKey"] = SHA256.hash(data: Data(route.uid.utf8)).prefix(16)
-                    .map { String(format: "%02x", $0) }.joined()
-            }
-            data["audioRouteKind"] = route.portType.rawValue
-        }
+        data.merge(routeInfo) { _, new in new }
         if player.timeControlStatus == .playing {
             let rate = AVAudioSession.sharedInstance().sampleRate
             if rate.isFinite, (8000...384000).contains(rate) { data["sampleRateHz"] = Int(rate) }
@@ -913,6 +1104,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
     }
 
     private func pickerPresenter() -> UIViewController? {
+        guard picking == nil, !fileActions.busy else { return nil }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .filter { $0.activationState == .foregroundActive }.flatMap { $0.windows }
         var presenter = windows.first(where: { $0.isKeyWindow })?.rootViewController
@@ -920,23 +1112,31 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         return presenter
     }
 
+    private func exportDocument(name: String, text: String, result: @escaping FlutterResult) {
+        guard let presenter = pickerPresenter() else { return result(error("iosAudioFilesPicker")) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let document = folder.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try text.write(to: document, atomically: true, encoding: .utf8)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return result(self.error("iosAudioFilesPicker"))
+        }
+        exportingPlaylist = folder
+        let picker = UIDocumentPickerViewController(forExporting: [document], asCopy: true)
+        picking = result
+        picker.delegate = self
+        presenter.present(picker, animated: true)
+    }
+
     private func openPlaylistPicker(_ result: @escaping FlutterResult, export id: String? = nil) {
         guard picking == nil, let presenter = pickerPresenter() else { return result(error("iosAudioFilesPicker")) }
         let picker: UIDocumentPickerViewController
         if let id {
             guard let (name, text) = catalog.exportPlaylist(id) else { return result(error("iosPlaylistChanged")) }
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:\n\r")).joined(separator: "_")
-            let document = folder.appendingPathComponent(safe + ".m3u8")
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try text.write(to: document, atomically: true, encoding: .utf8)
-            } catch {
-                try? FileManager.default.removeItem(at: folder)
-                return result(self.error("iosAudioFilesPicker"))
-            }
-            exportingPlaylist = folder
-            picker = UIDocumentPickerViewController(forExporting: [document], asCopy: true)
+            return exportDocument(name: safe + ".m3u8", text: text, result: result)
         } else {
             importingPlaylist = true
             let types = ["m3u8", "m3u"].compactMap { UTType(filenameExtension: $0) }
@@ -947,19 +1147,20 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         presenter.present(picker, animated: true)
     }
 
-    private func openPicker(_ result: @escaping FlutterResult, relinking track: IosMusicTrack? = nil,
+    private func openPicker(_ result: @escaping FlutterResult, folder: Bool = false, relinking track: IosMusicTrack? = nil,
                             attachingLyricsTo lyricTrack: IosMusicTrack? = nil) {
         guard picking == nil, let presenter = pickerPresenter() else { return result(error("iosAudioFilesPicker")) }
         let lyricTypes: [UTType] = [.plainText, .xml, .json] + IosLocalLyrics.extensions.sorted().compactMap {
             UTType(filenameExtension: $0) ?? UTType(filenameExtension: $0, conformingTo: .data)
         }
-        let extraTypes = ["cue", "tak", "ape", "wv", "tta", "bin"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
+        let extraTypes = (["cue"] + IosCueFiles.extraAudio).compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
         let types: [UTType] = lyricTrack != nil ? lyricTypes : track == nil ? [.audio] + extraTypes + lyricTypes : [.audio]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: track != nil)
-        picker.allowsMultipleSelection = track == nil && lyricTrack == nil
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: folder ? [.folder] : types, asCopy: false)
+        picker.allowsMultipleSelection = !folder && track == nil && lyricTrack == nil
         picker.delegate = self
         picking = result
         relinking = track
+        importingFolder = folder
         attachingLyrics = lyricTrack
         presenter.present(picker, animated: true)
     }
@@ -970,6 +1171,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
         relinking = nil
         attachingLyrics = nil
         importingPlaylist = false
+        importingFolder = false
         if let folder = exportingPlaylist { try? FileManager.default.removeItem(at: folder) }
         exportingPlaylist = nil
     }
@@ -1024,9 +1226,29 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
             return
         }
         let repair = relinking
+        let folder = importingFolder
+        let existing = folder ? catalog.tracks : []
+        importingFolder = false
         imports.async { [weak self] in
             let items: [IosMusicTrack]
-            if let repair {
+            if urls.count > IosFolderImport.selectionLimit {
+                DispatchQueue.main.async {
+                    self?.picking?(self?.error("iosImportLimit"))
+                    self?.picking = nil
+                }
+                return
+            } else if folder, let root = urls.first {
+                do {
+                    items = try IosCueFiles.importFolder(root, into: target, existing: existing)
+                } catch {
+                    let code = error as? IosFolderImport.Failure == .limit ? "iosImportLimit" : "iosAudioFilesImport"
+                    DispatchQueue.main.async {
+                        self?.picking?(self?.error(code))
+                        self?.picking = nil
+                    }
+                    return
+                }
+            } else if let repair {
                 items = urls.first.flatMap {
                     IosMusicCatalog.copyAudio($0, into: target, id: repair.id, title: repair.title)
                 }.map { [$0] } ?? []
@@ -1060,7 +1282,7 @@ final class LocalAudioFiles: NSObject, UIDocumentPickerDelegate {
                     self.catalog.append(items)
                 }
                 self.emitCatalog()
-                if items.isEmpty && !urls.isEmpty { self.picking?(self.error("iosAudioFilesImport")) }
+                if items.isEmpty && !urls.isEmpty && !folder { self.picking?(self.error("iosAudioFilesImport")) }
                 else { self.picking?(items.count) }
             }
         }

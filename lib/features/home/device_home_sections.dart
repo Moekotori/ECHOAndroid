@@ -3,15 +3,17 @@ import 'dart:async';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/colors.dart';
+import '../../design/cover_art.dart';
 import '../../l10n/localization.dart';
 import '../library/device_track.dart';
 import '../library/device_library_page.dart';
 import '../library/track_tile.dart';
 import '../player/player_controller.dart';
 import '../player/player_selector.dart';
-import '../../design/cover_art.dart';
 import 'home_section.dart';
 import 'section_header.dart';
+import 'spring_recent_shelf.dart';
 
 class DeviceHomeSections extends StatefulWidget {
   const DeviceHomeSections({
@@ -114,6 +116,56 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final player = PlayerScope.read(context);
+    final spring = EchoColors.of(context).springChime;
+
+    Widget songs(
+      HomeSection section,
+      List<LocalMusicTrack> rows, {
+      required bool shelf,
+    }) {
+      final playlist = rows.map(displayDeviceTrack).toList();
+      void play(int index) => player.play(
+        playlist[index],
+        queue: playlist,
+        startIndex: index,
+        continuation: rows.length < 10
+            ? null
+            : {'kind': section.name, 'cursor': 1, 'skip': rows.length},
+      );
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeader(
+            title: section.label(l10n),
+            action: l10n.all,
+            onAction: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DeviceLibraryPage(
+                  library: widget.library,
+                  initialKind: LocalCollectionKind.values.byName(section.name),
+                ),
+              ),
+            ),
+          ),
+          if (shelf && playlist.length > 1)
+            SpringRecentShelf(tracks: playlist, onPlay: play)
+          else
+            for (final (index, track) in playlist.take(5).indexed)
+              PlayerSelector<bool?>(
+                player: player,
+                select: (p) => p.track == track ? p.playing : null,
+                builder: (_, playing) => TrackTile(
+                  track: track,
+                  isCurrent: playing != null,
+                  playing: playing == true,
+                  onTap: () => play(index),
+                ),
+              ),
+        ],
+      );
+    }
+
     return FutureBuilder(
       future: _feed,
       builder: (context, snapshot) {
@@ -130,47 +182,15 @@ class _DeviceHomeSectionsState extends State<DeviceHomeSections> {
         final sections = <HomeSection, Widget>{
           for (final section in HomeSection.device.skip(1))
             if (feed.tracks[section.name] case final rows? when rows.isNotEmpty)
-              section: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SectionHeader(
-                    title: section.label(l10n),
-                    action: l10n.all,
-                    onAction: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => DeviceLibraryPage(
-                          library: widget.library,
-                          initialKind: LocalCollectionKind.values.byName(
-                            section.name,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  for (final (index, track)
-                      in rows.take(5).map(displayDeviceTrack).indexed)
-                    PlayerSelector<bool?>(
-                      player: player,
-                      select: (p) => p.track == track ? p.playing : null,
-                      builder: (_, playing) => TrackTile(
-                        track: track,
-                        isCurrent: playing != null,
-                        playing: playing == true,
-                        onTap: () => player.play(
-                          track,
-                          queue: rows.map(displayDeviceTrack).toList(),
-                          startIndex: index,
-                          continuation: rows.length < 10
-                              ? null
-                              : {
-                                  'kind': section.name,
-                                  'cursor': 1,
-                                  'skip': rows.length,
-                                },
-                        ),
-                      ),
-                    ),
-                ],
+              section: songs(
+                section,
+                rows,
+                shelf:
+                    spring &&
+                    (section == HomeSection.recent ||
+                        section == HomeSection.added &&
+                            (feed.tracks[HomeSection.recent.name]?.isEmpty ??
+                                true)),
               ),
           if (feed.pinned.isNotEmpty)
             HomeSection.playlists: Column(

@@ -13,6 +13,8 @@ import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/theme_presets.dart';
 import '../features/library/library_overview_source.dart';
+import '../features/library/ios_library_model.dart';
+import '../features/library/ios_open_audio.dart';
 import '../features/broadcast/recommended_stations.dart';
 import '../features/broadcast/station_artwork.dart';
 import '../features/backdrop/app_background.dart';
@@ -61,6 +63,10 @@ import '../preview/sample_library_overview.dart';
 import '../preview/sample_link_directory.dart';
 import '../preview/sample_pc_dsp.dart';
 import '../features/lyrics/device_lyrics.dart';
+import '../features/lyrics/automatic_lyrics.dart';
+import '../features/library/library_care.dart';
+import '../features/library/playlist_subscription_sync.dart';
+import '../features/library/subscription_feeds.dart';
 import '../features/lyrics/ios_local_lyrics.dart';
 import '../features/lyrics/formats/lyrics_parser.dart';
 import '../features/lyrics/track_network_lyrics.dart';
@@ -97,6 +103,7 @@ class EchoApp extends StatefulWidget {
     this.backgroundFiles,
     this.launchIntro = false,
     this.legacyScanDuration,
+    this.playback,
   });
 
   final bool preview;
@@ -104,6 +111,7 @@ class EchoApp extends StatefulWidget {
   /// 冷启动开场（[LaunchIntro]）。正式入口打开；样例模式在 `ECHO_PAGE=launch` 时出现。
   final bool launchIntro;
   final int? legacyScanDuration;
+  final LocalPlayback? playback;
 
   /// 启动时从存档读出的设置；不传时只在内存里保存（测试、预览）。
   final SettingsController? settings;
@@ -127,6 +135,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       : null;
   late final _remote = RemoteController(
     pcOutputOnly: _iosRemote && _playback == null,
+    defaultPhonePresence: !_iosRemote,
   );
   final _navigator = GlobalKey<NavigatorState>();
   final _linkOpen = ValueNotifier<int>(0);
@@ -138,11 +147,12 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     files: widget.backgroundFiles ?? MemoryBackgroundFiles(),
     pick: widget.preview || kIsWeb
         ? pickSampleBackground
-        : defaultTargetPlatform == TargetPlatform.android
+        : defaultTargetPlatform == TargetPlatform.android || _iosRemote
         ? const LocalLibraryFiles().pickBackgroundImage
         : null,
   );
   StreamSubscription<String>? _pairingLinks;
+  StreamSubscription<({String id, int count})>? _incomingAudio;
   StreamSubscription<LocalScanSnapshot>? _coverScans;
   CompanionSession? _rememberedSession;
   bool _pairingPrompt = false;
@@ -168,6 +178,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       null => null,
     },
   };
+  StreamSubscription<String>? _careWrites;
+  AutomaticLyrics? _autoLyrics;
+  PlaylistSubscriptionSync? _subscriptions;
   late final _deviceLyrics = _deviceLibrary == null
       ? null
       : DeviceLyrics(
@@ -184,7 +197,10 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
   late final _trackNetworkLyrics = TrackNetworkLyrics(
     android: defaultTargetPlatform == TargetPlatform.android,
   );
-  late final _playback = widget.preview ? null : LocalPlayback.device;
+  late final _playback = widget.preview ? null : widget.playback ?? LocalPlayback.device;
+  late final _iosLibrary = _iosRemote && _playback != null
+      ? IosLibraryModel(const IosAudioFiles())
+      : null;
   late final _usbVolumeKeys =
       !widget.preview &&
           !kIsWeb &&
@@ -198,14 +214,14 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
           await const IosAudioFiles().lyricsDocuments(id),
         );
         final chosen = documents.selected;
-        return iosSharedLyrics(
+        return iosSharedLyrics(documents.adjusted(
           chosen.isNotEmpty
               ? chosen
               : documents.local(
                   sidecarFirst:
                       _settings.text('lyricsPriority') == '同名 .lrc 文件',
                 ),
-        );
+        ));
       } on Exception {
         return null;
       }
@@ -222,7 +238,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     player: _player,
     runtime: widget.preview ? null : PluginRuntime.device,
     store: widget.pluginStore,
-    deviceHome: _deviceLibrary != null,
+    deviceHome: _deviceLibrary != null || _iosLibrary != null,
   );
 
   ThemeData _lightTheme = echoTheme(Brightness.light);
@@ -429,7 +445,13 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    if (_deviceLibrary != null && _playback != null) _phonePresence.start();
+    if (_nativeLink && _playback != null) _phonePresence.start();
+    if (_iosLibrary case final ios?) {
+      _incomingAudio = ios.files.incomingDocuments.listen(
+        (batch) => unawaited(confirmIosAudio(_navigator, ios, _player, batch)),
+        onError: (Object _) {},
+      );
+    }
     if (_nativeLink) _remote.addListener(_rememberLinkSession);
     _remote.addListener(_syncCastOutput);
     if (_deviceLibrary case final library?) {
@@ -438,6 +460,8 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
         CoverImage.retryAfterScan,
         onError: (Object _) {},
       );
+    }
+    if (_deviceLibrary != null || (_iosRemote && _playback != null)) {
       _pairingLinks = EchoLinkPlatform.pairingLinks.listen(
         (address) => unawaited(_confirmPairingLink(address)),
         onError: (Object _) {},
@@ -502,31 +526,48 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
             : null,
       );
     }
+    if (_playback != null) {
+      _settings.addListener(_syncAudioMixing);
+      _settings.addListener(_syncAudioRoute);
+      _syncAudioMixing();
+      _syncAudioRoute();
+      unawaited(
+        loadLyricsFont().then((family) {
+          if (mounted && family != null && _settings.importedLyricsFont == null) {
+            _settings.setImportedLyricsFont(family);
+          }
+        }),
+      );
+    }
     if (_playback != null && !_iosRemote) {
       if (!widget.preview && AppUpdates.isAndroid) {
         _androidAudio = AndroidAudioBinding(_settings);
-        unawaited(
-          loadLyricsFont().then((family) {
-            if (mounted &&
-                family != null &&
-                _settings.importedLyricsFont == null) {
-              _settings.setImportedLyricsFont(family);
-            }
-          }),
-        );
       }
-      _settings.addListener(_syncAudioMixing);
-      _settings.addListener(_syncAudioRoute);
       _settings.addListener(_syncUsbAutoRequest);
       _settings.addListener(_syncDsdMode);
       _settings.addListener(_syncPcmUpsampling);
       _settings.addListener(_syncTrackTransitions);
-      _syncAudioMixing();
-      _syncAudioRoute();
       _syncUsbAutoRequest();
       _syncDsdMode();
       _syncPcmUpsampling();
       _syncTrackTransitions();
+      if (_deviceLibrary != null &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        _subscriptions = PlaylistSubscriptionSync(
+          SubscriptionFeeds(_remote, _plugins),
+        )..start(_autoScanInForeground);
+        _careWrites = LibraryCare.writes.stream.listen((id) {
+          _deviceLyrics?.invalidate(id);
+          _player.refreshLyrics(id);
+        });
+        _autoLyrics = AutomaticLyrics(
+          _player,
+          _settings,
+          _deviceLibrary,
+          _originalLyricsFor,
+        )..start();
+      }
       _playbackLyrics = PlaybackLyricsSync(_player, _settings, _lyricsFor)
         ..start(background: !_autoScanInForeground);
       if (HomeScreenWidgets.supported) {
@@ -537,6 +578,10 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
           lyrics: _lyricsFor,
           remoteLyrics: (trackId) async {
             final session = _remote.companion;
+            final media = _remote.playingMedia;
+            if (media != null && media.canReadLyrics && media.paired) {
+              return pcLyricsFromResponse(await media.lyrics());
+            }
             return session == null ? [] : await loadPcLyrics(session, trackId);
           },
         )..start();
@@ -753,6 +798,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
 
   /// 切到后台时立即写出还没保存的设置，免得进程被系统回收时丢掉最后一次改动。
   @override
+  void didHaveMemoryPressure() => CoverImage.clearCachedBytes();
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _autoScanInForeground = true;
@@ -768,16 +816,19 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       final share = _remote.companion?.phoneLibrary;
       if (share != null) unawaited(share.stop());
     }
+    _subscriptions?.setForeground(_autoScanInForeground);
     _plugins.setForeground(state == AppLifecycleState.resumed);
     _remote.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) _restoreLink();
     if (state != AppLifecycleState.inactive) {
       _playbackLyrics?.setBackground(state != AppLifecycleState.resumed);
     }
-    if (state == AppLifecycleState.resumed) _dsp?.retry();
-    if (state == AppLifecycleState.resumed && !_iosRemote) {
+    if (state == AppLifecycleState.resumed) {
+      _dsp?.retry();
       _syncAudioMixing();
       _syncAudioRoute();
+    }
+    if (state == AppLifecycleState.resumed && !_iosRemote) {
       _syncUsbAutoRequest();
       _syncDsdMode();
       _syncPcmUpsampling();
@@ -795,7 +846,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    if (_deviceLibrary != null && _playback != null) _phonePresence.dispose();
+    unawaited(_incomingAudio?.cancel());
+    _iosLibrary?.dispose();
+    if (_nativeLink && _playback != null) _phonePresence.dispose();
     unawaited(_coverScans?.cancel());
     if (_pairingLinks case final subscription?) {
       unawaited(subscription.cancel());
@@ -812,6 +865,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     _dsp?.dispose();
     _androidAudio?.dispose();
     _homeWidgets?.dispose();
+    _careWrites?.cancel();
+    _subscriptions?.dispose();
+    _autoLyrics?.dispose();
     _playbackLyrics?.dispose();
     if (_playback != null) _player.removeListener(_syncSoundProfile);
     _settings.removeListener(_syncAudioMixing);
@@ -980,7 +1036,10 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
     _player.refreshLyrics(id);
   }
 
-  Future<List<LyricLine>> _lyricsFor(Track track) async {
+  Future<List<LyricLine>> _lyricsFor(Track track) async =>
+      _autoLyrics?.forTrack(track) ?? await _originalLyricsFor(track);
+
+  Future<List<LyricLine>> _originalLyricsFor(Track track) async {
     if (widget.preview) {
       return PcPreviewSongs.lyricsFor(track.id) ?? sampleLyrics;
     }
@@ -1077,7 +1136,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
         documents = IosLocalLyrics(await files.lyricsDocuments(track.id));
         if (!current()) return const [];
         final selected = documents.selected;
-        if (selected.isNotEmpty) return selected;
+        if (selected.isNotEmpty) return documents.adjusted(selected);
       } on Exception {
         if (!current()) return const [];
       }
@@ -1086,9 +1145,12 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
 
       if (priority == '网络歌词') {
         final online = await networkFallback();
-        return online.isNotEmpty ? online : local();
+        if (!current()) return const [];
+        final lines = online.isNotEmpty ? online : await local();
+        return documents?.adjusted(lines) ?? lines;
       }
-      return withFallback(local, current);
+      final lines = await withFallback(local, current);
+      return documents?.adjusted(lines) ?? lines;
     }
     if (track.id.startsWith('cloud:') || track.id.startsWith('incoming:')) {
       bool current() => _player.nativeState.trackId == track.id;
@@ -1196,6 +1258,8 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                                     ? const NfcMusic()
                                     : null,
                                 child: KeyboardDismiss(
+                                child: IosLibraryScope(
+                                  notifier: _iosLibrary,
                                   child: LibraryOverviewScope(
                                     source: _libraryOverview,
                                     child: UsbVolumeHud(
@@ -1217,6 +1281,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                                         ),
                                       ),
                                     ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1231,7 +1296,10 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                                 _remote.remoteMode && _remote.canUseRemoteMode,
                             controller: _remote,
                             directory: _linkDirectory,
-                            child: child!,
+                            child: SubscriptionScope(
+                              sync: _subscriptions,
+                              child: child!,
+                            ),
                           ),
                         ),
                       ),
@@ -1253,7 +1321,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
               remote: _remote,
               openLink: _linkOpen,
               initialTab: !widget.preview
-                  ? (_iosRemote ? 2 : 0)
+                  ? (_remote.pcOutputOnly ? 2 : 0)
                   : switch (const String.fromEnvironment('ECHO_PAGE')) {
                       'cloud' || 'navidrome' => 2,
                       'headphone' ||
@@ -1310,7 +1378,7 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                   : const [CastTarget.local],
               lanCast: _castOutputs,
               lyrics: _lyricsFor,
-              onLyricsChanged: _deviceLyrics == null
+              onLyricsChanged: _deviceLyrics == null && _iosLibrary == null
                   ? null
                   : _refreshTrackLyrics,
               onIosLyricsChanged: _iosRemote ? _refreshTrackLyrics : null,

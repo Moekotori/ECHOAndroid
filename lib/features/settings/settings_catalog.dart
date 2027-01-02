@@ -6,6 +6,7 @@ import '../library/hidden_tracks_page.dart';
 import '../library/directory_playlists_page.dart';
 import '../library/device_scan_rules.dart';
 import '../library/library_overview_source.dart';
+import '../library/ios_import_actions.dart';
 import '../connect/hub/hub_sheets.dart' show pairManually;
 import '../connect/connected_device.dart';
 import 'package:echo_link/echo_link.dart';
@@ -13,6 +14,7 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/localization.dart';
+import '../licenses/license_catalog.dart' show echoMobileSourceUrl;
 import '../lyrics/jizura/jizura_options.dart';
 import '../lyrics/lyrics_appearance.dart';
 import '../lyrics/lyrics_font.dart';
@@ -671,7 +673,11 @@ SettingNotice _effectsNotice(AppLocalizations l10n) => SettingNotice(
 
 bool settingPageAvailable(String id) =>
     supportsAndroidAudioControls ||
-    !const {'usbAdvanced', 'soundPresets', 'upsampling'}.contains(id);
+    !const {
+      'usbAdvanced', 'soundPresets', 'upsampling', 'plugins', 'backup',
+      'pluginAppearance', 'pluginLyricsAppearance', 'scrobble', 'diagnostics',
+      'aiLyrics',
+    }.contains(id);
 
 Iterable<SettingPage> _settingPages(AppLocalizations l10n) =>
     _allSettingPages(l10n).where((page) => settingPageAvailable(page.id));
@@ -707,15 +713,15 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             ),
         ],
       ),
-      if (supportsAndroidAudioControls)
-        SettingSection(
-          title: l10n.audioInterruptionsGroup,
-          rows: [
-            ToggleSetting(
-              'mixWithOtherApps',
-              label: l10n.mixWithOtherApps,
-              sub: l10n.mixWithOtherAppsDetail,
-            ),
+      SettingSection(
+        title: l10n.audioInterruptionsGroup,
+        rows: [
+          ToggleSetting(
+            'mixWithOtherApps',
+            label: l10n.mixWithOtherApps,
+            sub: l10n.mixWithOtherAppsDetail,
+          ),
+          if (supportsAndroidAudioControls) ...[
             ChoiceSetting(
               'audioInterruptionPolicy',
               label: l10n.audioInterruption,
@@ -728,7 +734,8 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
               sub: l10n.pauseOnMuteDetail,
             ),
           ],
-        ),
+        ],
+      ),
       if (supportsAndroidAudioControls)
         SettingSection(
           title: 'USB',
@@ -770,18 +777,17 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
               ),
           ],
         ),
-      if (supportsAndroidAudioControls)
-        SettingSection(
-          title: l10n.headphones,
-          rows: [
-            ToggleSetting('pauseOnUnplug', label: l10n.pauseOnUnplug),
-            ToggleSetting(
-              'resumeOnReconnect',
-              label: l10n.resumeOnReconnect,
-              dim: (s) => !s.flag('pauseOnUnplug'),
-            ),
-          ],
-        ),
+      SettingSection(
+        title: l10n.headphones,
+        rows: [
+          ToggleSetting('pauseOnUnplug', label: l10n.pauseOnUnplug),
+          ToggleSetting(
+            'resumeOnReconnect',
+            label: l10n.resumeOnReconnect,
+            dim: (s) => !s.flag('pauseOnUnplug'),
+          ),
+        ],
+      ),
     ],
   ),
   SettingPage(
@@ -1252,7 +1258,7 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
         ),
       SettingSection(
         rows: [
-          shuffleRuleSetting(l10n),
+          if (supportsAndroidAudioControls) shuffleRuleSetting(l10n),
           ToggleSetting('haptics', label: l10n.haptics),
           ToggleSetting(
             'swipeTrackHaptics',
@@ -1289,6 +1295,18 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             label: l10n.onlineLyrics,
             sub: l10n.onlineLyricsDetail,
           ),
+          if (AppUpdates.isAndroid)
+            SubPageSetting(
+              'aiLyrics',
+              label: l10n.aiLyrics,
+              icon: Icons.auto_awesome_outlined,
+              status: (s) => (
+                'NLA v3',
+                s.flag('aiLyricsTiming') ||
+                    s.flag('aiLyricsCalibrate') ||
+                    s.flag('aiLyricsMatch'),
+              ),
+            ),
           ChoiceSetting(
             'lyricsPriority',
             label: l10n.lyricsPriority,
@@ -1300,15 +1318,16 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
         title: l10n.nowPlayingPage,
         footer: l10n.lyricsAppearanceDetail,
         rows: [
-          SubPageSetting(
-            'pluginLyricsAppearance',
-            label: l10n.pluginLyricsAppearance,
-            icon: Icons.extension_outlined,
-            status: (_) => ('', false),
-          ),
+          if (!isIosAudioHost)
+            SubPageSetting(
+              'pluginLyricsAppearance',
+              label: l10n.pluginLyricsAppearance,
+              icon: Icons.extension_outlined,
+              status: (_) => ('', false),
+            ),
           lyricsStylePageSetting(l10n),
           jizuraPageSetting(l10n),
-          if (AppUpdates.isAndroid)
+          if (AppUpdates.isAndroid || isIosAudioHost)
             ActionSetting(
               label: l10n.lyricsFont,
               button: l10n.lyricsFontImport,
@@ -1331,10 +1350,12 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             sub: l10n.estimateWordTimingDetail,
             visible: (s) => s.flag('wordHighlight'),
           ),
+          ToggleSetting('lyricsPronunciation', label: l10n.lyricsPronunciation),
           ToggleSetting(
             'highlightRomanization',
             label: l10n.highlightRomanization,
-            visible: (s) => s.flag('wordHighlight'),
+            visible: (s) => s.flag('wordHighlight') &&
+                (s.flag('lyricsPronunciation') || s.flag('translation')),
           ),
           ToggleSetting('translation', label: l10n.translation),
         ],
@@ -1394,7 +1415,31 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
     title: l10n.library,
     icon: Icons.library_music_outlined,
     summary: _none,
-    sections: [
+    sections: isIosAudioHost ? [
+      SettingSection(
+        title: l10n.iosLocalFiles,
+        footer: l10n.iosFilesDetail,
+        rows: [
+          OpenSetting(
+            label: l10n.iosImportAudio,
+            icon: Icons.file_open_outlined,
+            run: (context) => importIosMusic(context),
+          ),
+          OpenSetting(
+            label: l10n.iosImportFolder,
+            icon: Icons.folder_open_rounded,
+            run: (context) => importIosMusic(context, folder: true),
+          ),
+        ],
+      ),
+      SettingSection(
+        rows: [
+          ToggleSetting('openSongsOnLaunch', label: l10n.openSongsOnLaunch),
+          ToggleSetting('showTrackDuration', label: l10n.showTrackDuration),
+          ToggleSetting('showTrackSize', label: l10n.showTrackSize),
+        ],
+      ),
+    ] : [
       SettingSection(
         plain: true,
         rows: [LibraryOverviewSetting(label: l10n.rescan)],
@@ -1571,12 +1616,13 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
                 ? (l10n.backgroundOff, false)
                 : (l10n.backgroundOnShort, true),
           ),
-          SubPageSetting(
-            'pluginAppearance',
-            label: l10n.pluginAppearance,
-            icon: Icons.palette_outlined,
-            status: (_) => ('', false),
-          ),
+          if (!isIosAudioHost)
+            SubPageSetting(
+              'pluginAppearance',
+              label: l10n.pluginAppearance,
+              icon: Icons.palette_outlined,
+              status: (_) => ('', false),
+            ),
         ],
       ),
       SettingSection(
@@ -1665,10 +1711,7 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
       SettingSection(
         footer: l10n.echoProMobileDescription,
         rows: [
-          InfoSetting(
-            label: l10n.echoProPurchaseChannel,
-            value: (_, _) => l10n.echoProPurchasePending,
-          ),
+          WebLinkSetting(label: l10n.licenseSource, url: echoMobileSourceUrl),
         ],
       ),
     ],
@@ -1723,6 +1766,15 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
             ),
           ],
         ),
+      SettingSection(
+        footer: l10n.feedbackGuidance,
+        rows: [
+          WebLinkSetting(
+            label: l10n.reportIssue,
+            url: '$echoMobileSourceUrl/issues',
+          ),
+        ],
+      ),
       SettingSection(
         footer: '© 2026 $echoDeveloper',
         centerFooter: true,

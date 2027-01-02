@@ -1,15 +1,13 @@
 import 'package:echo_platform/echo_platform.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../design/cover_art.dart';
-import '../../design/sheet_frame.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../cloud/cloud_connection_sheet.dart';
 import '../navidrome/navidrome_actions.dart';
 import '../player/player_controller.dart';
 import 'device_playlist_actions.dart';
-import 'playlist_picker.dart';
+import 'ios_playlist_picker.dart';
 
 /// Keep the song and account fixed while the destination sheet is open.
 Future<void> addPlayingTrack(
@@ -60,62 +58,7 @@ Future<void> addPlayingTrack(
       return;
     }
     if (ios != null) {
-      final data = await ios.catalog();
-      final rows = (data['tracks'] as List? ?? const []).whereType<Map>();
-      if (!context.mounted ||
-          !rows.any((row) => row['id'] == id && row['available'] != false)) {
-        return unavailable();
-      }
-      final lists = (data['playlists'] as List? ?? const []).whereType<Map>();
-      List<String> ids(Map row) => (row['trackIds'] as List).cast<String>();
-      final choice = await showEchoSheet<PlaylistDestination>(
-        context,
-        builder: (_) => PlaylistPicker.paged(
-          pending: 1,
-          local: true,
-          nameLimit: 100,
-          page: (query, offset) async => (
-            rows: [
-              for (final row in lists)
-                if ((row['name'] as String).toLowerCase().contains(
-                  query.toLowerCase(),
-                ))
-                  PlaylistTarget(
-                    id: row['id'] as String,
-                    title: row['name'] as String,
-                    count: ids(row).length,
-                    contains: ids(row).contains(id) ? 1 : 0,
-                    covers: [
-                      for (final key in ids(row).take(4))
-                        CoverArt(key.hashCode, localTrackId: key),
-                    ],
-                  ),
-            ],
-            nextOffset: null,
-          ),
-        ),
-      );
-      if (!context.mounted || choice == null) return;
-      final target = lists.where((row) => row['id'] == choice.id).firstOrNull;
-      if (choice.id != null && target == null) return unavailable();
-      final before = target == null ? null : ids(target);
-      if ((before?.length ?? 0) >= 10000) {
-        showEchoToast(context, l.playlistTooLarge);
-        return;
-      }
-      final saved = await ios.replacePlaylist(
-        id: choice.id,
-        name: choice.newName,
-        expectedName: target?['name'] as String?,
-        expectedIds: before,
-        trackIds: [...?before, id],
-      );
-      if (context.mounted) {
-        showEchoToast(
-          context,
-          saved == null ? l.libraryActionFailed : l.playlistAddedCount(1),
-        );
-      }
+      await chooseIosPlaylist(context, ios, [id]);
       return;
     }
     if (id.startsWith('file:') ||

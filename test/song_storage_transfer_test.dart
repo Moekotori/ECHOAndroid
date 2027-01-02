@@ -15,6 +15,112 @@ const _offer = {
 };
 
 void main() {
+  test('one upload at a time and ended receiver cannot send files', () async {
+    var uploads = 0;
+    final storage = _Storage(
+      (_, _, _, _) async => throw StateError('unexpected download'),
+    );
+    final session = await _pc(storage, (request) async {
+      if (request.uri.path.endsWith('/session')) {
+        return _json(request, {'id': 'session'});
+      }
+      expect(request.uri.path.endsWith('/upload'), isTrue);
+      uploads++;
+      await request.drain<void>();
+      return _json(request, {'saved': true});
+    });
+    final transfer = await session.transfers.open('Phone');
+    final sending = session.transfers.uploadTrack(
+      'test-song',
+      session: transfer,
+    );
+    await expectLater(
+      session.transfers.uploadTrack('test-song'),
+      throwsA(isA<LinkException>()),
+    );
+    await sending;
+    await transfer.end();
+    await expectLater(
+      session.transfers.uploadTrack('test-song', session: transfer),
+      throwsA(isA<LinkException>()),
+    );
+    expect(uploads, 1);
+    expect(storage.source.closed, isTrue);
+  });
+
+  for (final cancelled in [false, true]) {
+    test(
+      cancelled
+          ? 'withdrawn offer is never opened'
+          : 'lost ack is reconciled without replay',
+      () async {
+        var saved = 0, downloads = 0, acks = 0;
+        final storage = _Storage((name, size, bytes, cancelled) async {
+          expect(bytes, _bytes);
+          saved++;
+          return LinkSavedSong(name, size, 'file');
+        });
+        final session = await _pc(storage, (request) async {
+          switch (request.uri.pathSegments.last) {
+            case 'session':
+              if (request.method == 'POST') {
+                return _json(request, {'id': 'session'});
+              }
+              return _json(request, {
+                'items': [
+                  {
+                    ..._offer,
+                    'state': cancelled
+                        ? 'cancelled'
+                        : acks == 0
+                        ? 'queued'
+                        : 'completed',
+                  },
+                ],
+              });
+            case 'file':
+              downloads++;
+              request.response.contentLength = _bytes.length;
+              request.response.add(_bytes);
+              return request.response.close();
+            case 'ack':
+              expect(saved, 1);
+              acks++;
+              await request.drain<void>();
+              request.response.statusCode = 503;
+              return _json(request, {
+                'error': {'code': 'unavailable'},
+              });
+            default:
+              throw StateError('Unexpected request');
+          }
+        });
+        final receiver = await session.transfers.open(
+          'Phone',
+          receiveReady: true,
+        );
+        final result = receiver.receiveToPhone(
+          LinkTransferItem.fromJson(_offer),
+        );
+        if (cancelled) {
+          await expectLater(
+            result,
+            throwsA(
+              isA<LinkException>().having(
+                (e) => e.code,
+                'code',
+                'transferChanged',
+              ),
+            ),
+          );
+        } else {
+          expect((await result).acknowledged, isTrue);
+        }
+        expect([downloads, saved, acks], cancelled ? [0, 0, 0] : [1, 1, 1]);
+      },
+    );
+  }
+
   test('ending a receiver aborts an in-flight poll', () async {
     final polling = Completer<void>();
     final ended = Completer<void>();

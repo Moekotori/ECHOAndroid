@@ -47,6 +47,12 @@ void main() {
                   'title': zone == '2' ? '潮汐' : '白夜',
                   'artist': '七月海岸',
                   'album': '海岸线',
+                  if (zone == '2') ...{
+                    'codec': 'flac',
+                    'sampleRate': 44100,
+                    'bitDepth': 16,
+                    'bitrate': 889000,
+                  },
                 },
               },
             }),
@@ -77,12 +83,15 @@ void main() {
     await tester.tap(find.text('播放区 2'));
     await tester.pumpAndSettle();
     expect(find.text('潮汐'), findsOneWidget);
+    expect(find.text('FLAC · 16 bit · 44.1 kHz · 889 kbps'), findsOneWidget);
+    expect(find.text('电脑插件'), findsNothing);
     expect(find.text('白夜'), findsNothing);
     remote.setVolume(.45);
     await tester.pumpAndSettle();
     expect(writes, ['2']);
     await tester.tap(find.text('播放区 1'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('kbps'), findsNothing);
     expect(find.text('白夜'), findsOneWidget);
   });
 }

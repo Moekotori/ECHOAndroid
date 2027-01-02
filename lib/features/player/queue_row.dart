@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/eq_bars.dart';
@@ -108,6 +110,17 @@ class QueueRow extends StatelessWidget {
                 ],
               ),
             ),
+            if (current &&
+                c.springChime &&
+                MediaQuery.sizeOf(context).width >= 360)
+              const SpringArt(
+                'humming',
+                width: 54,
+                height: 34,
+                fit: BoxFit.cover,
+                alignment: Alignment.centerRight,
+                decodeWidth: 280,
+              ),
             if (duration case final duration?)
               Padding(
                 padding: const EdgeInsets.only(left: 10, right: 6),

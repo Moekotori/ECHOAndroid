@@ -21,7 +21,7 @@ let package = Package(
         .target(name: "echo_platform", dependencies: cueDependencies + [
             "EchoAudioDSP",
             .product(name: "FlutterFramework", package: "FlutterFramework")
-        ]),
+        ], resources: [.process("PrivacyInfo.xcprivacy")]),
         .testTarget(name: "echo_platformTests", dependencies: ["echo_platform"])
     ] + cueTargets,
     cxxLanguageStandard: .cxx17

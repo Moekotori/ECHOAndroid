@@ -1,5 +1,68 @@
 # Echo Link 全量兼容矩阵
 
+### 2027-01-02 · 歌词传送与歌单订阅
+
+| 方向与手机入口 | PC 实现与授权 | 兼容与结果 |
+| --- | --- | --- |
+| 手机 → PC，歌词管理 → [导出](lib/features/lyrics/lyrics_export_dialog.dart) → 电脑 | [Dart 上传](packages/echo_link/lib/src/transfers.dart)向 `POST /echo-link/v1/transfers/lyrics` 发送 UTF-8 文本，文件名用 `X-ECHO-Link-File-Name` 百分号编码。GPUI 的 `echo-bridge/src/echo_link/companion.rs` 检查当前播放器、配对 Bearer 和会话，`transfers.rs` 等待 PC 确认另存。 | 须有 `lyricsUpload: true` 且已配对可控制。直连、只读 Bridge 和旧 PC 不展示。限 1 MiB，扩展名为 .lrc、.ttml 或 .lyrics.json。PC 选路径后不覆盖已有文件。用户拒绝、超时、撤权或切换会话时不重发。只有收到已保存回执才提示成功。 |
+| PC → 手机，本机歌单 → [订阅](lib/features/library/playlist_subscription_page.dart) → 当前电脑 | 复用 [Dart 曲库接口](packages/echo_link/lib/src/catalog.dart)的 `GET /echo-link/peer/v1/catalog`。按现有会话的曲库访问授权先列歌单，再带 `parentKind=playlist`、`parentId` 分页读取歌曲。PC 的 `echo_link/peer.rs` 通过 `companion.rs` 传递 `parent.hasUnmatchedTracks`。 | 按电脑身份关联来源，连接或播放区改变会丢弃旧结果。只维护本机歌单，不向 PC 写回或下载音频。旧 PC 无缺失标记、存在不可用曲目、分页不全或本机无法唯一匹配时只追加。无版本号的来源后续同步需二次读到相同列表才允许移除，空 PC 列表保留原项。 |
+
+[Flutter 上传契约](test/lyrics_workflow_test.dart)与[分页及取消测试](test/library_care_test.dart)通过。Windows 同一份 `echo-bridge` 测试程序在独立测试目录运行，`lyrics_upload_is_separate_from_song_transfers` 和 `echo_link_pair_control_and_revoke_over_http` 通过，覆盖回环配对、拒绝未授权与错误类型、确认保存、同名不覆盖及缺失标记。Android 模拟器另验本地订阅事务。尚未用实体手机从桌面窗口接收歌词或订阅真实电脑歌单。
+
+### 2027-01-02 · 双向传歌、同步、投送和续听
+
+| 方向与手机入口 | GPUI 入口与授权 | 对齐行为和兼容范围 |
+| --- | --- | --- |
+| 手机 ↔ PC，[传歌页](lib/features/connect/link_transfers_page.dart)和曲目菜单 | `companion.rs` 与 `transfers/phone.rs` 的 `v1/transfers/{download,upload,session,file,ack,cancel}`。播放器会话，遵守 `songTransfers`，上传由电脑确认，接收绑定设备和会话 | 一次只发送一首本机歌曲。接收前及续租时核对文件，支持单项取消。落盘后回执丢失只查询同一文件的完成记录，未确认时明确提示，保留文件。 |
+| Android、iOS ↔ PC，收藏和歌单 | `sync.rs` 的 `v1/library/sync2/state`、`replace`，需要原生配对和 `collectionSync=2` | [共用回执检查](lib/features/connect/collection_receipt.dart)在写入手机前核对 PC 实际版本，发现冲突停止。旧 PC 无版本回执时核对保留状态或按顺序逐项核对。两端写入分别提交，未实现跨设备事务回滚。 |
+| 手机 → PC，[本机选歌](lib/features/connect/link_song_actions.dart)和[当前播放投送](lib/features/connect/phone_handoff.dart) | `v1/phone-library`、`v1/playback/command` 的 `playRemoteStream`、`queueReplaceRemote`。原生客户端需注册共享音源，由 PC 核对来源和授权 | iOS 支持从已导入文件选歌。新增 `guardedPhoneHandoff` 时带上目标区快照并核对回执，旧 PC 保留原请求。当前播放交接等到 PC 实际进入播放状态才按原队列项暂停手机。 |
+| PC → 手机 → PC，[首页](lib/features/home/home_page.dart)和[互联设备](lib/features/connect/hub/link_hub_services.dart) | `v1/playback/command`、播放区 status、queue、stream，按 `guardedQueueHandoff` 和 `guardedHandoffPause` 使用。个人状态 `v1/personal-state` 需要原生配对 | [续听](lib/features/connect/playback_continuation.dart)核对队列项、播放实例和输出选择。当前手机投出的队列可按本机 ID 和重复项位置接回，限同一共享会话、播放区和队列版本。PC 本地曲目走授权流。个人续听在本地匹配后回读目标区进度。 |
+
+短验使用已安装 Windows ECHO、隔离曲库和 Dart 客户端，确认静音 WAV 逐字节下载、收藏写回及版本回读、PC 主动播放事件、同一队列项定位与受保护暂停、重复队列第二项投送及本机 ID 映射。新 PC 投送保护通过 Rust 解析及 Flutter 契约测试。手机原生文件落盘、PC 接收弹窗、真机双向切换及实际出声仍需双端验收。
+
+### 2027-01-02 · 双向曲库、定位和筛选后点播
+
+| 方向与手机入口 | GPUI 入口与授权 | 行为与兼容 |
+| --- | --- | --- |
+| PC → 手机，[电脑曲库封面](lib/features/connect/pc_catalog_page.dart) | `echo_link/peer.rs` 的 `GET /echo-link/peer/v1/thumb`，沿用 Player 会话或只读 Bridge 的曲库读取授权。 | [缩略图](packages/echo_link/lib/src/catalog.dart)按封面、尺寸、曲目复用，最多两路并发。快速滚动推迟读取，最后一个读者离开才取消。无需升级 PC。[模拟请求测试](test/mobile_performance_test.dart)通过，真机滚动和弱网另验。 |
+| PC → 手机，[电脑曲库](lib/features/connect/pc_catalog_page.dart)搜索框的[筛选](lib/features/connect/pc_catalog_filters.dart) | `echo_link/peer.rs`、`peer/browse.rs` 的 `GET /echo-link/peer/v1/catalog` 和 `facets`。已有曲库读取权限，按 `supportsBrowse` 展示，含只读 Bridge。 | 读取年份、年代、流派、歌单及常听数量。可组合收藏、CUE、格式、采样率、位深、歌词、纯音乐、评分及附件，点已选条件切换排除。专辑可看收藏专辑，艺人可切至专辑艺人。专辑和艺人详情带 `details=1` 和当前语言，多碟专辑可按碟筛选。 |
+| PC → 手机，曲目、专辑及艺人列表的[定位行](lib/features/connect/pc_catalog_navigation.dart) | 同一曲库授权，`supportsLocate` 时用 `GET /echo-link/peer/v1/locate`，携带查询、排序、筛选及专辑艺人范围。 | 支持按当前歌曲、A–Z 和随机曲目定位。按返回的零基位置只读目标页，可向前翻页。定位不写播放队列。换设备、切区、查询改变或目标歌曲已变化时忽略过期结果。 |
+| 手机 → PC 点播或手机串流，[播放与续页](lib/features/connect/pc_catalog_playback.dart) | `echo_link/companion.rs`、`peer.rs`。可控 Player 同时声明 `catalogPlayback` 与 `catalogPlaybackFilters` 后接受 `POST /echo-link/v1/playback/command` 的 `playCatalog.filters`，沿用曲库公开筛选条件校验。 | 已安装旧版 PC 无新标志时，筛选点播使用命中曲目的有限队列，最多 1,024 首，预读受时间限制。无筛选时保留既有点播方式。手机续页保留筛选和重复曲目的歌单条目标识。只读设备不写 PC。 |
+| iPhone → PC，打开[共享手机曲库](packages/echo_platform/lib/src/ios_phone_library_host.dart)后在电脑浏览 | `echo_link/phone/catalog_client.rs` 调用 `GET /echo-link/phone/v1/library/catalog`。手机前台共享会话与 Bearer 授权。 | 歌单保持原顺序及重复项，只返回仍在曲库内的歌曲。曲目与收藏按支持的排序码先排序再分页。合辑按专辑艺人归组，目录响应不传文件路径、同步密钥或流令牌。 |
+
+Windows 安装版与 Dart 客户端在隔离库配对，三首静音 WAV 按格式筛选分别得到 WAV 3 首及 MP3 0 首，末曲位置 2，首字母 E 位置 0。随机定位、常听选项、收藏专辑查询、艺人和专辑详情均收到响应。新 Bridge 的 `catalog_playback_preserves_public_filters_only` 单测通过。安装版尚无新标志，未实测新版 PC 的筛选点播。手机侧验证见[曲库定位组件](test/link_pc_controls_test.dart)、[分页及新旧 PC 命令](test/paged_playback_test.dart)与 [iOS 共享回环](test/ios_phone_library_host_test.dart)。实体手机双向联动待验。
+
+当前 Flutter 工作区共 94 项相关短测通过，覆盖手机串流续页、新旧 PC 筛选点播、跨页定位及手机共享歌单。iOS 使用模拟原生曲库和本机 HTTP 回环，未运行 iOS 原生程序。
+
+### 2027-01-02 · 电脑本地输出（Beta，ECHO PC 未测试）
+
+| 方向与手机入口 | PC 入口、授权与兼容 | 验证 |
+| --- | --- | --- |
+| 手机 → PC，互联 → 设备 → [已配对电脑](lib/features/connect/hub/link_device_page.dart) → [电脑输出](lib/features/connect/pc_output_sheet.dart)。PC → 手机由播放状态及事件回显当前选择与设备名。 | GPUI `crates/echo-bridge/src/echo_link/{wire,outputs}.rs`，v2 配对 Player 声明 `outputControl: 1`。[会话](packages/echo_link/lib/src/outputs.dart)按播放区 `GET /echo-link/v2/outputs`，用返回的 `target` 和选项 `id` 向同一路径发送一次 PUT。支持自动、系统默认和本地设备。PC 重新核对设备、授权和输出目标。投送、HQPlayer 等非本地输出提示先切回本地。直连、旧协议、只读 Bridge 隐藏入口。 | [Flutter 短测](test/link_pc_output_test.dart)验证授权、分区、状态变化、设备消失及不重发。Windows 隔离 Core 的 `echo_link_native_output_selection` 使用本机 Audio Host 验证设备枚举、第二区选择、状态回读和拒绝过期目标。未验证实体手机遥控、实际出声或双端实时回显。 |
+
+### 2027-01-02 · PC 正在播放、歌词定位和歌单回显
+
+| 方向与手机入口 | PC 入口和授权 | 行为与兼容 |
+| --- | --- | --- |
+| PC → 手机，互联设备列表、[电脑详情](lib/features/connect/hub/link_device_page.dart)及[遥控播放条](lib/features/connect/remote_mini_player.dart) | GPUI `echo_link/wire.rs`、`artwork.rs`。配对 Player 按播放区读 `GET /echo-link/v2/artwork/current`。v1 从状态中的 `artworkUrl` 只取授权 ID，通过当前连接读 `/echo-link/peer/v1/thumb`。 | [会话媒体](packages/echo_link/lib/src/playing_media.dart)在同一播放实例复用封面，切歌、切区或断开时丢弃旧结果。缩略图有本地曲目 ID 时附带 `song`，由 PC 在授权过期后重新检查可见性。封面不可用时沿用占位图。详情同时显示专辑、下一首。 |
+| PC ↔ 手机，电脑详情 → 正在播放 → [歌词](lib/features/connect/pc_playing_lyrics.dart)，遥控时同步 Android 歌词组件 | `wire.rs` 的配对 Player 走 `GET /echo-link/v2/big-screen/lyrics?playbackId=…`。直连或缺少该路由的旧端凭数字曲目 ID 按曲库权限读 `/echo-link/peer/v1/lyrics`。 | 沿用 PC 已处理的 CUE 起点及时间偏移。进度跟随 PC 暂停、跳转及倍速。点行定位需有播放控制权限及当前播放实例 ID。过期实例拒绝定位，不将旧歌词套到新曲目。只读 Bridge 无遥控入口。 |
+| PC → 手机，[电脑曲库](lib/features/connect/pc_catalog_page.dart)的歌单、歌单内曲目、喜欢列表 | `wire.rs` 的 v2 配对事件流含 `library.playlists.changed`，也读取状态快照的 `playlistRevision`。沿用现有曲库读权限。 | 按版本合并短时间内的多次变化，页面重新可见后补刷。读取中断时同一会话重连后补读。仅进度更新不触发重读。旧端无版本时可重新进入页面获取最新内容。 |
+
+[相关契约和组件用例](test/link_pc_controls_test.dart)及关联短测共 46 项通过，包含歌单加载中断后版本不变的重连。Windows 安装版 ECHO 使用隔离曲库与 Dart 客户端实际配对，验证 PC 主动播放事件、封面和同步歌词、客户端定位到 11 秒后暂停、插入下一首、创建歌单和加歌后的事件与顺序读回。未连接实体手机，双端遥控、组件显示和实际出声仍待真机验收。
+
+### 2027-01-02 · 电脑队列、曲库排序和插件遥控
+
+对照 GPUI `7e9c92c83`，下表 PC 文件均位于 `crates/echo-bridge/src/echo_link/`。
+
+| 方向与手机入口 | PC 入口和授权 | 行为与兼容 |
+| --- | --- | --- |
+| 手机 → PC，[电脑曲库](lib/features/connect/pc_catalog_page.dart)的单曲菜单、[播放队列](lib/features/connect/pc_queue_page.dart)的骰子按钮 | `companion.rs` 的 `POST /echo-link/v1/playback/command`。Player 分别声明 `queueTrack`、`randomQueue` 才展示。沿用当前直连或配对会话与播放区。 | 单曲用 `output: pc`、`trackId` 和 `next` 插到下一首或队尾，不切换手机输出。生成随机队列前确认替换，电脑从本机曲库选曲。写入失败不重发。只读 Bridge 隐藏这些操作。 |
+| PC ↔ 手机，播放队列和[设备详情](lib/features/connect/hub/link_device_page.dart) | `wire.rs` 的 v2 `GET queue?clamp=1` 返回零基 `currentIndex` 和 `queueOffset`。按 `moveQueueItem` 能力通过 v2 `actions/playback` 或 v1 兼容命令移动。播放状态和事件的 `track` 可带音频规格。 | 打开队列时定位当前项，按 `queueId` 移至下一首或末尾。旧端没有索引时保留原分页，续听仍校验条目标识。编码、位深、采样率、码率只展示有效值。 |
+| PC → 手机，电脑曲库的[分类排序](lib/features/connect/pc_catalog_sort.dart) | `peer.rs`、`peer/sorting.rs` 的 `GET /echo-link/peer/v1/catalog`，沿用曲库读权限。公告 `supportsSorting` 时开放排序选择。 | 专辑和歌单默认分别用 `albumOrder`、`playlistOrder`。旧端明确拒绝排序码时首屏回退到名称排序。翻页、手机串流和支持 `catalogPlayback` 的 PC 点播沿用同一排序。 |
+| 手机 ↔ PC，设备详情 → [电脑插件](lib/features/connect/pc_plugins_page.dart) | `wire.rs`、`plugins.rs` 的 `GET/PUT /echo-link/v2/plugins`。仅已配对且声明 `pluginControl` 的 Player 可用。[客户端](packages/echo_link/lib/src/plugins.dart)只提交插件 ID 和启用状态。 | 未批准或处理中不能切换。202 仅表示受理，读回状态，忙时最多追加 8 次查询。离开页面、切换设备或播放区后丢弃旧结果。直连、旧端和只读 Bridge 不显示。 |
+
+[新增契约与组件](test/link_pc_controls_test.dart)、[播放区](test/link_zone_widget_test.dart)及关联测试共 37 项通过。Windows 已编译 Bridge 测试中，队列绝对索引、播放实例和专辑兼容 3 项通过。配对测试在创建临时目录时遇到 Windows 错误 5，未执行协议断言。未连接实体手机，尚需双端验证插队与随机播放、PC 主动切歌回显及插件实际启停。
+
 ### 2026-12-26 · 手机多选加入电脑歌单
 
 | 方向和手机入口 | PC 入口与授权 | 兼容和验证 |
@@ -160,9 +223,11 @@ PCM 升频短验通过 320 × 720 手机样例倍率切换和 FIR 选取。Windo
 
 [设备页](lib/features/connect/hub/devices_pane.dart)的「投送当前歌曲到…」与[播放页](lib/features/player/player_page.dart)的「播放到」共用 [PhoneHandoff](lib/features/connect/phone_handoff.dart)。只对已连接、可遥控且支持手机共享的 Player 提供手机本机曲目投送。首次投送须确认共享，取消不发送指令。播放页在 PC 声明 `phoneQueuePosition` 且有相邻曲目时还可投送队列。只读 Bridge 不显示该操作。
 
+手机投送当前队列时按 GPUI `echo_link/phone.rs` 的 `queueReplaceRemote` 上限，从当前项之前最多 15 首开始，按版本向[原生队列](packages/echo_platform/lib/src/local_playback_queue.dart)读取最多 50 项。旧版返回整份队列时在手机端截取同一范围。重复曲目仍按出现位置匹配，PC 授权和命令格式保持不变。
+
 投送期间同一会话只允许一个在途请求。准备完成后再次核对会话、队列版本、条目位置和曲目 ID，发送前读取最新进度。PC 接受后才对仍在播放或缓冲的同一条目调用原生 `pauseHandoff` 并切到遥控。切歌、换设备和重复点击不会触发旧请求的额外暂停。Android 和 iOS 均在原生暂停前复核条目。
 
-[设备页短验](test/phone_handoff_test.dart)通过模拟会话核对遥控不投送、取消、在途切歌、重复点按和确认后暂停。[队列契约](test/link_queue_handoff_contract_test.dart)覆盖重复条目、非首项与进度。Android `:echo_platform:compileDebugKotlin` 通过。iOS 原生编译、真实手机和 PC 之间的播放、反向状态回显、接收端出声仍待验证。
+[设备页短验](test/phone_handoff_test.dart)通过模拟会话核对遥控不投送、取消、在途切歌、重复点按和确认后暂停。万首队列中从第 8001 项投送，只发一次本机读取，返回 50 项，准备期间切歌会取消发送。[队列契约](test/link_queue_handoff_contract_test.dart)覆盖重复条目、非首项与进度。Android 模拟器上的 [AlbumQueueTest](packages/echo_platform/android/src/androidTest/kotlin/app/echo/platform/AlbumQueueTest.kt) 已核对尾页和旧版本拒绝。iOS 原生编译、真实手机和 PC 之间的播放、反向状态回显、接收端出声仍待验证。
 
 Android 共享支持 PC 可达的手机 IPv4 地址。GPUI 的外网代理场景按现有行为需要配置 PC 回连地址。
 

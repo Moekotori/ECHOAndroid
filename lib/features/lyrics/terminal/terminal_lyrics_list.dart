@@ -143,12 +143,10 @@ class _TerminalLyricsListState extends State<TerminalLyricsList> {
     );
   }
 
-  List<String> _secondary(LyricLine line) => [
-    if (widget.pronunciation)
-      if (line.pronunciation case final text? when text.isNotEmpty) text,
-    if (widget.translation)
-      if (line.translationFor('') case final text? when text.isNotEmpty) text,
-  ];
+  List<String> _secondary(LyricLine line) => line.companions(
+    showPronunciation: widget.pronunciation,
+    showTranslation: widget.translation,
+  );
 
   Widget _row(int i, int active) {
     final t = widget.tone, em = widget.em;

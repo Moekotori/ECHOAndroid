@@ -5,27 +5,43 @@
   <p><strong><a href="https://github.com/Moekotori/ECHOAndroid/releases/latest">下载 Android 版</a></strong> · Android 8.0 及以上</p>
 </div>
 
-大多数手机选 **ARM64 版**（`arm64-v8a`）。通用版支持 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`。如果不确定设备架构，下载文件名里不带 `arm64` 的通用 APK 即可。
+多数手机选 **ARM64 版**。不确定架构就选文件名不带 `arm64` 的通用版，支持 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`。
 
-已安装的版本可以在「设置 → 关于 → 软件更新」里检查更新。
+检查更新请到「设置 → 关于 → 软件更新」。
+
+## 关于移动端 ECHO Pro
+
+**移动端的 ECHO Pro 纯属自愿赞助。** 即使您不付费，我们也不会限制您使用重要功能。您随时都可以[克隆本仓库，自行构建](#开发与构建)。
+
+如果 ECHO 让您听歌更开心了，欢迎赞助，也欢迎支持我们的Steam版本(PC端才是我们的主阵地!)
+大家愿意花时间反馈问题、分享使用体验，也是在支持我们!谢谢你们!
+
+## 反馈问题
+
+在 [GitHub Issues](https://github.com/Moekotori/ECHOAndroid/issues) 反馈时，请附上机型、系统版本、ECHO 版本和复现步骤。
+
+**大家互不相欠。** 反馈和回复时都请文明礼貌，不要一股*味道来骂开发者，觉得不好用可直接卸载软件.
 
 ## 本地音乐
 
-在「曲库」里选好音乐文件夹，拷入新歌后下拉刷新。长按曲目可以多选，批量加入歌单。要换封面、改歌名或内嵌歌词，打开曲目菜单里的「编辑标签」。
-
-歌词支持逐字高亮。只有逐行时间戳的歌词，也可以开启「模拟逐字高亮」。横屏时封面和歌词左右并排。双屏掌机可以从侧边菜单打开「双屏歌词」，上屏看歌词，下屏用手柄选歌。
-
-Android 版支持 USB DAC 独占输出。接上设备后开启 USB 独占，按系统提示授权。当前的输出设备会显示在底部播放栏里。
+- **曲库**　选好音乐文件夹，下拉刷新即可导入新歌。长按多选，在曲目菜单里可改标签和封面。
+- **歌词**　支持逐字高亮，逐行歌词也能模拟逐字效果。横屏时封面和歌词左右并排。
+- **双屏掌机**　从侧边菜单打开「双屏歌词」，上屏看词，下屏用手柄选歌。
+- **USB DAC**　接上设备，开启 USB 独占并授权。底部播放栏会显示当前输出设备。
 
 ## Echo Link
+这是ECHO的特色功能，若需要使用请购入PC端 ECHO Pro，当然，移动端所有链接代码都是开源的，您也可以完全自行适配而不是骂开发者圈钱
 
-电脑上也装了 ECHO 的话，手机可以直接听电脑曲库里的歌，不用先把文件拷过来。音箱接在电脑上时，也可以让电脑播放，用手机点歌、切歌、拖进度。
+手机可以直接听电脑里的歌，也可以遥控电脑播放。
 
-两台设备连上同一个局域网，在电脑端开启 Echo Link，然后到手机的「互联」里选择这台电脑配对。搜不到时可以手动输入电脑的局域网 IP，或粘贴配对链接。
+两端连上同一局域网后，在电脑上开启 Echo Link，再到手机的「互联」里选电脑配对。搜不到时，输入电脑的局域网 IP 或粘贴配对链接。
 
 ## 项目架构
 
-Flutter 负责界面和交互。手机上的曲库和播放由各平台的原生代码管理，连接电脑用独立的 Dart 包 `echo_link`。
+[工程地图](MAP.md) · [Echo Link 双端验收矩阵](ECHO-LINK.md) · [迁移计划](PLAN.md)
+
+<details>
+<summary>源码入口与播放流程</summary>
 
 ```mermaid
 flowchart TD
@@ -39,35 +55,28 @@ flowchart TD
     Link <-->|Echo Link| PC["ECHO 电脑版"]
 ```
 
-### Android 本机播放
+- **界面**　[EchoApp](lib/app/echo_app.dart) 初始化曲库、播放器和设备会话，[AppShell](lib/app/app_shell.dart) 管理导航。页面见 [lib/features](lib/features/)，共用控件见 [lib/design](lib/design/)。
+- **Android 播放**　[曲库页](lib/features/library/device_library_page.dart)通过 [LocalMusicLibrary](packages/echo_platform/lib/src/local_music_library.dart) 分页读取 Room。[PlayerController](lib/features/player/player_controller.dart) 通过 [LocalPlayback](packages/echo_platform/lib/src/local_playback.dart) 和 [Android 端](packages/echo_platform/android/src/main/kotlin/app/echo/platform/EchoPlaybackChannel.kt)的原生通道控制 Media3。进度条和歌词共用播放时钟。
+- **原生模块**　[Gradle 配置](android/settings.gradle.kts)从 [ECHOAndroid 子模块](third_party/echoandroid)引入扫描、播放和 USB 音频模块，再应用[本地补丁](android/patches/)。[iOS 实现](packages/echo_platform/ios/)使用 AVPlayer。
+- **Echo Link**　[echo_platform](packages/echo_platform/) 负责设备发现和凭据存储。每台电脑由一个 [CompanionSession](packages/echo_link/lib/src/client.dart) 管理配对和状态订阅。选手机播放时，手机[获取音频流地址](lib/features/connect/pc_stream_track.dart)并在本地解码。
 
-[EchoApp](lib/app/echo_app.dart) 负责装配曲库、播放器和设备会话，[AppShell](lib/app/app_shell.dart) 负责导航。页面和控制器按功能放在 [lib/features](lib/features/)，共用控件和动效放在 [lib/design](lib/design/)。
-
-1. [曲库页](lib/features/library/device_library_page.dart)通过 [LocalMusicLibrary](packages/echo_platform/lib/src/local_music_library.dart) 分页读取 Room 数据库。点歌时，页面把已加载的曲目和起播位置交给播放器。
-2. [PlayerController](lib/features/player/player_controller.dart) 通过 [LocalPlayback](packages/echo_platform/lib/src/local_playback.dart) 发出播放命令。[Android 端](packages/echo_platform/android/src/main/kotlin/app/echo/platform/EchoPlaybackChannel.kt)用 `MethodChannel` 接收命令，再交给 Media3 服务执行。服务管理播放队列和后台播放。解码、DSP 和 USB 独占输出都在原生层处理。
-3. 原生端通过 `EventChannel` 回传曲目、播放状态和进度。Flutter 根据最近一次收到的位置推算当前进度，暂停、拖动或切歌时重新校准。进度条和逐字歌词共用这个时钟。
-
-Android 复用了 [ECHOAndroid 子模块](third_party/echoandroid)里的扫描器、播放服务和 USB 音频模块。[Gradle 配置](android/settings.gradle.kts)负责引入这些模块并应用[本地补丁](android/patches/)。[iOS 实现](packages/echo_platform/ios/)使用 Swift 和 AVPlayer。
-
-### 连接电脑
-
-每台电脑有自己的 [CompanionSession](packages/echo_link/lib/src/client.dart)，负责配对、请求和状态订阅。设备发现和凭据存储由 [echo_platform](packages/echo_platform/) 提供。
-
-| 在手机上点播电脑曲库里的歌 | 播放方式 |
-| --- | --- |
-| 选电脑播放 | 手机发遥控命令，电脑播放。手机显示电脑返回的队列和进度。 |
-| 选手机播放 | 手机通过 Echo Link [获取音频流地址](lib/features/connect/pc_stream_track.dart)，由手机的原生播放器解码和输出。 |
-
-[工程地图](MAP.md) · [Echo Link 双端验收矩阵](ECHO-LINK.md) · [迁移计划](PLAN.md)
+</details>
 
 ## 开发与构建
 
-### 快速预览
-
-Web 和预览模式使用样例曲目。开发环境为 Flutter 3.50.1 stable、Dart 3.14。将 Flutter 的 `bin` 目录加入 PATH 后，在仓库根目录运行以下命令。
+使用 Flutter 3.50.1 stable 和 Dart 3.14。先将 Flutter 的 `bin` 目录加入 PATH。
 
 ```sh
+git clone --recurse-submodules https://github.com/Moekotori/ECHOAndroid.git
+cd ECHOAndroid
 flutter pub get
+```
+
+### 快速预览
+
+浏览器预览使用样例曲目。
+
+```sh
 flutter run -d chrome
 ```
 
@@ -75,11 +84,13 @@ flutter run -d chrome
 
 ### Android 真机与模拟器
 
-克隆仓库后，先运行 `git submodule update --init`，并通过 SDK Manager 安装 `platforms;android-37.0`、`ndk;27.2.12479018` 和 `cmake;3.22.1`。Windows 还需要在 WSL 中安装同版本 Linux NDK、Python 3 和 `make`，可用 `-PechoFfmpegWslDistribution=<发行版>` 指定 Gradle 使用的 WSL 发行版。Android 最低支持 API 26。
+- 缺少子模块时，运行 `git submodule update --init`。
+- 在 SDK Manager 安装 `platforms;android-37.0`、`ndk;27.2.12479018` 和 `cmake;3.22.1`。
+- Windows 还需在 WSL 安装同版本的 Linux NDK、Python 3 和 `make`。可用 `-PechoFfmpegWslDistribution=<发行版>` 指定 WSL 发行版。
 
-启动模拟器或连接手机后，使用 `flutter devices` 查看设备 ID，执行 `flutter run -d <设备ID>`。也可以通过 `--dart-define=ECHO_PREVIEW=true` 直接打开样例，然后切换到连接电脑。在 IDE 中保存文件，或在终端按 `r` 热重载。
+连接手机或启动模拟器后，用 `flutter devices` 查看设备 ID，再运行 `flutter run -d <设备ID>`。追加 `--dart-define=ECHO_PREVIEW=true` 可进入样例模式。
 
-Android 8.0、8.1 和 9 的手机及播放器按系统 ABI 选择调试包。运行 `adb shell getprop ro.product.cpu.abilist`，如果列表含 `arm64-v8a`，选 `echo-android-arm64-debug`；如果只支持 32 位 ARM 且列表含 `armeabi-v7a`，选 `echo-android-armv7-debug`。这两个包可从手动 Android CI 获取，也可在本地构建。
+Android 8 和 9 可用 `adb shell getprop ro.product.cpu.abilist` 确认架构。支持 `arm64-v8a` 就选 `echo-android-arm64-debug`，仅支持 `armeabi-v7a` 则选 `echo-android-armv7-debug`。调试包可从 Android CI 下载或本地构建。
 
 ```sh
 flutter build apk --debug --split-per-abi --target-platform android-arm,android-arm64
@@ -89,9 +100,7 @@ flutter build apk --debug --split-per-abi --target-platform android-arm,android-
 
 ### Echo Link 调试
 
-Echo Link 默认使用端口 `26789`。在 Android 官方模拟器里连接宿主机，填 `10.0.2.2:26789`。如果电脑端改过端口，按实际设置填写。
-
-应用在前台读取 PC 状态，切到后台暂停监听。配对凭据按电脑地址保存在 Android Keystore 保护的存储或 iOS 钥匙串中，可用于重连。
+Android 官方模拟器连接宿主机用 `10.0.2.2:26789`。端口以电脑端设置为准。应用切到后台时暂停监听。
 
 ### 静态分析与测试
 
@@ -100,9 +109,20 @@ flutter analyze
 flutter test test/companion_session_test.dart test/link_hub_test.dart
 ```
 
+## 致敬与感谢
+
+- 特别感谢 **[NeriPlayer](https://github.com/cwuom/NeriPlayer)** 和 [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core) 的作者 cwuom（ouom）与贡献者。[移植说明与署名](third_party/neri/README.md)
+- 歌词排版与解码 · [JIZURA](https://github.com/852wa/JIZURA)、[qrc-decoder](https://github.com/apoint123/qrc-decoder)
+- 播放与音频解码 · [AndroidX Media3](https://github.com/androidx/media)、[FFmpeg](https://ffmpeg.org/)、[WavPack](https://www.wavpack.com/)
+- 耳机校正 · [AutoEq](https://github.com/jaakkopasanen/AutoEq)
+
+其他项目及许可见「设置 → 关于 → 开源许可」。
+
 ## 许可证
 
-ECHO Mobile 采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。第三方代码、字体和数据沿用各自的许可证。
+ECHO Mobile 采用 [GNU General Public License 第 3 版](LICENSE)（`GPL-3.0-only`），另有许可声明的部分除外。
+
+[ECHOAndroid 子模块](third_party/echoandroid)及标明 AGPL 的移植代码保留原有的 [AGPL-3.0](third_party/echoandroid/LICENSE) 许可。组合使用时请参阅两份许可证的第 13 条。第三方代码、模型、字体和数据沿用各自的许可。
 
 ## Star History
 

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/colors.dart';
 import '../../design/motion.dart';
 import '../../design/pressable.dart';
@@ -37,9 +39,18 @@ class SectionHeader extends StatelessWidget {
     );
     return Padding(
       // 可折叠时点击区上下各多出 4，顶部让回去，标题位置不变。
-      padding: EdgeInsets.fromLTRB(16, foldable ? 24 : 28, 10, 0),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        c.springChime ? 14 : (foldable ? 24 : 28),
+        10,
+        0,
+      ),
       child: Row(
         children: [
+          if (c.springChime) ...[
+            const SpringArt('bell', width: 23, height: 23),
+            const SizedBox(width: 6),
+          ],
           if (foldable)
             Expanded(
               child: Pressable(

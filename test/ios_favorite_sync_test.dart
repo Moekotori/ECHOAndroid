@@ -63,6 +63,7 @@ class Active extends RemoteController {
 void main() {
   testWidgets('iOS collections and keep-existing response', (t) async {
     var writes = 0;
+    var conflict = false;
     final catalog = LocalCatalog();
     final remote = Active(
       CompanionSession(
@@ -102,7 +103,12 @@ void main() {
             };
           } else if (req.url.path.endsWith('/replace')) {
             writes++;
-            data = {'matched': 1, 'missing': 0, 'keptExisting': true};
+            data = {
+              'matched': 1,
+              'missing': 0,
+              'keptExisting': true,
+              if (conflict) 'revision': 'r2',
+            };
           } else {
             throw StateError('unexpected mock path');
           }
@@ -159,6 +165,22 @@ void main() {
       ['b'],
     ]);
     expect(writes, 1);
+
+    conflict = true;
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(find.byIcon(Icons.sync).first);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Merge tracks'));
+    await t.pumpAndSettle();
+    expect(writes, 2);
+    expect(catalog.changes, hasLength(1));
+    expect(
+      find.text(
+        'Data changed after the preview. Review it again before applying.',
+      ),
+      findsOneWidget,
+    );
 
     await t.pump(const Duration(seconds: 3));
     await t.tap(find.byIcon(Icons.sync).first);

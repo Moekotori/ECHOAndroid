@@ -255,7 +255,9 @@ Future<bool> showCatalogPlaylistActions(
       );
       if (!confirmed || !context.mounted) return false;
       return _guard(context, () => authoring.deletePlaylist(source, playlist));
-    case PlaylistAction.play ||
+    case PlaylistAction.care ||
+        PlaylistAction.subscriptions ||
+        PlaylistAction.play ||
         PlaylistAction.shuffle ||
         PlaylistAction.enqueue ||
         PlaylistAction.folder ||

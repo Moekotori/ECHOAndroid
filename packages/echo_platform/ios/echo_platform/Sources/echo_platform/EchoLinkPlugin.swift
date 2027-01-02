@@ -5,7 +5,12 @@ import UIKit
 public final class EchoLinkPlugin: NSObject, FlutterPlugin {
     public static func register(with registrar: FlutterPluginRegistrar) {
         let messenger = registrar.messenger()
-        LocalAudioFiles.register(messenger)
+        let audio = LocalAudioFiles.register(messenger)
+        registrar.register(IosRoutePickerFactory(), withId: "app.echo.platform/route-picker")
+        let links = IosIncomingLinks(open: audio.offerDocuments)
+        registrar.addSceneDelegate(links)
+        FlutterEventChannel(name: "app.echo.platform/link/pairing", binaryMessenger: messenger)
+            .setStreamHandler(links)
         let credentials = FlutterMethodChannel(name: "app.echo.platform/link", binaryMessenger: messenger)
         registrar.addMethodCallDelegate(EchoLinkPlugin(), channel: credentials)
         FlutterEventChannel(name: "app.echo.platform/link/discovery", binaryMessenger: messenger)

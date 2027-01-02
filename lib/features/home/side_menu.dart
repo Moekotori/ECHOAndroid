@@ -3,6 +3,8 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/spring_chime/art.dart';
+
 import '../../design/choice_sheet.dart';
 import '../../design/colors.dart';
 import '../../design/echo_wordmark.dart';
@@ -245,6 +247,13 @@ class _SideMenuState extends State<SideMenu>
 
     final items = [
       enter(_Head(count: _count, reveal: _entrance)),
+      if (c.springChime)
+        enter(
+          const Padding(
+            padding: EdgeInsets.fromLTRB(12, 10, 12, 0),
+            child: SpringArt('greeting', night: 'night-greeting', height: 20),
+          ),
+        ),
       if (widget.services.onSearch case final search?)
         enter(
           _SearchEntry(
@@ -306,7 +315,7 @@ class _SideMenuState extends State<SideMenu>
           child: Container(height: 1, color: c.line),
         ),
       ),
-      if (plugins != null)
+      if (plugins != null && settingPageAvailable('plugins'))
         enter(
           _Row(
             icon: Icons.extension_outlined,
@@ -336,6 +345,14 @@ class _SideMenuState extends State<SideMenu>
     return DecoratedBox(
       decoration: BoxDecoration(
         color: c.bg,
+        image: c.springChime
+            ? DecorationImage(
+                image: AssetImage(
+                  springAsset(c.isDark ? 'silk-night' : 'plum-paper'),
+                ),
+                fit: BoxFit.fill,
+              )
+            : null,
         borderRadius: const BorderRadius.horizontal(right: Radius.circular(28)),
         boxShadow: [
           BoxShadow(
@@ -443,7 +460,22 @@ class _Head extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 9),
-                EchoWordmark(color: c.fg, height: 19, reveal: reveal),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    EchoWordmark(
+                      color: c.springChime && !c.isDark ? c.accent! : c.fg,
+                      height: 19,
+                      reveal: reveal,
+                    ),
+                    if (c.springChime)
+                      const Positioned(
+                        top: -9,
+                        left: -10,
+                        child: SpringArt('star', width: 16),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 8),
                 FutureBuilder(
                   future: count,
@@ -464,6 +496,7 @@ class _Head extends StatelessWidget {
               ],
             ),
           ),
+          if (c.springChime) const SpringArt('menu', width: 106, height: 54),
           EchoIconButton(
             icon: c.isDark
                 ? Icons.dark_mode_outlined

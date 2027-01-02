@@ -271,9 +271,9 @@ class DuoSession extends ChangeNotifier {
   Future<void> _reload() async {
     final request = ++_load;
     try {
-      final snapshot = await _queue.snapshot().timeout(
-        const Duration(seconds: 5),
-      );
+      final snapshot = await _queue
+          .snapshot(isCurrent: () => request == _load && active)
+          .timeout(const Duration(seconds: 5));
       if (request != _load || !active) return;
       if (snapshot.revision != player.nativeState.queueRevision) {
         _send({'type': 'queueError'});

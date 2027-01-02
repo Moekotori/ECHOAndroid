@@ -67,12 +67,15 @@ class _Library implements LocalMusicLibrary {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final (close, isBand) in [
-    (false, false),
-    (true, false),
-    (false, true),
+  for (final (close, isBand, large) in [
+    (false, false, true),
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
   ]) {
-    final label = close
+    final label = large
+        ? '大型艺人只读取首页概览并提供完整歌曲入口'
+        : close
         ? '艺人页关闭后不再追页'
         : isBand
         ? '乐队分页、失败重试和点播续页沿用整组别名'
@@ -96,7 +99,7 @@ void main() {
           throw PlatformException(code: 'unavailable');
         }
         return {
-          'total': 250,
+          'total': large ? 120000 : 250,
           'entries': [
             for (var i = (n - 1) * 50; i < n * 50; i++)
               {
@@ -157,6 +160,15 @@ void main() {
       final page = find.byType(ArtistPage);
       final context = tester.element(page);
       expect(ModalRoute.of(context)?.settings.name, 'artist-test');
+      if (large) {
+        final view = tester.widget<ArtistPage>(page);
+        expect(view.totalTracks, 120000);
+        expect(view.onAllTracks, isNotNull);
+        expect(view.artist.tracks, hasLength(50));
+        expect(view.loading, isFalse);
+        expect(calls, [1]);
+        return;
+      }
       expect(calls, [1, 2, 3]);
       expect(tester.widget<ArtistPage>(page).artist.tracks, hasLength(50));
       expect(find.text('250'), findsOneWidget);

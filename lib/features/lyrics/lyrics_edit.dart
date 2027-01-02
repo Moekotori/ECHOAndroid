@@ -40,6 +40,21 @@ class LyricsEdit {
   final LyricCalibration? calibration;
   late final _leads = _rows.where((r) => r['background'] != true).toList();
 
+  // Work on copies so cancelling an alignment leaves the editor untouched.
+  List<Map<String, Object?>> get alignmentRows => [
+    for (final row in _rows) {...row},
+  ];
+
+  String encodeRows(List<Map<String, Object?>> rows) => jsonEncode({
+    'version': 1,
+    'format': _format.isEmpty
+        ? 'Json'
+        : _format[0].toUpperCase() + _format.substring(1),
+    'metadata': _metadata,
+    'offset': _offset,
+    'lines': rows,
+  });
+
   late final String initial = _leads
       .map((row) {
         final start = row['start'] as int;
@@ -254,19 +269,7 @@ class LyricsEdit {
         }
       }
     }
-    final format = _format.isEmpty
-        ? 'Json'
-        : _format[0].toUpperCase() + _format.substring(1);
-    return (
-      text: jsonEncode({
-        'version': 1,
-        'format': format,
-        'metadata': _metadata,
-        'offset': _offset,
-        'lines': changed,
-      }),
-      warn: warn,
-    );
+    return (text: encodeRows(changed), warn: warn);
   }
 
   // 按字素切分，不把组合字或 emoji 拆开。长度变化限于一个词时仍可保留全部时间。

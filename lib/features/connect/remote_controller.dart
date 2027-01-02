@@ -32,9 +32,10 @@ abstract interface class PcQueueTarget {
 }
 
 class RemoteController extends ChangeNotifier {
-  RemoteController({this.pcOutputOnly = false});
+  RemoteController({this.pcOutputOnly = false, this.defaultPhonePresence = true});
 
   final bool pcOutputOnly;
+  final bool defaultPhonePresence;
   RemoteSession? _session;
   Object _sessionKey = Object();
 
@@ -95,7 +96,7 @@ class RemoteController extends ChangeNotifier {
   int _selectionRevision = 0;
   Object get outputSelection => (sessionKey, _selectionRevision);
   bool get remoteMode => pcOutputOnly ? canUseRemoteMode : _remoteMode;
-  bool phonePresenceEnabled = true;
+  late bool phonePresenceEnabled = defaultPhonePresence;
   bool get canUseRemoteMode =>
       connectedDevice?.canControlPlayback == true ||
       preview && connectedPlayback != null;
@@ -106,6 +107,15 @@ class RemoteController extends ChangeNotifier {
   LinkDevice? get connectedDevice =>
       _reachable ? companion?.currentDevice : null;
   RemotePlayback? get connectedPlayback => _reachable ? playback : null;
+
+  LinkPlayingMedia? get playingMedia {
+    final now = connectedPlayback;
+    final media = companion?.playingMedia;
+    return now != null &&
+            media?.matches(now, connectedDevice?.activeZone ?? 1) == true
+        ? media
+        : null;
+  }
 
   CompanionSession? get companion => switch (_session) {
     final CompanionSession session => session,
@@ -146,7 +156,7 @@ class RemoteController extends ChangeNotifier {
     busy = false;
     preview = false;
     _remoteMode = false;
-    phonePresenceEnabled = true;
+    phonePresenceEnabled = defaultPhonePresence;
   }
 
   bool _sendingHandoff = false;
@@ -213,15 +223,28 @@ class RemoteController extends ChangeNotifier {
     return true;
   }
 
-  /// 按回报时刻推算的当前进度（0–1），用于进度环和进度线。
-  double progress() {
+  Duration get position {
     final now = connectedPlayback;
-    if (now == null || now.durationMs <= 0) return 0;
+    if (now == null) return Duration.zero;
     final elapsed = now.playing
         ? DateTime.now().difference(receivedAt).inMilliseconds
         : 0;
-    return ((now.positionMs + elapsed * now.playbackRate) / now.durationMs)
-        .clamp(0.0, 1.0);
+    final ms = now.positionMs + (elapsed * now.playbackRate).round();
+    return Duration(
+      milliseconds: now.durationMs > 0 ? ms.clamp(0, now.durationMs) : ms,
+    );
+  }
+
+  double progress() {
+    final duration = connectedPlayback?.durationMs ?? 0;
+    return duration > 0 ? position.inMilliseconds / duration : 0;
+  }
+
+  void _acceptPlayback(RemotePlayback? next) {
+    // HTTP and SSE can deliver the same cached revision. A repeated frame
+    // must not rewind the clock, especially during playlist-only events.
+    if (!identical(playback, next)) receivedAt = DateTime.now();
+    playback = next;
   }
 
   /// 遥控模式下的点播：整段队列替换到 PC，从 [startIndex] 开始。
@@ -381,9 +404,13 @@ class RemoteController extends ChangeNotifier {
   }) {
     final session = companion;
     if (session == null || !_reachable || busy || !_foreground) return;
+    final target = outputSelection;
     unawaited(
       _run(() async {
-        bool isCurrent() => _foreground && identical(_session, session);
+        bool isCurrent() =>
+            _foreground &&
+            identical(_session, session) &&
+            outputSelection == target;
         final state = await action(session, isCurrent);
         if (isCurrent()) setRemoteMode(onPc);
         return state;
@@ -419,10 +446,9 @@ class RemoteController extends ChangeNotifier {
       final next = await action();
       if (revision != _revision) return;
       final session = _session;
-      playback = session is CompanionSession
-          ? session.currentPlayback ?? next
-          : next;
-      receivedAt = DateTime.now();
+      _acceptPlayback(
+        session is CompanionSession ? session.currentPlayback ?? next : next,
+      );
       _reachable = true;
       _error = null;
     } catch (e) {
@@ -469,8 +495,7 @@ class RemoteController extends ChangeNotifier {
       (event) {
         if (!_foreground || !identical(_session, session)) return;
         _reachable = true;
-        playback = event.playback;
-        receivedAt = DateTime.now();
+        _acceptPlayback(event.playback);
         if (!busy) _error = null;
         notifyListeners();
       },

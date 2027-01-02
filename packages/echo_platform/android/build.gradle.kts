@@ -10,8 +10,14 @@ android {
     ndkVersion = "27.2.12479018"
 
     buildFeatures { buildConfig = true }
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+    }
     defaultConfig {
         minSdk = 26
+        consumerProguardFiles("lyric-rules.pro")
+        externalNativeBuild.cmake.arguments += "-DANDROID_STL=c++_static"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val lastFmKey = providers.gradleProperty("ECHO_LASTFM_API_KEY")
             .orElse(providers.environmentVariable("ECHO_LASTFM_API_KEY")).orNull.orEmpty().trim()
@@ -33,6 +39,7 @@ android {
 }
 
 dependencies {
+    implementation("org.pytorch:executorch-android:1.5.1")
     implementation(project(":core:data"))
     implementation(project(":core:listening"))
     implementation(project(":core:lyrics"))

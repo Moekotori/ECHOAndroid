@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:echo_platform/echo_platform.dart';
+import 'package:flutter/services.dart' show StandardMessageCodec;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/colors.dart';
@@ -9,6 +10,7 @@ import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/toast.dart';
 import '../connect/hub/cast_outputs.dart';
+import '../settings/local_audio_capabilities.dart';
 import 'player_options.dart';
 import 'player_sheet.dart';
 import '../../l10n/localization.dart';
@@ -28,13 +30,27 @@ void showCastSheet(
   showPlayerSheet<void>(
     context,
     title: context.l10n.playTo,
-    subtitle: onlyLocal && options.lanCast == null
+    subtitle: onlyLocal && options.lanCast == null && !isIosAudioHost
         ? context.l10n.connectComputerToCast
         : context.l10n.castDetail,
     builder: (context) => Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         _CastList(options: options),
+        if (isIosAudioHost)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: SizedBox.square(
+              dimension: 46,
+              child: UiKitView(
+                key: ValueKey(Theme.of(context).brightness),
+                viewType: 'app.echo.platform/route-picker',
+                creationParams: {'dark': Theme.of(context).brightness == Brightness.dark},
+                creationParamsCodec: const StandardMessageCodec(),
+              ),
+            ),
+            title: Text(context.l10n.iosRoutePicker),
+          ),
         if (options.lanCast case final lan?)
           _LanCastList(cast: lan, canCast: canLanCast),
         if (onCastComputer != null && computerName != null)

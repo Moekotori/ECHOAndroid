@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/localization.dart';
 import '../../design/swap.dart';
+import 'lyric_matches.dart';
 
 class TrackLyricsSearch extends StatefulWidget {
   const TrackLyricsSearch({
@@ -11,9 +12,11 @@ class TrackLyricsSearch extends StatefulWidget {
     required this.title,
     required this.artist,
     required this.search,
+    this.trackId,
   });
 
   final String title, artist;
+  final String? trackId;
   final Future<List<LocalLyricsCandidate>> Function(String title, String artist)
   search;
 
@@ -26,12 +29,47 @@ class _TrackLyricsSearchState extends State<TrackLyricsSearch> {
   late final _artist = TextEditingController(text: widget.artist);
   final _form = GlobalKey<FormState>();
   List<LocalLyricsCandidate>? _results;
-  bool _busy = false;
+  bool _busy = false, _missingModel = false;
+  String? _request;
+  LyricRanking? _ranking;
+
+  Future<void> _rank() async {
+    final id = widget.trackId;
+    if (_busy || id == null || _results == null) return;
+    setState(() {
+      _busy = true;
+      _missingModel = false;
+      _error = false;
+    });
+    try {
+      final installed = await LyricRanking.files.lyricAlignmentStatus();
+      if (!mounted) return;
+      if (installed != 'ready') {
+        _missingModel = true;
+        return;
+      }
+      final items = _results!;
+      final request = 'search-${DateTime.now().microsecondsSinceEpoch}';
+      _request = request;
+      final rank = await LyricRanking.compare(id, request, alternatives: items);
+      if (!mounted) return;
+      final sorted = [for (final m in rank.matches) m.candidate!];
+      _ranking = rank;
+      _results = [...sorted, ...items.where((e) => !sorted.contains(e))];
+    } on Exception {
+      _error = true;
+    } finally {
+      _request = null;
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   bool _networkError = false;
   bool _error = false;
 
   @override
   void dispose() {
+    LyricRanking.cancel(_request);
     _title.dispose();
     _artist.dispose();
     super.dispose();
@@ -43,6 +81,8 @@ class _TrackLyricsSearchState extends State<TrackLyricsSearch> {
     setState(() {
       _busy = true;
       _results = null;
+      _ranking = null;
+      _missingModel = false;
       _networkError = false;
       _error = false;
     });
@@ -100,6 +140,18 @@ class _TrackLyricsSearchState extends State<TrackLyricsSearch> {
                 onFieldSubmitted: (_) => _search(),
               ),
               BusyBar(busy: _busy),
+              if (widget.trackId != null &&
+                  (_results?.isNotEmpty ?? false)) ...[
+                if (_ranking == null)
+                  OutlinedButton(
+                    onPressed: _busy ? null : _rank,
+                    child: Text(l.aiRank),
+                  ),
+                Text(
+                  _missingModel ? l.aiInstallFirst : l.aiRankInfo,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
               // 每次搜索的结果整块淡入，高度一并过渡。
               Swap(
                 resize: true,
@@ -127,7 +179,9 @@ class _TrackLyricsSearchState extends State<TrackLyricsSearch> {
                               ].join(' · '),
                             ),
                             subtitle: Text(_details(context, candidate)),
-                            onTap: () => Navigator.pop(context, candidate),
+                            onTap: _busy
+                                ? null
+                                : () => Navigator.pop(context, candidate),
                           ),
                   ],
                 ),
@@ -151,6 +205,10 @@ class _TrackLyricsSearchState extends State<TrackLyricsSearch> {
     final preview = candidate.lyrics.preview;
     final seconds = candidate.durationMs ~/ 1000;
     return [
+      if (_ranking?.best?.candidate == candidate) l.aiRecommended,
+      if (_ranking?.matches.where((m) => m.candidate == candidate).firstOrNull
+          case final match?)
+        l.aiRankValue(match.percent),
       if (candidate.source.isNotEmpty) candidate.source,
       if (candidate.album.isNotEmpty) candidate.album,
       if (seconds > 0)

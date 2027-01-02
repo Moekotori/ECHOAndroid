@@ -14,9 +14,11 @@ import '../player/spinning_disc.dart';
 import 'remote_controller.dart';
 import '../../l10n/localization.dart';
 
-/// PC 曲目没有本机封面时按标题生成，同一首歌在各处颜色一致。
-CoverArt pcCover(RemotePlayback now) =>
-    CoverArt((now.title.hashCode ^ now.artist.hashCode) % 12);
+/// Only visible covers request artwork. Color-only uses keep the same seed.
+CoverArt pcCover(RemotePlayback now, [RemoteController? remote]) => CoverArt(
+  (now.title.hashCode ^ now.artist.hashCode) % 12,
+  liveBytes: remote?.playingMedia?.artwork,
+);
 
 /// 遥控模式下的迷你栏：显示电脑正在播放，播放键和左右滑动都发到电脑。
 ///
@@ -89,7 +91,7 @@ class _RemoteMiniPlayerState extends State<RemoteMiniPlayer> {
                           children: [
                             if (now != null)
                               SpinningDisc(
-                                cover: pcCover(now),
+                                cover: pcCover(now, remote),
                                 playing: now.playing,
                               )
                             else

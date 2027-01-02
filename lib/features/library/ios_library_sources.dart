@@ -2,23 +2,27 @@ import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
 
-import '../../design/remembered_scroll.dart';
-
-import '../../design/page_memory.dart';
-
 import '../../app/tab_reselect.dart';
-
+import '../../design/adaptive_layout.dart';
+import '../../design/colors.dart';
 import '../../design/cover_art.dart';
 import '../../design/morph_tabs.dart';
+import '../../design/page_memory.dart';
+import '../../design/remembered_scroll.dart';
 import '../../design/search_field.dart';
 import '../bands/artist_bands.dart';
 import '../bands/band_browser.dart';
-import '../bands/band_directory.dart';
-import '../bands/band_library.dart';
+import 'ios_library_model.dart';
+import 'ios_import_actions.dart';
+import 'ios_track_tile.dart';
+import 'share_device_audio.dart';
+import '../search/global_search_page.dart';
+import '../search/global_search.dart';
 import '../../design/toast.dart';
-import '../../design/swap.dart';
 import '../../l10n/localization.dart';
 import '../player/player_controller.dart';
+import '../lyrics/ios_lyrics_management.dart';
+import 'album_tile.dart';
 import 'track.dart';
 import 'ios_playlist.dart';
 import 'device_playlist_order_page.dart';
@@ -44,6 +48,13 @@ class IosLibrarySources extends StatefulWidget {
 
 class _IosLibrarySourcesState extends State<IosLibrarySources> {
   late final _supported = widget.service?.supported();
+  IosLibraryModel? _standalone;
+
+  @override
+  void dispose() {
+    _standalone?.dispose();
+    super.dispose();
+  }
   late final _memory = PageMemory.maybeOf(context);
   late int _selected = _memory?.index('ios-library/source', 2) ?? 0;
   late bool _visitedComputer = _selected == 1;
@@ -56,6 +67,8 @@ class _IosLibrarySourcesState extends State<IosLibrarySources> {
       future: _supported,
       builder: (context, snapshot) {
         if (snapshot.data != true) return widget.computer;
+        final library = IosLibraryScope.maybeOf(context) ??
+            (_standalone ??= IosLibraryModel(service));
         final l = context.l10n;
         return Column(
           children: [
@@ -83,6 +96,7 @@ class _IosLibrarySourcesState extends State<IosLibrarySources> {
                     active: _selected == 0,
                     child: _LocalFiles(
                       service: service,
+                      library: library,
                       onLyricsChanged: widget.onLyricsChanged,
                     ),
                   ),
@@ -106,8 +120,9 @@ class _IosLibrarySourcesState extends State<IosLibrarySources> {
 }
 
 class _LocalFiles extends StatefulWidget {
-  const _LocalFiles({required this.service, this.onLyricsChanged});
+  const _LocalFiles({required this.service, required this.library, this.onLyricsChanged});
   final IosAudioFiles service;
+  final IosLibraryModel library;
   final ValueChanged<String>? onLyricsChanged;
 
   @override
@@ -118,25 +133,11 @@ class _LocalFiles extends StatefulWidget {
   (String, List<Map>) input,
 ) => matchIosPlaylist(input.$1, input.$2);
 
-enum _View { songs, albums, artists, bands, favorites, playlists, recent }
+enum _View { songs, albums, artists, genres, bands, favorites, playlists, recent }
 
 class _LocalFilesState extends State<_LocalFiles> {
   final _bandSearch = TextEditingController();
   List<String> _bandNames = const [];
-  late final _states = widget.service.states;
-  _IosTrackIndex? _trackIndex;
-
-  _IosTrackIndex _indexFor(Map<Object?, Object?>? data) {
-    final rows = data?['tracks'] as List? ?? const [];
-    final favorites = data?['favorites'] as List? ?? const [];
-    final cached = _trackIndex;
-    if (cached != null &&
-        identical(cached.rows, rows) &&
-        identical(cached.favoriteIds, favorites)) {
-      return cached;
-    }
-    return _trackIndex = _IosTrackIndex(rows, favorites);
-  }
 
   bool _importing = false;
   late final _memory = PageMemory.maybeOf(context);
@@ -146,6 +147,91 @@ class _LocalFilesState extends State<_LocalFiles> {
     'ios-library/group/${_view.name}',
   );
   final _position = RememberedScroll();
+
+  void _selectView(_View? value) {
+    if (value == null || value == _view) return;
+    setState(() {
+      _view = value;
+      _group = _memory?.read<String>('ios-library/group/${value.name}');
+      _memory?.write('ios-library/view', value.name);
+    });
+  }
+
+  Widget _toolbar(Map<_View, String> labels) {
+    final library = widget.library;
+    final l = context.l10n;
+    final c = EchoColors.of(context);
+    final busy = _importing || library.importing;
+    void folder() => importIosMusic(context, library: library, folder: true);
+    return LayoutBuilder(builder: (context, box) {
+      final wide = box.maxWidth >= 780;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          if (wide) ...[
+            Expanded(child: Text(l.localTrackCount(library.index.playable.length),
+              style: TextStyle(color: c.fg, fontSize: 17, fontWeight: FontWeight.w600),
+              overflow: TextOverflow.ellipsis)),
+            Flexible(child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.file_open_outlined),
+              label: Text(l.iosImportAudio, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onPressed: busy ? null : () => importIosMusic(context, library: library),
+            )),
+            const SizedBox(width: 8),
+            Flexible(child: TextButton.icon(
+              icon: const Icon(Icons.folder_open_rounded),
+              label: Text(l.iosImportFolder, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onPressed: busy ? null : folder,
+            )),
+          ] else ...[
+            Expanded(child: IosImportActions(library: library, compact: true)),
+            IconButton(
+              tooltip: l.iosImportFolder,
+              onPressed: busy ? null : folder,
+              icon: const Icon(Icons.folder_open_rounded),
+            ),
+          ],
+          IconButton(
+            tooltip: l.search,
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => GlobalSearchPage(
+                sections: GlobalSearchSections(const []),
+                library: library,
+              )),
+            ),
+            icon: const Icon(Icons.search_rounded),
+          ),
+        ]),
+        if (wide) ...[
+          if (busy) const LinearProgressIndicator(),
+          const SizedBox(height: 12),
+          Wrap(spacing: 6, runSpacing: 4, children: [
+            for (final entry in labels.entries)
+              Semantics(
+                selected: _view == entry.key,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: _view == entry.key ? c.bg : c.fg2,
+                    backgroundColor: _view == entry.key ? c.fg : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 15),
+                  ),
+                  onPressed: () => _selectView(entry.key),
+                  child: Text(entry.value),
+                ),
+              ),
+          ]),
+        ] else
+          DropdownButton<_View>(
+            isExpanded: true,
+            value: _view,
+            items: [
+              for (final entry in labels.entries)
+                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+            ],
+            onChanged: _selectView,
+          ),
+      ]);
+    });
+  }
 
   void _selectGroup(String? group) => setState(() {
     _group = group;
@@ -169,18 +255,6 @@ class _LocalFilesState extends State<_LocalFiles> {
     }
   }
 
-  Future<void> _import() async {
-    if (_importing) return;
-    setState(() => _importing = true);
-    try {
-      await _run(() async {
-        await widget.service.importFiles();
-      });
-    } finally {
-      if (mounted) setState(() => _importing = false);
-    }
-  }
-
   Future<void> _relink(Track track) async {
     if (_importing) return;
     setState(() => _importing = true);
@@ -197,31 +271,8 @@ class _LocalFilesState extends State<_LocalFiles> {
     if (_importing) return;
     setState(() => _importing = true);
     try {
-      var whole = false;
-      if (isCue) {
-        final l = context.l10n;
-        final choice = await showEchoDialog<bool>(
-          context: context,
-          builder: (context) => SimpleDialog(
-            title: Text(l.lyricsCueTimeline),
-            children: [
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(l.lyricsCueTrack),
-              ),
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(l.lyricsCueDisc),
-              ),
-            ],
-          ),
-        );
-        if (choice == null || !mounted) return;
-        whole = choice;
-      }
-      final imported = await widget.service.importLyrics(
-        track.id,
-        whole: whole,
+      final imported = await chooseIosLyrics(
+        context, widget.service, track.id, cue: isCue,
       );
       if (imported && mounted) widget.onLyricsChanged?.call(track.id);
     } on Exception {
@@ -308,11 +359,30 @@ class _LocalFilesState extends State<_LocalFiles> {
     required bool hasSelectedLyrics,
   }) async {
     final l = context.l10n;
+    final player = context.getInheritedWidgetOfExactType<PlayerScope>()?.notifier;
+    final available = !widget.library.index.unavailable.contains(track.id);
     final id = await showEchoDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(track.title),
         children: [
+          if (available && player != null)
+            for (final next in [true, false])
+              SimpleDialogOption(
+                onPressed: () {
+                  Navigator.pop(context);
+                  player.enqueue(track, next: next);
+                },
+                child: Text(next ? l.playNext : l.addToQueue),
+              ),
+          if (available)
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                shareDeviceAudio(this.context, track.id);
+              },
+              child: Text(l.iosShareAudio),
+            ),
           for (final list in playlists)
             if (list['id'] != currentPlaylist)
               SimpleDialogOption(
@@ -457,16 +527,17 @@ class _LocalFilesState extends State<_LocalFiles> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return StreamBuilder(
-      stream: _states,
-      builder: (context, snapshot) {
-        final data = snapshot.data;
-        final index = _indexFor(data);
-        final lists = (data?['playlists'] as List? ?? const []).cast<Map>();
+    final library = widget.library;
+    return ListenableBuilder(
+      listenable: library,
+      builder: (context, _) {
+        final index = library.index;
+        final lists = library.playlists;
         final labels = {
           _View.songs: l.tracks,
           _View.albums: l.albums,
           _View.artists: l.libraryArtists,
+          _View.genres: l.libraryGenres,
           _View.bands: l.libraryBands,
           _View.favorites: l.libraryFavorites,
           _View.playlists: l.playlists,
@@ -476,11 +547,13 @@ class _LocalFilesState extends State<_LocalFiles> {
         final groups = switch (_view) {
           _View.albums => index.albums,
           _View.artists => index.artists,
+          _View.genres => index.genres,
           _ => null,
         };
         final groupKeys = switch (_view) {
           _View.albums => index.albumKeys,
           _View.artists => index.artistKeys,
+          _View.genres => index.genreKeys,
           _ => null,
         };
         final groupedTracks = groups?[group];
@@ -490,6 +563,7 @@ class _LocalFilesState extends State<_LocalFiles> {
         final isGrouping = groups != null || _view == _View.playlists;
         String groupTitle(Track track) => switch (_view) {
           _View.albums => track.album.isEmpty ? l.iosUnknownAlbum : track.album,
+          _View.genres => track.genre.isEmpty ? l.libraryUnknownGenre : track.genre,
           _ => track.artist.isEmpty ? l.iosUnknownArtist : track.artist,
         };
         final selected = _view == _View.bands
@@ -502,14 +576,14 @@ class _LocalFilesState extends State<_LocalFiles> {
           _View.bands =>
             group == null ? const <Track>[] : index.bandTracks(_bandNames),
           _View.favorites => index.favorites,
-          _View.recent => index.resolve(data?['recent']),
-          _View.artists || _View.albums => groupedTracks ?? const <Track>[],
+          _View.recent => library.recent,
+          _View.artists || _View.albums || _View.genres => groupedTracks ?? const <Track>[],
           _View.playlists => index.resolve(playlist?['trackIds']),
         };
         _position.restore(
           context,
           'ios-library/${_view.name}/${selected == null ? '' : Uri.encodeComponent(group!)}',
-          ready: data != null,
+          ready: library.loaded,
         );
         return Material(
           type: MaterialType.transparency,
@@ -522,32 +596,7 @@ class _LocalFilesState extends State<_LocalFiles> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      FilledButton.tonalIcon(
-                        onPressed: _importing ? null : _import,
-                        icon: const Icon(Icons.file_open_outlined),
-                        label: Text(l.iosImportAudio),
-                      ),
-                      DropdownButton<_View>(
-                        isExpanded: true,
-                        value: _view,
-                        items: [
-                          for (final entry in labels.entries)
-                            DropdownMenuItem(
-                              value: entry.key,
-                              child: Text(entry.value),
-                            ),
-                        ],
-                        onChanged: (value) {
-                          if (value == null) return;
-                          setState(() {
-                            _view = value;
-                            _group = _memory?.read<String>(
-                              'ios-library/group/${value.name}',
-                            );
-                            _memory?.write('ios-library/view', value.name);
-                          });
-                        },
-                      ),
+                      _toolbar(labels),
                       if (_view == _View.playlists && selected == null)
                         TextButton.icon(
                           onPressed: () => _newPlaylist(),
@@ -637,17 +686,37 @@ class _LocalFilesState extends State<_LocalFiles> {
                   ),
               if (_view == _View.bands && selected == null)
                 const SliverToBoxAdapter(child: SizedBox.shrink())
-              else if (snapshot.hasError ||
-                  (data != null &&
+              else if (library.failed ||
+                  (library.loaded &&
                       index.tracks.isEmpty &&
                       _view != _View.playlists))
                 SliverToBoxAdapter(
                   child: Center(
                     child: Text(
-                      snapshot.hasError
+                      library.failed
                           ? l.iosAudioFilesError
                           : l.iosNoAudioFiles,
                     ),
+                  ),
+                )
+              else if (_view == _View.albums && selected == null)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  sliver: artworkGrid(
+                    mainAxisSpacing: 16,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: .7,
+                    captionHeight: AlbumTile.captionHeight(context),
+                    delegate: SliverChildBuilderDelegate((context, i) {
+                      final key = index.albumKeys[i];
+                      final tracks = index.albums[key]!;
+                      final lead = tracks.firstWhere((track) => track.cover.localTrackId != null,
+                          orElse: () => tracks.first);
+                      return AlbumTile(
+                        album: Album(id: key, title: groupTitle(lead), artist: index.albumArtist(lead), lead: lead),
+                        onTap: () => _selectGroup(key),
+                      );
+                    }, childCount: index.albumKeys.length),
                   ),
                 )
               else if (isGrouping && selected == null)
@@ -670,6 +739,12 @@ class _LocalFilesState extends State<_LocalFiles> {
                       }
                     }
                     return ListTile(
+                      leading: groupKeys == null
+                          ? const Icon(Icons.playlist_play_rounded)
+                          : SizedBox.square(
+                              dimension: 44,
+                              child: CoverImage(groups![key]!.first.cover, radius: 6),
+                            ),
                       title: Text(title),
                       subtitle: subtitle == null || subtitle.isEmpty
                           ? null
@@ -685,13 +760,9 @@ class _LocalFilesState extends State<_LocalFiles> {
                   itemBuilder: (context, i) {
                     final track = visible[i];
                     final missing = index.unavailable.contains(track.id);
-                    return ListTile(
-                      title: Text(track.title),
-                      subtitle: missing
-                          ? Text(l.libraryRepair)
-                          : track.artist.isEmpty
-                          ? null
-                          : Text(track.artist),
+                    return IosTrackTile(
+                      track: track,
+                      missing: missing,
                       onTap: missing
                           ? (_importing ? null : () => _relink(track))
                           : () => _playVisible(visible, i, index.unavailable),
@@ -707,20 +778,12 @@ class _LocalFilesState extends State<_LocalFiles> {
                             : null,
                         position: playlist == null ? null : i,
                       ),
-                      trailing: IconButton(
-                        tooltip: l.libraryFavorites,
-                        icon: SwapIcon(
-                          track.favorite
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                        ),
-                        onPressed: () => _run(
+                      onFavorite: () => _run(
                           () => widget.service.favorite(
                             track.id,
                             !track.favorite,
                           ),
                         ),
-                      ),
                     );
                   },
                 ),
@@ -733,86 +796,3 @@ class _LocalFilesState extends State<_LocalFiles> {
   }
 }
 
-/// Derived rows are reused while native updates only recent activity or playlists.
-class _IosTrackIndex {
-  _IosTrackIndex(this.rows, this.favoriteIds) {
-    final liked = favoriteIds.cast<String>().toSet();
-    for (final row in rows.cast<Map>()) {
-      final track = _track(row, liked);
-      tracks.add(track);
-      byId[track.id] = track;
-      if (row['available'] == false) unavailable.add(track.id);
-      if (row['isCue'] == true) cueTracks.add(track.id);
-      if (row['hasSelectedLyrics'] == true) withSelectedLyrics.add(track.id);
-      if (row['albumArtist'] case final String artist when artist.isNotEmpty) {
-        _albumArtists[track.id] = artist;
-      }
-    }
-  }
-
-  final List rows;
-  final List favoriteIds;
-  final tracks = <Track>[];
-  final byId = <String, Track>{};
-  final unavailable = <String>{};
-  final withSelectedLyrics = <String>{};
-  final cueTracks = <String>{};
-  final _albumArtists = <String, String>{};
-  late final favorites = tracks.where((track) => track.favorite).toList();
-
-  late final albums = _group(
-    (track) =>
-        '${albumArtist(track).toLowerCase()}\u0000${track.album.toLowerCase()}',
-  );
-  late final artists = _group((track) => track.artist);
-  late final albumKeys = albums.keys.toList();
-  late final artistKeys = artists.keys.toList();
-  List<String>? _bandNames;
-  List<Track> _bandTracks = const [];
-  List<Track> bandTracks(List<String> names) {
-    if (identical(_bandNames, names)) return _bandTracks;
-    _bandNames = names;
-    final keys = names.map(bandCreditKey).toSet();
-    return _bandTracks = [
-      for (final t in tracks)
-        if (BandLibrary.trackCredits(
-          t,
-        ).any((name) => keys.contains(bandCreditKey(name))))
-          t,
-    ];
-  }
-
-  String albumArtist(Track track) => _albumArtists[track.id] ?? track.artist;
-
-  Map<String, List<Track>> _group(String Function(Track) keyFor) {
-    final result = <String, List<Track>>{};
-    for (final track in tracks) {
-      (result[keyFor(track)] ??= []).add(track);
-    }
-    return result;
-  }
-
-  List<Track> resolve(Object? ids) => [
-    for (final id in ids as List? ?? const []) ?byId[id],
-  ];
-
-  static Track _track(Map row, Set<String> favorites) {
-    final id = row['id'] as String;
-    return Track(
-      id: id,
-      title: row['title'] as String,
-      artist: row['artist'] as String? ?? '',
-      album: row['album'] as String? ?? '',
-      duration: Duration(milliseconds: row['durationMs'] as int? ?? 0),
-      quality: const AudioQuality.lossless(''),
-      cover: CoverArt(
-        id.hashCode % 360,
-        localTrackId: row['hasArtwork'] == true ? id : null,
-      ),
-      indexKey: '#',
-      albumArtist: row['albumArtist'] as String?,
-      genre: row['genre'] as String? ?? '',
-      favorite: favorites.contains(id),
-    );
-  }
-}

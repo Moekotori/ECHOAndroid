@@ -17,11 +17,42 @@ struct IosMusicTrack: Codable {
     var cueEndUs: Int64? = nil
     var cueBeforeMs: Int? = nil
     var cueNumber: Int? = nil
+    var originalName: String?
+    var sizeBytes: Int?
+    var codec: String?
+    var sampleRateHz: Int?
+    var bitsPerChannel: Int?
+    var channelCount: Int?
+    var trackNumber: Int?
+    var discNumber: Int?
+    var year: Int?
+    var composer: String?
+
+    var sourceMimeType: String? {
+        switch codec {
+        case "ALAC": return "audio/alac"
+        case "AAC": return "audio/aac"
+        case "FLAC": return "audio/flac"
+        case "MP3": return "audio/mpeg"
+        case "PCM": return "audio/raw"
+        default: return nil
+        }
+    }
 
     var wire: [String: Any] {
-        ["id": id, "title": title, "artist": artist ?? "", "album": album ?? "",
+        var row: [String: Any] = ["id": id, "title": title, "artist": artist ?? "", "album": album ?? "",
          "albumArtist": albumArtist ?? "", "genre": genre ?? "", "durationMs": durationMs ?? 0,
          "hasArtwork": hasArtwork ?? false, "isCue": cueStartUs != nil]
+        row["sizeBytes"] = sizeBytes
+        row["codec"] = codec
+        row["sampleRateHz"] = sampleRateHz
+        row["bitsPerChannel"] = bitsPerChannel
+        row["channelCount"] = channelCount
+        row["trackNumber"] = trackNumber ?? cueNumber
+        row["discNumber"] = discNumber
+        row["year"] = year
+        row["composer"] = composer
+        return row
     }
 }
 
@@ -74,6 +105,10 @@ final class IosMusicCatalog {
         FileManager.default.fileExists(atPath: directory.appendingPathComponent(track.file).path)
     }
 
+    func availableFiles() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+    }
+
     func relink(_ track: IosMusicTrack) -> Bool {
         guard let index = trackOffsets[track.id],
               !isAvailable(tracks[index]) else { return false }
@@ -82,20 +117,17 @@ final class IosMusicCatalog {
         return true
     }
 
-    func updateAlbumArtists(_ values: [String: String]) {
-        guard !values.isEmpty else { return }
-        for index in tracks.indices where tracks[index].albumArtist == nil {
-            tracks[index].albumArtist = values[tracks[index].id]
+    func updateTags(_ updates: [IosMusicTrack]) -> Bool {
+        var changed = false
+        for row in updates {
+            // A missing file can have been relinked under the same track ID
+            // while the background reader was running.
+            guard let index = trackOffsets[row.id], tracks[index].file == row.file else { continue }
+            tracks[index] = row
+            changed = true
         }
-        write(tracks, "echo.audioFiles.index")
-    }
-
-    func updateGenres(_ values: [String: String]) {
-        guard !values.isEmpty else { return }
-        for index in tracks.indices where tracks[index].genre == nil {
-            tracks[index].genre = values[tracks[index].id]
-        }
-        write(tracks, "echo.audioFiles.index")
+        if changed { write(tracks, "echo.audioFiles.index") }
+        return changed
     }
 
     func isFavorite(_ id: String) -> Bool { favorites.contains(id) }
@@ -199,7 +231,7 @@ final class IosMusicCatalog {
 
     func state(forPublication: Bool = false) -> [String: Any] {
         let directory = self.directory
-        let files = forPublication ? [] : Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+        let files = forPublication ? [] : availableFiles()
         return [
             "tracks": tracks.map { track -> [String: Any] in
                 var row = track.wire
@@ -208,6 +240,7 @@ final class IosMusicCatalog {
                     return row
                 }
                 row["fileName"] = track.file
+                row["originalName"] = track.originalName
                 row["available"] = files.contains(track.file)
                 row["hasSelectedLyrics"] = files.contains(
                     IosLocalLyrics.file(for: track.id, in: directory, selected: true).lastPathComponent
@@ -239,13 +272,22 @@ final class IosMusicCatalog {
         var copied = false
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
             do {
+                let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { return }
                 try storage.createDirectory(at: directory, withIntermediateDirectories: true)
                 try storage.copyItem(at: readable, to: target)
                 copied = true
-            } catch {}
+            } catch { try? storage.removeItem(at: target) }
         }
         guard copied else { return nil }
-        return imported(id: id, file: file, title: title ?? url.deletingPathExtension().lastPathComponent, at: target)
+        let asset = AVURLAsset(url: target)
+        guard asset.isPlayable, !asset.hasProtectedContent, !asset.tracks(withMediaType: .audio).isEmpty else {
+            try? storage.removeItem(at: target)
+            return nil
+        }
+        var row = imported(id: id, file: file, title: title ?? url.deletingPathExtension().lastPathComponent, at: target)
+        row.originalName = url.lastPathComponent
+        return row
     }
 
     private static func tag(_ metadata: [AVMetadataItem], _ identifier: AVMetadataIdentifier) -> String? {
@@ -271,35 +313,32 @@ final class IosMusicCatalog {
             custom.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) } ?? ""
     }
 
-    static func readGenres(_ tracks: [IosMusicTrack], in directory: URL) -> [String: String] {
-        var values: [String: String] = [:]
-        for track in tracks {
+    static func readMissingTags(_ tracks: [IosMusicTrack], in directory: URL) -> [IosMusicTrack] {
+        tracks.compactMap { track in
             let url = directory.appendingPathComponent(track.file)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            values[track.id] = genre(AVURLAsset(url: url))
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return autoreleasepool {
+                var row = track
+                let asset = AVURLAsset(url: url)
+                if row.albumArtist == nil { row.albumArtist = albumArtist(asset) }
+                if row.genre == nil { row.genre = genre(asset) }
+                if row.codec == nil { IosTrackMetadata.fill(&row, from: url, asset: asset) }
+                return row
+            }
         }
-        return values
-    }
-
-    static func readAlbumArtists(_ tracks: [IosMusicTrack], in directory: URL) -> [String: String] {
-        var values: [String: String] = [:]
-        for track in tracks {
-            let url = directory.appendingPathComponent(track.file)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            values[track.id] = albumArtist(AVURLAsset(url: url))
-        }
-        return values
     }
 
     static func imported(id: String, file: String, title: String, at target: URL) -> IosMusicTrack {
         let asset = AVURLAsset(url: target)
         let metadata = asset.commonMetadata
         let duration = asset.duration.seconds
-        return IosMusicTrack(id: id, title: tag(metadata, .commonIdentifierTitle) ?? title,
+        var row = IosMusicTrack(id: id, title: tag(metadata, .commonIdentifierTitle) ?? title,
             file: file, artist: tag(metadata, .commonIdentifierArtist), album: tag(metadata, .commonIdentifierAlbumName),
             albumArtist: albumArtist(asset),
             durationMs: duration.isFinite && duration > 0 && duration < 1_000_000_000 ? Int(duration * 1_000) : nil,
             hasArtwork: AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork).first != nil,
             genre: genre(asset))
+        IosTrackMetadata.fill(&row, from: target, asset: asset)
+        return row
     }
 }

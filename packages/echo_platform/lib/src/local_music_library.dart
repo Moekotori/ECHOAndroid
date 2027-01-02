@@ -133,6 +133,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
   Future<LocalTrackPage> visibleTrackWindow({
     required String query,
     required Map<String, Object?> browse,
+    int? knownCount,
     required int offset,
     required int limit,
     required Future<void> abort,
@@ -148,6 +149,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
         limit,
         abort,
         browse: browse,
+        knownCount: knownCount,
       ),
     );
   }
@@ -255,6 +257,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
     int limit,
     Future<void> abort, {
     Map<String, Object?>? browse,
+    int? knownCount,
   }) async {
     final id = ++_requestId;
     var pending = true;
@@ -272,6 +275,7 @@ extension LocalMusicSearch on LocalMusicLibrary {
             'id': id,
             'query': query,
             'browse': ?browse,
+            'knownCount': ?knownCount,
             'offset': offset,
             'limit': limit,
           });

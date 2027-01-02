@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design/cover_art.dart';
 import 'device_playlist_picker.dart';
+import 'ios_library_model.dart';
+import 'ios_playlist_picker.dart';
 import '../../design/toast.dart';
 import '../../l10n/localization.dart';
 import '../../design/echo_dialog.dart';
@@ -192,8 +194,14 @@ Future<bool> chooseDevicePlaylist(
   BuildContext context,
   List<String> trackIds, {
   bool fromQueue = false,
+  int? queueRevision,
 }) async {
   if (trackIds.isEmpty) return false;
+  final ios = context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier;
+  if (ios != null) {
+    return chooseIosPlaylist(context, ios.files, trackIds,
+      fromQueue: fromQueue, queueRevision: queueRevision);
+  }
   if (trackIds.length > 10000) {
     showEchoToast(context, context.l10n.playlistTooLarge);
     return false;
@@ -224,25 +232,7 @@ Future<bool> _chooseDevicePlaylist(
     }
     final skipped = trackIds.length - local.length;
     if (skipped > 0) {
-      final l = context.l10n;
-      final confirmed = await showEchoDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l.addToPlaylist),
-          content: Text(l.queueLocalSelection(local.length, skipped)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, false),
-              child: Text(l.cancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l.addToPlaylist),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return false;
+      if (!await confirmQueueSelection(context, local.length, skipped) || !context.mounted) return false;
     }
     trackIds = local;
   }

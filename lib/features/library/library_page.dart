@@ -10,6 +10,9 @@ import '../../design/page_memory.dart';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/colors.dart';
+import '../../design/spring_chime/art.dart';
+
 import '../../design/adaptive_layout.dart';
 import '../../design/empty_state.dart';
 import '../../design/frosted_header.dart';
@@ -381,6 +384,7 @@ class _LibraryPageState extends State<LibraryPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _ruleHeight = EchoColors.of(context).springChime ? SpringRule.height : 0;
     _tabs = LibraryTabLayout.maybeOf(
       context,
     ).visibleWhere((tab) => tab.view != null);
@@ -417,7 +421,7 @@ class _LibraryPageState extends State<LibraryPage>
     _frost.update(y);
     String? current;
     for (final e in _listing.offsets.entries) {
-      if (e.value <= y + 1) current = e.key;
+      if (e.value + _ruleHeight <= y + 1) current = e.key;
     }
     _letter.value = _view == 0 ? current : null;
     if (_showIndex) {
@@ -478,10 +482,15 @@ class _LibraryPageState extends State<LibraryPage>
     _reset();
   }
 
+  double _ruleHeight = 0;
+
   void _jump(String letter, {required bool animate}) {
     final target = _listing.offsets[letter];
     if (target == null || !_scroll.hasClients) return;
-    final y = target.clamp(0.0, _scroll.position.maxScrollExtent);
+    final y = (target + _ruleHeight).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
     if (animate && !Motion.reduced(context)) {
       _scroll.animateTo(
         y,
@@ -672,6 +681,16 @@ class _LibraryPageState extends State<LibraryPage>
               ),
             ),
             SortGhosts.sliver(motion: _sortMotion),
+            if (EchoColors.of(context).springChime)
+              SliverToBoxAdapter(
+                child: SpringRule(switch (_view) {
+                  0 => 'sing-along',
+                  1 => 'snapshots',
+                  2 || _bands => 'encore',
+                  _playlists => 'branch',
+                  _ => 'parade',
+                }),
+              ),
             if (_view == _folders &&
                 sources[_source].kind == SourceKind.device &&
                 remote != null)
