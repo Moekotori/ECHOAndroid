@@ -160,19 +160,19 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
 
   bool _peeking = false;
 
-  // 只让露在播放页上方的部分参与绘制，尤其避免绘制仍被挡住的底部毛玻璃。
-  final _pullOffset = ValueNotifier(0.0);
-
+  // 返回 null 以通知 ModalRoute._buildFlexibleTransitions 抑制底层外壳的 Cupertino 横移，
+  // 同时保持底层外壳的 Widget 树结构与类型完全不变（不额外包 ClipRect），
+  // 避免推入/退出播放页首帧销毁并重建 PageSurface / BackdropGroup 导致整屏闪白和 19ms 掉帧。
   @override
-  DelegatedTransitionBuilder get delegatedTransition => _paintShell;
+  DelegatedTransitionBuilder get delegatedTransition => _keepShellSteady;
 
-  Widget? _paintShell(
+  static Widget? _keepShellSteady(
     BuildContext _,
     Animation<double> _,
     Animation<double> _,
     bool _,
-    Widget? child,
-  ) => ClipRect(clipper: _ExposedShell(slide, _pullOffset), child: child);
+    Widget? _,
+  ) => null;
 
   /// 升起与收起的位置曲线。播放页按它算出离顶部多远，圆角跟着距离变化。
   late final CurvedAnimation slide = CurvedAnimation(
@@ -183,7 +183,6 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
 
   @override
   void dispose() {
-    _pullOffset.dispose();
     slide.dispose();
     super.dispose();
   }
@@ -199,29 +198,6 @@ class PlayerPageRoute extends PageRouteBuilder<void> {
       overlayEntries.first.opaque = !value;
     }
   }
-}
-
-class _ExposedShell extends CustomClipper<Rect> {
-  _ExposedShell(this.slide, this.pull)
-    : super(reclip: Listenable.merge([slide, pull]));
-
-  final Animation<double> slide;
-  final ValueNotifier<double> pull;
-
-  @override
-  Rect getClip(Size size) {
-    final top = (1 - slide.value) * size.height + math.max(0, pull.value);
-    // 包含两个圆角后方露出的区域，保留一个逻辑像素给抗锯齿边缘。
-    return Offset.zero &
-        Size(
-          size.width,
-          math.min(size.height, top + PlayerPageRoute._maxRadius + 1),
-        );
-  }
-
-  @override
-  bool shouldReclip(_ExposedShell old) =>
-      old.slide != slide || old.pull != pull;
 }
 
 /// 播放页自己跟随封面色，换歌时背景与标题一起过渡。
@@ -405,7 +381,6 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void initState() {
     super.initState();
-    if (widget.route != null) _drag.addListener(_syncPullOffset);
     _pages.addListener(_syncPage);
     PosterPalette.changes.addListener(_onPosterHue);
     final entrance = widget.route?.animation;
@@ -671,8 +646,6 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   bool get pulling => _drag.value > 0 && !_closing;
-
-  void _syncPullOffset() => widget.route?._pullOffset.value = _drag.value;
 
   Widget _lyricsPane(BuildContext context, Widget? child) {
     final t = _lyricsT;
