@@ -1,4 +1,5 @@
 import 'package:echo_mobile/design/theme.dart';
+import 'package:echo_mobile/features/lyrics/formats/lyrics_parser.dart';
 import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_mobile/features/lyrics/lyric_text.dart';
 import 'package:echo_mobile/features/lyrics/lyrics_clock.dart';
@@ -287,6 +288,103 @@ void main() {
     expect(find.text(line.translation!), findsNothing);
     expect(find.text(line.romanization!), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  test('双行日文只把能对上假名的分词作为读音，保留译文和明确标注', () {
+    LyricLine pair(String text, String second) =>
+        LyricsParser.parse('[00:01]$text\n[00:01]$second').lines.single;
+    expect(pair('あおいそら', 'a o i so ra').displayReading, 'a o i so ra');
+    expect(pair('テスト', 'te su to').displayReading, 'te su to');
+    expect(pair('青い空', 'ao i sora').displayReading, 'ao i sora');
+    expect(pair('君の歌', 'Kimi no uta!').displayReading, 'Kimi no uta!');
+    expect(pair('君の歌', 'kimi no 、 uta').displayReading, isNull);
+    expect(pair('君の歌', 'kimi no uta !').displayReading, isNull);
+    expect(pair('君の歌', 'go no more').displayReading, isNull);
+    expect(pair('君の歌', 'kimi to uta').displayReading, isNull);
+    expect(pair('目と目', 'me to me').displayReading, isNull);
+    expect(pair('目と目', 'Eye to Eye').displayReading, isNull);
+    expect(pair('男と男', 'Man to Man').displayReading, isNull);
+    expect(pair('風の音', 'Sound of the wind').displayReading, isNull);
+    expect(pair('会える', 'I see you').displayReading, isNull);
+    expect(pair('こちら', 'go to me').displayReading, isNull);
+    expect(pair('君の歌', '你的歌').displayReading, isNull);
+    expect(pair('君の歌', 'kimi no uta').secondaryCaption(''), 'kimi no uta');
+    final punctuated = LyricsParser.parse(
+      '[00:01]<00:01>君の<00:02>歌<00:03>！<00:04>\n'
+      '[00:01]kimi no uta',
+    ).lines.single;
+    expect(punctuated.pronunciationOffsets(), [0, 5, 8, 11, 11]);
+    const tagged = LyricLine(
+      Duration.zero,
+      '君の歌',
+      translation: 'kimi no uta',
+      alternates: [LyricAlternate('translation', 'kimi no uta')],
+    );
+    expect(tagged.displayReading, isNull);
+    expect(
+      const LyricLine(
+        Duration.zero,
+        '君の歌',
+        translation: 'kimi no uta',
+      ).displayReading,
+      isNull,
+    );
+  });
+
+  test('仅开启发音辅助时保留双行日文读音，隐藏普通译文', () {
+    final lines = LyricsParser.parse(
+      '[00:04]君の歌\n[00:04]kimi no uta\n'
+      '[00:10]風の音\n[00:10]Sound of the wind',
+    ).lines;
+    List<String> readings(LyricLine line) =>
+        line.companions(showPronunciation: true, showTranslation: false);
+    expect(readings(lines.first), ['kimi no uta']);
+    expect(readings(lines.last), isEmpty);
+    expect(
+      lines.first.companions(showPronunciation: false, showTranslation: false),
+      isEmpty,
+    );
+  });
+
+  testWidgets('双行日文读音按开关跟随原文，暂停回拖同步', (tester) async {
+    final lines = LyricsParser.parse(
+      '[00:01]<00:01>君<00:02>の<00:03>歌<00:04>\n'
+      '[00:01]kimi no uta',
+    ).lines;
+    var now = const Duration(seconds: 2);
+    final clock = LyricsClock(lines: lines, position: () => now);
+    addTearDown(clock.dispose);
+    Widget page(bool enabled) => MaterialApp(
+      home: Scaffold(
+        body: LyricsView(
+          lines: lines,
+          clock: clock,
+          style: const AuroraLyrics(),
+          surface: const LyricsSurface(
+            ink: Colors.white,
+            dim: Colors.grey,
+            accent: Colors.pink,
+          ),
+          fontSize: 18,
+          showTranslation: true,
+          highlightRomanization: enabled,
+          onSeek: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(page(true));
+    final reading = tester
+        .widgetList<LyricText>(find.byType(LyricText))
+        .singleWhere((w) => w.line.text == 'kimi no uta')
+        .line
+        .sweep!;
+    expect(reading.value, 5);
+    now = const Duration(milliseconds: 1500);
+    clock.sync();
+    await tester.pump();
+    expect(reading.value, 2.5);
+    await tester.pumpWidget(page(false));
+    expect(find.text('kimi no uta'), findsOneWidget);
   });
 
   testWidgets('双行粤语音节跟随原文扫色，普通英语译文不扫色', (tester) async {

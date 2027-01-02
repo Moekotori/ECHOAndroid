@@ -75,6 +75,7 @@ abstract final class LyricsParser {
               background: l.background,
               alternates: l.alternates,
               translation: l.translation,
+              untaggedLrcPair: l.untaggedLrcPair,
               romanization: l.romanization,
             ),
       ],
