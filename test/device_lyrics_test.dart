@@ -1,6 +1,7 @@
 import 'package:echo_mobile/design/cover_art.dart';
 import 'package:echo_mobile/features/library/track.dart';
 import 'package:echo_mobile/features/lyrics/device_lyrics.dart';
+import 'package:echo_mobile/features/lyrics/lyric_line.dart';
 import 'package:echo_platform/echo_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -97,6 +98,48 @@ Track track(String id) => Track(
 );
 
 void main() {
+  test('Android 双行 LRC 可按原文时钟点亮罗马音，明确标注的翻译不参与推断', () {
+    final data = preview([
+      line(
+        1000,
+        '君の歌',
+        translation: 'kimi no uta',
+        words: [(1000, 2000, '君'), (2000, 3000, 'の'), (3000, 4000, '歌')],
+      ),
+    ]);
+    LyricLine read(String format) => DeviceLyrics.displayLines(
+      LocalLyricsPreview.fromMap({...data, 'format': format}),
+    ).single;
+    for (final format in ['lrc', 'enhancedLrc']) {
+      final row = read(format).retimed((at) => at + const Duration(seconds: 1));
+      expect(row.translation, 'kimi no uta');
+      expect(row.displayReading, 'kimi no uta');
+      expect(row.pronunciationOffsets(), [0, 5, 8, 11]);
+      expect(row.companions(showPronunciation: true, showTranslation: true), [
+        'kimi no uta',
+      ]);
+      expect(row.copyWith(translation: 'mori no uta').displayReading, isNull);
+    }
+    expect(read('json').displayReading, isNull);
+    expect(read('ttml').displayReading, isNull);
+  });
+
+  test('内嵌 LRC 恢复逐字后仍可识别双行读音', () async {
+    final repeated = preview([
+      for (var i = 0; i < 4; i++)
+        line(i * 500, 'あおいね', translation: 'a o i ne'),
+      for (var i = 0; i < 4; i++)
+        line(2000 + i * 500, 'しろいね', translation: 'shi ro i ne'),
+    ]);
+    final source = DeviceLyrics(
+      _Library(embedded: repeated),
+      priority: () => '内嵌歌词',
+    );
+    final lines = await source.load(track('repeated'));
+    expect(lines.map((l) => l.displayReading), ['a o i ne', 'shi ro i ne']);
+    expect(lines.first.words, hasLength(4));
+  });
+
   test('Android 未标角色的日文三行词优先取中文译文，明确标记的格式保持原角色', () {
     final data = preview([
       {

@@ -281,6 +281,7 @@ class DeviceLyrics {
             sourceAt: first.sourceAt,
             speaker: first.speaker,
             translation: first.translation,
+            untaggedLrcPair: first.untaggedLrcPair,
             romanization: first.romanization,
           ),
         );
@@ -386,7 +387,7 @@ class DeviceLyrics {
         );
     final lines = <LyricLine>[
       for (final l in preview.lines)
-        if (l.startMs != null) _line(l, romajiFirst: romajiFirst),
+        if (l.startMs != null) _line(l, lrc: lrc, romajiFirst: romajiFirst),
     ];
     // 原生层已按时间排好；这里再稳定排序一次，防止个别格式乱序。
     mergeSort(lines, compare: (a, b) => a.at.compareTo(b.at));
@@ -399,7 +400,11 @@ class DeviceLyrics {
     if (l.kana case final kana? when kana.isNotEmpty)
       LyricAlternate('kana', kana),
   ];
-  static LyricLine _line(LocalLyricsLine l, {required bool romajiFirst}) {
+  static LyricLine _line(
+    LocalLyricsLine l, {
+    required bool lrc,
+    required bool romajiFirst,
+  }) {
     final swap =
         romajiFirst &&
         LyricLine.readingFirst(
@@ -438,6 +443,11 @@ class DeviceLyrics {
       background: l.background,
       alternates: alternates,
       translation: swap ? l.romanization : l.translation,
+      untaggedLrcPair:
+          lrc &&
+          l.translation != null &&
+          l.romanization == null &&
+          alternates.isEmpty,
       romanization: swap ? l.translation : l.romanization,
     );
   }

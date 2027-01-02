@@ -77,6 +77,7 @@ class LyricLine {
     this.text, {
     this.words = const [],
     this.translation,
+    this.untaggedLrcPair = false,
     this.romanization,
     this.romanizationWords = const [],
     this.end,
@@ -91,6 +92,7 @@ class LyricLine {
     this.at,
     this.words, {
     this.translation,
+    this.untaggedLrcPair = false,
     this.romanization,
     this.romanizationWords = const [],
     this.end,
@@ -110,6 +112,9 @@ class LyricLine {
 
   /// 同一时间的第二行，通常是翻译。
   final String? translation;
+
+  /// LRC 同一时间只有原文和一行未标明角色的文字。
+  final bool untaggedLrcPair;
 
   /// 同一时间的第三行，通常是罗马音。
   final String? romanization;
@@ -136,6 +141,9 @@ class LyricLine {
     sourceAt: sourceAt,
     alternates: alternates ?? this.alternates,
     translation: translation ?? this.translation,
+    untaggedLrcPair:
+        untaggedLrcPair &&
+        (translation == null || translation == this.translation),
     romanization: romanization ?? this.romanization,
     romanizationWords: romanizationWords ?? this.romanizationWords,
   );
@@ -159,6 +167,7 @@ class LyricLine {
       speaker: speaker,
       background: background,
       translation: translation,
+      untaggedLrcPair: untaggedLrcPair,
       romanization: romanization,
       words: move(words),
       romanizationWords: move(romanizationWords),
@@ -185,6 +194,7 @@ class LyricLine {
           row,
     ],
     translation: translation ? null : this.translation,
+    untaggedLrcPair: !translation && untaggedLrcPair,
     romanization: romanization ? null : this.romanization,
     romanizationWords: romanization ? const [] : romanizationWords,
   );
@@ -234,16 +244,17 @@ class LyricLine {
     caseSensitive: false,
   );
 
-  // Untagged two-row Cantonese LRC often puts the reading in the translation
-  // slot. Require a syllable per Han character before animating that row.
+  // 双行歌词的第二行可能是读音。只在显示时推断，保留原有的翻译和时间。
   bool get translationIsReading {
     final value = translation;
     if (value == null ||
         pronunciation != null ||
         alternates.isNotEmpty ||
-        _kana.hasMatch(text) ||
         _latin.hasMatch(text)) {
       return false;
+    }
+    if (_kana.hasMatch(text)) {
+      return untaggedLrcPair && _matchesRomaji(value);
     }
     final count = _han.allMatches(text).length;
     if (count == 0) return false;
@@ -255,6 +266,60 @@ class LyricLine {
     return syllables.length == count &&
         (count >= 3 || syllables.every(_tone.hasMatch)) &&
         syllables.every(_syllable.hasMatch);
+  }
+
+  // 每个字有独立的读音时，逐个核对假名。仅凭拉丁字母的拼法会把
+  // “I see you” 等英文译文也当成罗马音。汉字可对应多个音拍。
+  static final _kanaReadings =
+      ('あa いi うu えe おo かka きki くku けke こko がga ぎgi ぐgu げge ごgo '
+              'さsa しshi すsu せse そso ざza じji ずzu ぜze ぞzo '
+              'たta ちchi つtsu てte とto だda ぢji づzu でde どdo '
+              'なna にni ぬnu ねne のno はha ひhi ふfu へhe ほho '
+              'ばba びbi ぶbu べbe ぼbo ぱpa ぴpi ぷpu ぺpe ぽpo '
+              'まma みmi むmu めme もmo やya ゆyu よyo らra りri るru れre ろro '
+              'わwa をwo んn はwa へe をo')
+          .split(' ')
+          .toSet();
+  static final _mora = RegExp(
+    r'[kgsztdnhbpmrwjf]?[aiueo]|[kgtdnhbpmr]?y[auo]|sh[aiuo]|ch[aiuo]|tsu|n',
+  );
+
+  bool _matchesRomaji(String value) {
+    final readings = LyricWord._visibleText.allMatches(value).iterator;
+    var units = 0;
+    var kanaCount = 0;
+    var longReadings = 0;
+    for (final match in _pronouncedUnits.allMatches(text)) {
+      if (!readings.moveNext()) return false;
+      final reading = readings.current[0]!
+          .replaceAll(_readingPunctuation, '')
+          .toLowerCase();
+      if (reading.isEmpty) return false;
+      units++;
+      final unit = match[0]!;
+      if (_han.hasMatch(unit)) {
+        var offset = 0;
+        var vowels = 0;
+        while (offset < reading.length) {
+          final mora = _mora.matchAsPrefix(reading, offset);
+          if (mora == null) return false;
+          offset = mora.end;
+          if (mora[0] != 'n') vowels++;
+        }
+        if (vowels == 0) return false;
+        if (vowels > 1) longReadings++;
+        continue;
+      }
+      final kana = unit.codeUnitAt(0);
+      final hiragana = kana >= 0x30a1 && kana <= 0x30f6
+          ? String.fromCharCode(kana - 0x60)
+          : unit;
+      if (!_kanaReadings.contains(hiragana + reading)) return false;
+      kanaCount++;
+    }
+    if (units < 3 || readings.moveNext()) return false;
+    // 单靠 no、to 等短词会误判 Man to Man 等译文，另需两个含多个元音的读音。
+    return kanaCount >= 2 || (kanaCount == 1 && longReadings >= 2);
   }
 
   // Same-time LRC rows have no role labels. Some Japanese files put romaji
@@ -330,7 +395,11 @@ class LyricLine {
     final syllables = LyricWord._visibleText.allMatches(reading).toList();
     if (syllables.length < 2) return null;
     final units = <(int, int)>[];
-    if (words.isNotEmpty && words.length == syllables.length) {
+    // 日文双行按字推断。时间块可能合并多个字，也可能单独包含标点。
+    final inferredRomaji = pronunciation == null && _kana.hasMatch(text);
+    if (!inferredRomaji &&
+        words.isNotEmpty &&
+        words.length == syllables.length) {
       var start = 0;
       for (final word in words) {
         final end = start + word.text.length;
