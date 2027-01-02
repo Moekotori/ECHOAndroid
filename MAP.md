@@ -124,9 +124,15 @@ PC 协议以 D:\ECHO-GPUI 为准；已有 Android 行为与原生组件参考 D:
 
 真机运行 `flutter run --profile --dart-define=ECHO_FRAME_PROFILE=true`，分别在曲库快滚、播放页翻页、逐字歌词跟随时查看 `[ECHO frames]`。仅 [profile 入口](lib/main.dart)显式开启后，[耗时统计](lib/app/frame_profile.dart)按主视图报告的刷新率，每 120 个渲染帧输出 UI 和 raster 的 P95、最大值及任一阶段超预算的帧数。刷新率改变时清空当前组。超预算计数不能直接换算为屏幕实际掉帧数。
 
-**Android 双屏歌词（v2.1）。** 本机播放且有可用副屏时，从首页侧边菜单搜索框下方或播放设置点「双屏歌词」。[应用外壳](lib/app/app_shell.dart)在副屏就绪后推入[只读封面和歌词](lib/features/duo/duo_display.dart)，复用 [PlayerPage](lib/features/player/player_page.dart) 的歌词加载与时钟。下屏点「退出双屏」或在主屏按系统返回键即可回到原页。空队列时先退出再用原曲库。遥控电脑或局域网投送时不接管本机播放。
+**Android 双屏歌词。** 本机播放且有可用副屏时，从首页侧边菜单搜索框下方或播放设置点「双屏歌词」。[应用外壳](lib/app/app_shell.dart)在副屏就绪后推入[只读封面和歌词](lib/features/duo/duo_display.dart)，复用 [PlayerPage](lib/features/player/player_page.dart) 的歌词加载与时钟。下屏点「退出双屏」或在主屏按系统返回键即可回到原页。空队列时可在下屏打开专辑选歌。遥控电脑或局域网投送时不接管本机播放。
 
 [Android 宿主](android/app/src/main/kotlin/app/echo/echo_mobile/DuoHost.kt)负责副屏监听、[窗口和引擎 B](android/app/src/main/kotlin/app/echo/echo_mobile/DuoWindow.kt)的创建与释放；B 不注册播放插件。手柄按钮和方向帽显式送到[下屏控制台](lib/features/duo/duo_console.dart)，与触摸共用[操作逻辑](lib/features/duo/deck_controller.dart)。[会话](lib/features/duo/duo_session.dart)只在引擎 A 调用原生播放通道，按队列版本、索引和曲目 ID 校验选曲。播放中每 500 ms 发送[进度锚点](lib/features/duo/duo_protocol.dart)，暂停、跳转或换曲时校正。副屏重建后重新握手，旧会话的请求不再生效。
+
+[下屏专辑页](lib/features/duo/duo_library.dart)通过[分页状态](lib/features/duo/deck_library.dart)和会话读取本机专辑。Y 切换专辑与队列，L2 或播放栏按钮切换播放模式。[输出面板](lib/features/duo/duo_output_panel.dart)展示信号路径和 USB 诊断，可切换 USB 独占。专辑选歌在读取曲目后再次核对引擎和本机输出，丢弃切换设备或重建副屏前的请求。任一窗口获焦时，手柄事件都交给同一个 [DuoGamepad](android/app/src/main/kotlin/app/echo/echo_mobile/DuoGamepad.kt)。
+
+[上屏样式分发](lib/features/duo/skins/duo_skins.dart)按[皮肤定义](lib/features/duo/duo_skin.dart)组装只读画面。无时间轴的歌词经 [DuoUpperLink](lib/features/duo/duo_upper_link.dart)通知下屏显示翻页键，按列表滚动或按行推进。
+
+短验用 `flutter test --no-pub test/duo_library_test.dart test/duo_output_test.dart test/duo_playback_test.dart test/duo_display_test.dart`。各皮肤另见 `test/duo_skin_*_test.dart`。真机检查系统菜单关闭后的手柄输入和下屏翻页。
 
 X 与触摸播放键共用一次待确认操作：按钮和队列当前行先显示同一目标，收到匹配回执和稳定的同曲播放意图后解除；失败或超时退回最近状态，不自动重发。进度只看实际播放。同一队列内切歌只同步当前索引。队列快照与播放锚点分帧到达时保留列表，版本和索引对齐、布局完成后才把选择行移入可见区。B 取消拖动或回到当前行。
 
