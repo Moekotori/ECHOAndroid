@@ -5042,5 +5042,15 @@
   "duoPanelControls": "←→ Switch page  ↑↓ Select  A Details  B Close  X Play/pause  L/R Skip  Y Albums",
   "duoPanelSwitchControls": "←→ Switch page  ↑↓ Select  A Toggle USB exclusive  B Close  X Play/pause  L/R Skip  Y Albums",
   "duoPanelClose": "Close panel",
-  "duoReadFailed": "Could not read. Retrying."
+  "duoReadFailed": "Could not read. Retrying.",
+  "homeWidgetSection": "Home screen widgets",
+  "homeWidgetFooter": "You can also long-press a widget on the home screen to adjust its background and color over your wallpaper.",
+  "widgetBackground": "Widget background",
+  "widgetBgSolid": "Solid",
+  "widgetBgTranslucent": "Translucent",
+  "widgetBgTransparent": "None",
+  "widgetTheme": "Widget color",
+  "widgetThemeSystem": "System",
+  "widgetThemeLight": "Light",
+  "widgetThemeDark": "Dark"
 }

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="echo_widget_bg">#FF1A1A1F</color>
+    <color name="echo_widget_bg_translucent">#7A14141A</color>
+    <color name="echo_widget_bg_translucent_stroke">#2EFFFFFF</color>
     <color name="echo_widget_high">#FF26262C</color>
     <color name="echo_widget_fg">#FFF4F4F6</color>
     <color name="echo_widget_fg2">#FFA6A6AE</color>

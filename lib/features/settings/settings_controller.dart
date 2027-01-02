@@ -326,6 +326,7 @@ class SettingsController extends ChangeNotifier {
     'darkStart': '22:00',
     'darkEnd': '07:00', 'textSize': '标准', 'coverAccent': false,
     'motion': '完整', 'language': systemLanguage,
+    'widgetBackground': 'solid', 'widgetTheme': 'system',
     // 自定义背景：图片文件名、取景（按原图归一化）、调色、遮罩与显示范围
     'bgImage': '', 'bgIntroImage': '', 'showIntroImage': true,
     'bgCropX': 0.0, 'bgCropY': 0.0, 'bgCropW': 1.0, 'bgCropH': 1.0,

@@ -93,7 +93,25 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
 
     private var surface: EchoPlaybackSurfaceSnapshot? = null
     var lyricsPlacementChanged: ((Boolean) -> Unit)? = null
+    var appearanceChanged: ((EchoWidgetAppearance) -> Unit)? = null
     fun lyricsPlaced() = manager.getAppWidgetIds(ComponentName(context, EchoLyricsWidget::class.java)).isNotEmpty()
+
+    private var appearance: EchoWidgetAppearance = EchoWidgetAppearance.load(context)
+    fun currentAppearance(): EchoWidgetAppearance = appearance
+    fun isAppearanceEditedByWidget(): Boolean = EchoWidgetAppearance.isEditedByWidget(context)
+
+    fun setAppearance(next: EchoWidgetAppearance, notifyApp: Boolean = false) {
+        val normalized = EchoWidgetAppearance(
+            background = EchoWidgetAppearance.normalizeBackground(next.background),
+            theme = EchoWidgetAppearance.normalizeTheme(next.theme),
+        )
+        EchoWidgetAppearance.save(context, normalized, editedByWidget = notifyApp)
+        if (appearance != normalized) {
+            appearance = normalized
+            if (notifyApp) appearanceChanged?.invoke(normalized)
+        }
+        requestRender(force = true)
+    }
 
     private var surfaceRate = 1.0
     private var surfaceAt = SystemClock.elapsedRealtime()
@@ -104,7 +122,12 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
     private var row: Triple<String, LibraryTrackEntity?, Boolean?>? = null
     private var drawn: DrawnWidget? = null
 
-    private data class DrawnWidget(val model: EchoWidgetModel, val cover: Bitmap?, val thumbs: List<Bitmap?>)
+    private data class DrawnWidget(
+        val model: EchoWidgetModel,
+        val cover: Bitmap?,
+        val thumbs: List<Bitmap?>,
+        val appearance: EchoWidgetAppearance,
+    )
     private data class ArtworkKey(val mediaId: String?, val source: String?)
 
     init {
@@ -257,15 +280,15 @@ internal class EchoWidgetRuntime private constructor(private val context: Contex
         val lyricState = if (EchoWidgetKind.Lyrics in kinds) lyrics.stateFor(model, now) else EchoWidgetLyricState.Idle
         val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val visual = DrawnWidget(model.visualKey(), cover, thumbs)
+        val visual = DrawnWidget(model.visualKey(), cover, thumbs, appearance)
         val full = forceNext || visual != drawn
         forceNext = false
         if (full) {
-            val views = EchoWidgetViews(context, model, cover, thumbs, lyricState, night, now)
+            val views = EchoWidgetViews(context, model, cover, thumbs, lyricState, night, now, appearance)
             targets.forEach { (kind, ids) -> manager.updateAppWidget(ids, views.full(kind)) }
             drawn = visual
         } else {
-            val views = EchoWidgetViews(context, model, null, emptyList(), lyricState, night, now)
+            val views = EchoWidgetViews(context, model, null, emptyList(), lyricState, night, now, appearance)
             targets.forEach { (kind, ids) -> views.partial(kind)?.let { manager.partiallyUpdateAppWidget(ids, it) } }
         }
         val artworkRetryAt = (listOf(currentArt) + queueArt).mapNotNull { it?.retryAt }.minOrNull()

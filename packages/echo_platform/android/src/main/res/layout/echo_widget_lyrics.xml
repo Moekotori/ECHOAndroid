@@ -82,6 +82,7 @@
     </LinearLayout>
 
     <FrameLayout
+        android:id="@+id/ew_divider"
         android:layout_width="match_parent"
         android:layout_height="1dp"
         android:layout_marginTop="8dp"
@@ -136,6 +137,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/ew_lyric_controls"
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:background="@drawable/echo_widget_lyric_controls"

@@ -1654,6 +1654,23 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
           ),
         ],
       ),
+      if (HomeScreenWidgets.supported)
+        SettingSection(
+          title: l10n.homeWidgetSection,
+          footer: l10n.homeWidgetFooter,
+          rows: [
+            SegmentSetting(
+              'widgetBackground',
+              label: l10n.widgetBackground,
+              options: ['solid', 'translucent', 'transparent'],
+            ),
+            SegmentSetting(
+              'widgetTheme',
+              label: l10n.widgetTheme,
+              options: ['system', 'light', 'dark'],
+            ),
+          ],
+        ),
     ],
   ),
   SettingPage(
@@ -2046,6 +2063,18 @@ String settingValueLabel(AppLocalizations l10n, String key, String value) {
       return value == 'balanced'
           ? l10n.usbBufferBalanced
           : l10n.usbBufferStable;
+    case 'widgetBackground':
+      return switch (value) {
+        'translucent' => l10n.widgetBgTranslucent,
+        'transparent' => l10n.widgetBgTransparent,
+        _ => l10n.widgetBgSolid,
+      };
+    case 'widgetTheme':
+      return switch (value) {
+        'light' => l10n.widgetThemeLight,
+        'dark' => l10n.widgetThemeDark,
+        _ => l10n.widgetThemeSystem,
+      };
   }
   if (key == 'updateSource') {
     return AppUpdates.sources[value] ?? l10n.updateSourceDirect;

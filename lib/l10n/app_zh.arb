@@ -3102,5 +3102,15 @@
   "duoPanelControls": "←→ 切换页面  ↑↓ 选择  A 展开收起  B 关闭  X 播放/暂停  L/R 切歌  Y 专辑",
   "duoPanelSwitchControls": "←→ 切换页面  ↑↓ 选择  A 开关 USB 独占  B 关闭  X 播放/暂停  L/R 切歌  Y 专辑",
   "duoPanelClose": "关闭面板",
-  "duoReadFailed": "读取失败，正在重试"
+  "duoReadFailed": "读取失败，正在重试",
+  "homeWidgetSection": "桌面小组件",
+  "homeWidgetFooter": "也可以在桌面长按小组件进入设置，直接对照壁纸调整透明度和配色。",
+  "widgetBackground": "小组件背景",
+  "widgetBgSolid": "默认",
+  "widgetBgTranslucent": "半透明",
+  "widgetBgTransparent": "无背景",
+  "widgetTheme": "小组件配色",
+  "widgetThemeSystem": "跟随系统",
+  "widgetThemeLight": "浅色",
+  "widgetThemeDark": "深色"
 }
