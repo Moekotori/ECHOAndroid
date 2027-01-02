@@ -417,6 +417,58 @@ Map<String, Object?> _hostAnswer(Map message) {
 }
 
 void main() {
+  test(
+    'scrolling backwards loads the visible page even with a distant cursor',
+    () {
+      final library = DeckLibrary()
+        ..gridCursor = 600
+        ..touchIndex = 180;
+      final offsets = library.pending().map((read) => read.$2['offset']);
+      expect(offsets, contains(180));
+    },
+  );
+
+  testWidgets('reopening the same album ignores the first read timeout', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    ui.holdAlbumId = 'a0';
+    ui.holdAlbumTracks = Completer<Object?>();
+    await ui.openLibrary();
+    await ui.press('A');
+    expect(ui.heldAlbumTracksRequest, isNotNull);
+    await ui.press('B');
+    ui.holdAlbumTracks = null;
+    await ui.press('A');
+    await ui.settle();
+    expect(ui.albumSongRow(0), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await ui.settle();
+    expect(ui.albumSongRow(0), findsOneWidget);
+    expect(find.text('读取失败'), findsNothing);
+  });
+
+  testWidgets('a late pick cannot close a different album', (tester) async {
+    final ui = await _Deck.open(tester);
+    ui.albums = 8;
+    await ui.openLibrary();
+    await ui.press('A');
+    await ui.settle();
+    final held = Completer<Object?>();
+    ui.holdCommand = held;
+    await ui.press('A');
+    final pick = ui.lastCommand;
+    await ui.press('B');
+    await ui.press('right');
+    await ui.press('A');
+    await ui.settle();
+    expect(ui.albumSongRow(0), findsOneWidget);
+    held.complete({'ok': true, 'requestId': pick['requestId']});
+    await ui.settle();
+    expect(ui.albumSongRow(0), findsOneWidget);
+  });
+
   testWidgets(
     'Y opens the library, closes onto the queue, and reopens at the start',
     (tester) async {

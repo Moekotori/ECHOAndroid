@@ -220,7 +220,8 @@ class DuoSession extends ChangeNotifier {
         // A read never queues behind playback, so a stuck command cannot
         // keep the output panel waiting.
         if (raw['type'] == 'query') return _answer(raw);
-        final result = _commands.then((_) => _execute(raw));
+        final age = Stopwatch()..start();
+        final result = _commands.then((_) => _execute(raw, age));
         _commands = result.then<void>((_) {});
         return result;
       default:
@@ -228,7 +229,7 @@ class DuoSession extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, Object?>> _execute(Map data) async {
+  Future<Map<String, Object?>> _execute(Map data, Stopwatch age) async {
     final id = data['engineId'];
     Map<String, Object?> result([String? error]) => {
       'requestId': data['requestId'],
@@ -236,6 +237,8 @@ class DuoSession extends ChangeNotifier {
       'error': error,
     };
     if (!active || id != _engine || !isLocal()) return result('stale');
+    final remaining = duoCommandTimeout - age.elapsed;
+    if (remaining <= Duration.zero) return result('timeout');
     try {
       if (data['type'] == 'refresh') {
         await _reload();
@@ -300,7 +303,7 @@ class DuoSession extends ChangeNotifier {
         case 'playLibrary':
           final library = this.library;
           if (library == null) return result('unavailable');
-          final error = await _playLibrary(data, library);
+          final error = await _playLibrary(data, library, remaining);
           if (error != null) return result(error);
         case 'lyricScroll':
           // 下屏替上屏翻静态歌词：方向只认 ±1，一页有多少归上屏自己算。
@@ -316,6 +319,8 @@ class DuoSession extends ChangeNotifier {
       }
       if (id == _engine && data['action'] != 'lyricScroll') _sync();
       return result();
+    } on TimeoutException {
+      return result('timeout');
     } on PlatformException catch (error) {
       if (id == _engine) unawaited(_reload());
       return result(error.code == 'queueChanged' ? 'queueChanged' : 'failed');
@@ -328,7 +333,11 @@ class DuoSession extends ChangeNotifier {
   /// pick replaces the queue with that album's tracks. A pick the album no
   /// longer contains answers `libraryChanged` instead of playing a different
   /// song.
-  Future<String?> _playLibrary(Map data, LocalMusicLibrary library) async {
+  Future<String?> _playLibrary(
+    Map data,
+    LocalMusicLibrary library,
+    Duration remaining,
+  ) async {
     final trackId = data['trackId'];
     if (trackId is! String || trackId.isEmpty) return 'failed';
     final kind = data['kind'];
@@ -338,7 +347,8 @@ class DuoSession extends ChangeNotifier {
       case 'album':
         final albumId = data['albumId'];
         if (albumId is! String || albumId.isEmpty) return 'failed';
-        final rows = await library.albumTracks(albumId);
+        // Time spent behind a previous command counts against the deck's timeout.
+        final rows = await library.albumTracks(albumId).timeout(remaining);
         // Album lookup can outlive the deck or a switch away from local output.
         if (!active || data['engineId'] != _engine || !isLocal()) {
           return 'stale';

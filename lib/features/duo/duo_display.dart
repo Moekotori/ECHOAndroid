@@ -509,6 +509,7 @@ class _DuoHostState extends State<_DuoHost> {
   int _line = 0;
   int _seenPages = 0;
   Timer? _settle;
+  double? _pageTarget;
   bool _published = false;
 
   @override
@@ -557,7 +558,7 @@ class _DuoHostState extends State<_DuoHost> {
     }
   }
 
-  /// 合成时间轴：每行一秒，「播放位置」就是下屏推到的行号。
+  /// 合成时间轴：每行一毫秒，「播放位置」就是下屏推到的行号。
   void _syncLine() {
     _lineClock?.dispose();
     _lineClock = null;
@@ -576,6 +577,7 @@ class _DuoHostState extends State<_DuoHost> {
   /// 作者的列表对静态歌词把锚点停在末行；等它首帧停稳后跳回顶部。
   void _scheduleTop() {
     _settle?.cancel();
+    _pageTarget = null;
     if (!widget.topOnFirstFrame || !widget.plain) return;
     _settle = Timer(const Duration(milliseconds: 160), () {
       if (!mounted) return;
@@ -592,8 +594,8 @@ class _DuoHostState extends State<_DuoHost> {
     _page(link.direction);
   }
 
-  void _page(int direction) {
-    if (direction == 0) return;
+  void _page(int direction, {bool afterLayout = false}) {
+    if (!widget.plain || direction == 0) return;
     if (widget.mode == DuoStaticMode.line) {
       if (_lineLyrics.isEmpty) return;
       _line = math.min(
@@ -604,11 +606,33 @@ class _DuoHostState extends State<_DuoHost> {
       return;
     }
     final scroll = _mainScrollable();
-    if (scroll == null) return;
+    if (scroll == null) {
+      // The deck may send its first press while the new list is being laid out.
+      if (!afterLayout) {
+        final lines = widget.lines;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(lines, widget.lines)) {
+            _page(direction, afterLayout: true);
+          }
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
+      return;
+    }
     final position = scroll.position;
     if (!position.hasContentDimensions) return;
-    final target = (position.pixels + direction * position.viewportDimension * .8)
+    // A quick second press starts from the previous destination. The first
+    // press also takes precedence over a pending initial jump to the top.
+    if (_settle?.isActive == true) {
+      _settle!.cancel();
+      position.jumpTo(position.minScrollExtent);
+    }
+    final from = position.isScrollingNotifier.value
+        ? _pageTarget ?? position.pixels
+        : position.pixels;
+    final target = (from + direction * position.viewportDimension * .8)
         .clamp(position.minScrollExtent, position.maxScrollExtent);
+    _pageTarget = target;
     position.animateTo(
       target,
       duration: const Duration(milliseconds: 260),

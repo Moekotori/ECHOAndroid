@@ -685,105 +685,116 @@ class _TransportState extends State<_Transport> with VisualTicks {
               )
             : null;
         _position.value = deck.scrub ?? anchor?.position ?? 0;
+        final controls = <Widget>[
+          IconButton(
+            key: const ValueKey('duo-transport-mode'),
+            tooltip: context.l10n.playModeSemantics(
+              (anchor?.playMode ?? PlayMode.loopAll).localizedLabel(
+                context.l10n,
+              ),
+            ),
+            iconSize: 28,
+            // Explicit dimming: the transport bar's default icon colour
+            // does not change for a disabled IconButton in this theme.
+            icon: Icon(
+              playModeIcon(anchor?.playMode ?? PlayMode.loopAll),
+              color: deck.canCycleMode ? null : _muted.withValues(alpha: 0.3),
+            ),
+            onPressed: deck.canCycleMode ? deck.cycleMode : null,
+          ),
+          IconButton(
+            tooltip: context.l10n.previousTrack,
+            iconSize: 30,
+            icon: const Icon(Icons.skip_previous_rounded),
+            onPressed: deck.hasTrack && anchor!.hasPrevious
+                ? () => deck.transport('previous')
+                : null,
+          ),
+          IconButton.filled(
+            tooltip: playing ? context.l10n.pause : context.l10n.play,
+            iconSize: 30,
+            style: IconButton.styleFrom(
+              backgroundColor: _mint,
+              foregroundColor: _dark,
+            ),
+            icon: Icon(
+              playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            ),
+            onPressed: deck.hasTrack ? () => deck.transport('toggle') : null,
+          ),
+          IconButton(
+            tooltip: context.l10n.nextTrack,
+            iconSize: 30,
+            icon: const Icon(Icons.skip_next_rounded),
+            onPressed: deck.hasTrack && anchor!.hasNext
+                ? () => deck.transport('next')
+                : null,
+          ),
+        ];
+        final timeline = ValueListenableBuilder<int>(
+          valueListenable: _position,
+          builder: (context, ms, _) {
+            final limit = duration > 0 ? duration : 1;
+            final position = ms.clamp(0, limit);
+            const text = TextStyle(fontSize: 13, color: _muted);
+            return Row(
+              children: [
+                Text(_time(position), style: text),
+                Expanded(
+                  child: CommitSlider(
+                    target: (deck, anchor?.revision, anchor?.current, duration),
+                    value: position.toDouble(),
+                    max: limit.toDouble(),
+                    activeColor: _mint,
+                    onStart: (value) => deck.beginDrag(value.round()),
+                    onPreview: (value) => deck.drag(value.round()),
+                    onCancel: () {
+                      if (deck.scrub != null) deck.cancel();
+                    },
+                    onCommit: deck.seekable ? (_) => deck.commitDrag() : null,
+                  ),
+                ),
+                Text(_time(duration), style: text),
+              ],
+            );
+          },
+        );
+        final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
         return ColoredBox(
           color: const Color(0xff162331),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            child: Row(
-              children: [
-                IconButton(
-                  key: const ValueKey('duo-transport-mode'),
-                  tooltip: context.l10n.playModeSemantics(
-                    (anchor?.playMode ?? PlayMode.loopAll).localizedLabel(
-                      context.l10n,
-                    ),
-                  ),
-                  iconSize: 28,
-                  // Explicit dimming: the transport bar's default icon colour
-                  // does not change for a disabled IconButton in this theme.
-                  icon: Icon(
-                    playModeIcon(anchor?.playMode ?? PlayMode.loopAll),
-                    color: deck.canCycleMode
-                        ? null
-                        : _muted.withValues(alpha: 0.3),
-                  ),
-                  onPressed: deck.canCycleMode ? deck.cycleMode : null,
-                ),
-                IconButton(
-                  tooltip: context.l10n.previousTrack,
-                  iconSize: 30,
-                  icon: const Icon(Icons.skip_previous_rounded),
-                  onPressed: deck.hasTrack && anchor!.hasPrevious
-                      ? () => deck.transport('previous')
-                      : null,
-                ),
-                IconButton.filled(
-                  tooltip: playing ? context.l10n.pause : context.l10n.play,
-                  iconSize: 30,
-                  style: IconButton.styleFrom(
-                    backgroundColor: _mint,
-                    foregroundColor: _dark,
-                  ),
-                  icon: Icon(
-                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  ),
-                  onPressed: deck.hasTrack
-                      ? () => deck.transport('toggle')
-                      : null,
-                ),
-                IconButton(
-                  tooltip: context.l10n.nextTrack,
-                  iconSize: 30,
-                  icon: const Icon(Icons.skip_next_rounded),
-                  onPressed: deck.hasTrack && anchor!.hasNext
-                      ? () => deck.transport('next')
-                      : null,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ValueListenableBuilder<int>(
-                    valueListenable: _position,
-                    builder: (context, ms, _) {
-                      final limit = duration > 0 ? duration : 1;
-                      final position = ms.clamp(0, limit);
-                      const text = TextStyle(fontSize: 13, color: _muted);
-                      return Row(
-                        children: [
-                          Text(_time(position), style: text),
-                          Expanded(
-                            child: CommitSlider(
-                              target: (
-                                deck,
-                                anchor?.revision,
-                                anchor?.current,
-                                duration,
-                              ),
-                              value: position.toDouble(),
-                              max: limit.toDouble(),
-                              activeColor: _mint,
-                              onStart: (value) => deck.beginDrag(value.round()),
-                              onPreview: (value) => deck.drag(value.round()),
-                              onCancel: () {
-                                if (deck.scrub != null) deck.cancel();
-                              },
-                              onCommit: deck.seekable
-                                  ? (_) => deck.commitDrag()
-                                  : null,
-                            ),
-                          ),
-                          Text(_time(duration), style: text),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-                // 静态歌词不会自己走：上屏翻页键只在那时亮出。
-                if (deck.lyricsStatic) ...[
-                  const SizedBox(width: 6),
-                  _LyricPager(deck: deck),
-                ],
-                const SizedBox(width: 10),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Keep full-sized buttons and a usable seek bar on smaller displays.
+                final width = constraints.maxWidth;
+                final stacked =
+                    width <
+                    (deck.lyricsStatic ? 440 + 160 * scale : 280 + 80 * scale);
+                final buttons = Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ...controls,
+                    if (!stacked) ...[
+                      const SizedBox(width: 8),
+                      Expanded(child: timeline),
+                    ],
+                    if (deck.lyricsStatic) ...[
+                      const SizedBox(width: 6),
+                      _LyricPager(
+                        deck: deck,
+                        showLabel: !stacked || width >= 310 + 140 * scale,
+                      ),
+                    ],
+                  ],
+                );
+                return stacked
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [buttons, timeline],
+                      )
+                    : buttons;
+              },
             ),
           ),
         );
@@ -794,7 +805,8 @@ class _TransportState extends State<_Transport> with VisualTicks {
 
 /// 替上屏翻静态歌词的两个键；上屏自己不收输入，翻页只能从这里发。
 class _LyricPager extends StatelessWidget {
-  const _LyricPager({required this.deck});
+  const _LyricPager({required this.deck, required this.showLabel});
+  final bool showLabel;
 
   final DeckController deck;
 
@@ -804,10 +816,11 @@ class _LyricPager extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          l10n.duoUpperLyrics,
-          style: const TextStyle(fontSize: 13, color: _muted),
-        ),
+        if (showLabel)
+          Text(
+            l10n.duoUpperLyrics,
+            style: const TextStyle(fontSize: 13, color: _muted),
+          ),
         IconButton(
           tooltip: l10n.duoLyricsPageUp,
           iconSize: 30,

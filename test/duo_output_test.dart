@@ -1902,6 +1902,47 @@ void main() {
     expect(find.text('操作未完成，请重试'), findsNothing);
   });
 
+  testWidgets('a late exclusive refusal leaves the next switch pending', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.output();
+    await ui.load();
+    await tester.tap(ui.chip);
+    await ui.settle();
+    await ui.press('down', repeat: 5);
+    final first = Completer<Object?>();
+    ui.holdCommand = first;
+    await ui.press('A');
+    final id = ui.commands.single['requestId'];
+    await ui.output(exclusive: false);
+    ui.holdCommand = null;
+    await ui.press('A');
+    expect(ui.switchValue, isTrue);
+    first.complete({'ok': false, 'requestId': id, 'error': 'failed'});
+    await ui.settle();
+    expect(ui.switchValue, isTrue);
+    expect(find.text('操作未完成，请重试'), findsNothing);
+    await ui.output(exclusive: true);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('static lyrics can be paged on a narrow lower display', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    await ui.send({'type': 'locale', 'tag': 'en'});
+    tester.view.physicalSize = const Size(800, 720);
+    await ui.send({'type': 'lyrics', 'static': true});
+    await ui.settle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('Page the upper lyrics down'));
+    await ui.settle();
+    expect(ui.commands.last['action'], 'lyricScroll');
+    expect(ui.commands.last['direction'], 1);
+  });
+
   testWidgets('a lyricScroll refused after the pager closed stays quiet', (
     tester,
   ) async {

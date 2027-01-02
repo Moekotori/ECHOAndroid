@@ -570,8 +570,7 @@ class DeckController extends ChangeNotifier {
     if (!_albumOpen) {
       _openAlbumPage();
     } else if (library.level == DeckLibraryLevel.album) {
-      library.level = DeckLibraryLevel.grid;
-      library.albumSongs = null;
+      library.showGrid();
       _fillLibrary();
     }
     focus = DeckFocus.top;
@@ -592,7 +591,7 @@ class DeckController extends ChangeNotifier {
         // In an album's own list B goes back to the grid, where the
         // selection still stands on that album. Everywhere else it closes.
         if (library.level == DeckLibraryLevel.album) {
-          library.level = DeckLibraryLevel.grid;
+          library.showGrid();
           notifyListeners();
         } else {
           closeLibrary();
@@ -627,6 +626,7 @@ class DeckController extends ChangeNotifier {
 
   void _moveGrid(DeckKey key) {
     _reanchor();
+    library.touchIndex = null;
     final total = library.albumsTotal;
     if (total == null || total <= 0) {
       // A failed grid reads again on any direction key; an empty one that
@@ -724,6 +724,8 @@ class DeckController extends ChangeNotifier {
     final album = library.albumAt(index);
     if (album == null || album.id.isEmpty) return;
     library.gridCursor = index;
+    library.scrolled = false;
+    library.touchIndex = null;
     library.album = album;
     library.level = DeckLibraryLevel.album;
     library.albumCursor = 0;
@@ -741,15 +743,12 @@ class DeckController extends ChangeNotifier {
     final album = library.album;
     final song = library.albumSongAt(library.albumCursor);
     if (album == null || song == null || song.id.isEmpty) return;
-    final session = _librarySession;
     unawaited(
-      _command(
-        'playLibrary',
-        {'kind': 'album', 'albumId': album.id, 'trackId': song.id},
-        () {
-          if (session == _librarySession) closeLibrary();
-        },
-      ),
+      _command('playLibrary', {
+        'kind': 'album',
+        'albumId': album.id,
+        'trackId': song.id,
+      }),
     );
   }
 
@@ -764,7 +763,7 @@ class DeckController extends ChangeNotifier {
   /// A touch scroll stopped: pages near the viewport load even though the
   /// cursor never moved.
   void fillAround(int index) {
-    if (!libraryOpen) return;
+    if (!libraryOpen || library.level != DeckLibraryLevel.grid) return;
     library.touchIndex = index;
     _fillLibrary();
   }
@@ -787,6 +786,7 @@ class DeckController extends ChangeNotifier {
     final engine = _engine;
     if (_disposed || engine == null) return;
     final session = _librarySession;
+    final loadingAlbum = library.albumSongs;
     final request = ++_request;
     Map? reply;
     try {
@@ -804,6 +804,11 @@ class DeckController extends ChangeNotifier {
       // No answer is a failed page; coming near again reads it again.
     }
     if (_disposed || engine != _engine || session != _librarySession) return;
+    // A second visit to the same album has the same ID but a new page.
+    if (what == 'libraryAlbumTracks' &&
+        !identical(loadingAlbum, library.albumSongs)) {
+      return;
+    }
     final ok =
         reply != null && reply['requestId'] == request && reply['ok'] == true;
     if (ok && reply['data'] is Map) {
@@ -1209,11 +1214,12 @@ class DeckController extends ChangeNotifier {
   Future<void> _command(
     String action, [
     Map<String, Object?> fields = const {},
-    void Function()? onOk,
   ]) async {
     final engine = _engine;
     if (engine == null || _disposed) return;
     final pending = action == 'toggle' ? _toggle : null;
+    final albumPage = library.albumSongs;
+    final exclusive = _exclusive;
     final request = ++_request;
     DeckNotice? error;
     try {
@@ -1225,20 +1231,25 @@ class DeckController extends ChangeNotifier {
             'action': action,
             ...fields,
           })
-          .timeout(const Duration(seconds: 5));
+          .timeout(duoCommandTimeout);
       if (response is! Map ||
           response['requestId'] != request ||
           response['ok'] != true) {
-        error = response is Map && response['error'] == 'queueChanged'
-            ? DeckNotice.queueChanged
-            : response is Map && response['error'] == 'libraryChanged'
-            ? DeckNotice.libraryChanged
-            : DeckNotice.actionFailed;
+        error = switch (response is Map ? response['error'] : null) {
+          'queueChanged' => DeckNotice.queueChanged,
+          'timeout' => DeckNotice.timeout,
+          'libraryChanged' => DeckNotice.libraryChanged,
+          _ => DeckNotice.actionFailed,
+        };
       }
     } on Exception {
       error = DeckNotice.timeout;
     }
     if (_disposed || engine != _engine) return;
+    if (action == 'playLibrary' && !identical(albumPage, library.albumSongs)) {
+      return;
+    }
+    if (action == 'setExclusive' && !identical(exclusive, _exclusive)) return;
     if (pending != null) {
       if (!identical(pending, _toggle)) return;
       if (error == null) {
@@ -1249,7 +1260,7 @@ class DeckController extends ChangeNotifier {
       }
     }
     if (error == null) {
-      onOk?.call();
+      if (action == 'playLibrary') closeLibrary();
       return;
     }
     if (action == 'refresh') failed = true;

@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 
 import '../player/player_controller.dart';
 
+const duoCommandTimeout = Duration(seconds: 5);
+
 const duoBridge = BasicMessageChannel<Object?>(
   'app.echo/duo_bridge',
   StandardMessageCodec(),

@@ -164,7 +164,7 @@ internal class DuoHost(
                 else fromDeck(id, message as? Map<*, *>, reply)
             }
             val panel = DuoWindow(
-                activity, display, engine, { trace("touch lower") }, ::key, ::motion,
+                activity, display, engine, { trace("touch lower") }, ::deckKey, ::motion,
             ) { trace("focus lower=$it") }
             window = panel
             panel.setOnDismissListener {
@@ -270,6 +270,21 @@ internal class DuoHost(
     }
 
     private val active get() = ready && started && window?.view?.isAttachedToWindow == true
+
+    // A focused Presentation does not dispatch volume keys to MainActivity.
+    // Keep USB volume and matching key-up handling on the primary engine.
+    private fun deckKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return key(event)
+        }
+        return when (event.action) {
+            KeyEvent.ACTION_DOWN -> activity.onKeyDown(code, event)
+            KeyEvent.ACTION_UP -> activity.onKeyUp(code, event)
+            else -> false
+        }
+    }
+
     fun key(event: KeyEvent) = active && pad.key(event)
     fun motion(event: MotionEvent) = active && pad.motion(event)
     fun releaseKeys() = pad.release()

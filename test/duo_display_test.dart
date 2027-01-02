@@ -1113,6 +1113,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       final paged = scroll.position.pixels;
       expect(paged, greaterThan(top));
+      // A second press before the first animation advances must still count.
+      DuoUpperLink.instance.page(1);
+      DuoUpperLink.instance.page(1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        scroll.position.pixels,
+        moreOrLessEquals(
+          paged + 1.6 * scroll.position.viewportDimension,
+          epsilon: 1,
+        ),
+      );
+      DuoUpperLink.instance.page(-1);
+      DuoUpperLink.instance.page(-1);
       DuoUpperLink.instance.page(-1);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));

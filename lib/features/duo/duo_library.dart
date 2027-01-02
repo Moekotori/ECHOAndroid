@@ -66,7 +66,7 @@ class _DuoLibraryState extends State<DuoLibrary> {
 
   @override
   void dispose() {
-    if (identical(deck.library.reanchor, _firstWholeIndex)) {
+    if (deck.library.reanchor == _firstWholeIndex) {
       deck.library.reanchor = null;
     }
     _scroll.dispose();

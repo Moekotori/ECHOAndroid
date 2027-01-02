@@ -109,13 +109,18 @@ class DeckLibrary {
   /// the first cell, and no pages. Nothing of the last look is kept, so
   /// reopening starts over instead of half-remembering it.
   void reset() {
+    showGrid();
+    gridCursor = 0;
+    _albums.clear();
+  }
+
+  void showGrid() {
     level = DeckLibraryLevel.grid;
-    gridCursor = albumCursor = 0;
+    albumCursor = 0;
     album = null;
     albumSongs = null;
     scrolled = false;
     touchIndex = null;
-    _albums.clear();
   }
 
   /// The catalog size. Null until the first page is in.
@@ -159,8 +164,7 @@ class DeckLibrary {
     }
     // The touch anchor counts too: the viewport may stand far from the
     // cursor after a drag, and its pages should not wait for a key.
-    final anchors = [gridCursor, ?touchIndex];
-    final centerPage = anchors.reduce(math.max) ~/ albumPageSize;
+    final centerPage = (touchIndex ?? gridCursor) ~/ albumPageSize;
     final total = albumsTotal;
     final last = total == null || total <= 0
         ? null

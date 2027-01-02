@@ -779,8 +779,7 @@ void main() {
     host.close();
   });
 
-  for (final reconnect in [false, true]) {
-    final change = reconnect ? 'deck replacement' : 'output change';
+  for (final change in ['output change', 'deck replacement', 'timeout']) {
     testWidgets('a pending album pick is discarded after $change', (
       tester,
     ) async {
@@ -804,7 +803,9 @@ void main() {
       });
       await tester.pump();
       expect(started, isTrue);
-      if (reconnect) {
+      if (change == 'timeout') {
+        await tester.pump(const Duration(seconds: 6));
+      } else if (change == 'deck replacement') {
         await host.reconnect(2);
       } else {
         host.local.value = false;
@@ -815,7 +816,10 @@ void main() {
       final reply = await response;
       await tester.pump();
       expect(host.actions, isEmpty);
-      expect(reply, containsPair('error', 'stale'));
+      expect(
+        reply,
+        containsPair('error', change == 'timeout' ? 'timeout' : 'stale'),
+      );
       host.close();
     });
   }
