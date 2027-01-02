@@ -197,10 +197,17 @@ Future<bool> chooseDevicePlaylist(
   int? queueRevision,
 }) async {
   if (trackIds.isEmpty) return false;
-  final ios = context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier;
+  final ios = context
+      .getInheritedWidgetOfExactType<IosLibraryScope>()
+      ?.notifier;
   if (ios != null) {
-    return chooseIosPlaylist(context, ios.files, trackIds,
-      fromQueue: fromQueue, queueRevision: queueRevision);
+    return chooseIosPlaylist(
+      context,
+      ios.files,
+      trackIds,
+      fromQueue: fromQueue,
+      queueRevision: queueRevision,
+    );
   }
   if (trackIds.length > 10000) {
     showEchoToast(context, context.l10n.playlistTooLarge);
@@ -232,7 +239,10 @@ Future<bool> _chooseDevicePlaylist(
     }
     final skipped = trackIds.length - local.length;
     if (skipped > 0) {
-      if (!await confirmQueueSelection(context, local.length, skipped) || !context.mounted) return false;
+      if (!await confirmQueueSelection(context, local.length, skipped) ||
+          !context.mounted) {
+        return false;
+      }
     }
     trackIds = local;
   }

@@ -143,8 +143,10 @@ final class RadioDirectoryPage {
 
 abstract interface class BroadcastLibrary {
   static BroadcastLibrary? get device =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-      ? const _AndroidBroadcastLibrary()
+      !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)
+      ? const _NativeBroadcastLibrary()
       : null;
 
   Future<List<BroadcastStation>> stations();
@@ -229,8 +231,8 @@ final class PodcastSubscribeException implements Exception {
   String toString() => 'PodcastSubscribeException(${failure.name})';
 }
 
-final class _AndroidBroadcastLibrary implements BroadcastLibrary {
-  const _AndroidBroadcastLibrary();
+final class _NativeBroadcastLibrary implements BroadcastLibrary {
+  const _NativeBroadcastLibrary();
 
   static const _library = MethodChannel('app.echo.platform/broadcast');
   static const _playback = MethodChannel('app.echo.platform/playback');

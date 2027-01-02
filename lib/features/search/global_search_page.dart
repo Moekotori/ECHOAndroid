@@ -92,20 +92,25 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
       );
       if (playlists.isNotEmpty) {
         slivers.add(heading(l10n.playlists));
-        slivers.add(SliverList.builder(
-          itemCount: playlists.length,
-          itemBuilder: (_, i) => IosPlaylistTile(library: library, playlist: playlists[i]),
-        ));
+        slivers.add(
+          SliverList.builder(
+            itemCount: playlists.length,
+            itemBuilder: (_, i) =>
+                IosPlaylistTile(library: library, playlist: playlists[i]),
+          ),
+        );
       }
       if (tracks.isNotEmpty) {
         slivers.add(heading(l10n.tracks));
-        slivers.add(SliverList.builder(
-          itemCount: tracks.length,
-          itemBuilder: (context, i) => IosTrackTile(
-            track: tracks[i],
-            onTap: () => playIosQueue(context, tracks, i),
+        slivers.add(
+          SliverList.builder(
+            itemCount: tracks.length,
+            itemBuilder: (context, i) => IosTrackTile(
+              track: tracks[i],
+              onTap: () => playIosQueue(context, tracks, i),
+            ),
           ),
-        ));
+        );
       }
     }
     _position.restore(context, 'global-search/${Uri.encodeComponent(_query)}');
@@ -116,7 +121,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           padding: const EdgeInsetsDirectional.only(end: 16),
           child: EchoSearchField(
             controller: _input,
-            hint: library == null ? l10n.searchSettingsAndActions : l10n.globalSearchHint,
+            hint: library == null
+                ? l10n.searchSettingsAndActions
+                : l10n.globalSearchHint,
             autofocus: !_restored,
             maxLength: 256,
           ),

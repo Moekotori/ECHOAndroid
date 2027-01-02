@@ -76,21 +76,22 @@ void pushSettingsPage(
 }
 
 bool canRestoreSettingsPage(BuildContext context, String id) =>
-    settingPageAvailable(id) && switch (id) {
-  'pluginAppearance' ||
-  'themeGallery' ||
-  'lyricsStyle' ||
-  'wordHighlight' ||
-  'jizura' ||
-  'aiLyrics' ||
-  'pluginLyricsAppearance' ||
-  'licenses' ||
-  'diagnostics' => true,
-  _ => settingsCatalog(
-    context.l10n,
-    deviceName: ConnectedDevice.of(context).name,
-  ).containsKey(id),
-};
+    settingPageAvailable(id) &&
+    switch (id) {
+      'pluginAppearance' ||
+      'themeGallery' ||
+      'lyricsStyle' ||
+      'wordHighlight' ||
+      'jizura' ||
+      'aiLyrics' ||
+      'pluginLyricsAppearance' ||
+      'licenses' ||
+      'diagnostics' => true,
+      _ => settingsCatalog(
+        context.l10n,
+        deviceName: ConnectedDevice.of(context).name,
+      ).containsKey(id),
+    };
 
 Route<void> settingsPageRoute(String pageId, {String? rowId}) =>
     CupertinoPageRoute<void>(

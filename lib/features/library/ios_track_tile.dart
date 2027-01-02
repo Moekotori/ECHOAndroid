@@ -34,22 +34,37 @@ class IosTrackTile extends StatelessWidget {
       onLongPress: onLongPress,
       subtitle: missing ? Text(context.l10n.libraryRepair, maxLines: 1) : null,
       showFavorite: onFavorite == null,
-      trailing: onFavorite == null ? null : Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if ((SettingsScope.maybeOf(context)?.flag('showTrackDuration') ?? true) &&
-              track.duration > Duration.zero && MediaQuery.sizeOf(context).width >= 375)
-            Text(formatDuration(track.duration), style: Theme.of(context).textTheme.bodySmall),
-          IconButton(
-            tooltip: context.l10n.libraryFavorites,
-            icon: SwapIcon(track.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded),
-            isSelected: track.favorite,
-            onPressed: onFavorite,
-          ),
-        ],
-      ),
+      trailing: onFavorite == null
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if ((SettingsScope.maybeOf(
+                          context,
+                        )?.flag('showTrackDuration') ??
+                        true) &&
+                    track.duration > Duration.zero &&
+                    MediaQuery.sizeOf(context).width >= 375)
+                  Text(
+                    formatDuration(track.duration),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                IconButton(
+                  tooltip: context.l10n.libraryFavorites,
+                  icon: SwapIcon(
+                    track.favorite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                  ),
+                  isSelected: track.favorite,
+                  onPressed: onFavorite,
+                ),
+              ],
+            ),
     );
-    final player = context.getInheritedWidgetOfExactType<PlayerScope>()?.notifier;
+    final player = context
+        .getInheritedWidgetOfExactType<PlayerScope>()
+        ?.notifier;
     if (player == null) return row(null);
     return PlayerSelector<bool?>(
       player: player,

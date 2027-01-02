@@ -16,8 +16,10 @@ import 'track.dart';
     final id = row['id'] as String;
     final title = key(row['title'] as String);
     final artist = key(row['artist'] as String? ?? '');
-    for (final name in {row['fileName'], row['originalName']}.whereType<String>()
-        .map((file) => key(basename(file))).toSet()) {
+    for (final name in {
+      row['fileName'],
+      row['originalName'],
+    }.whereType<String>().map((file) => key(basename(file))).toSet()) {
       if (name.isNotEmpty) (names[name] ??= []).add(id);
     }
     (titles[title] ??= []).add(id);
@@ -40,7 +42,9 @@ import 'track.dart';
       }
       final decoded =
           Uri.tryParse(line)?.pathSegments.lastOrNull ?? basename(line);
-      final matches = names[key(basename(decoded))];
+      // In a relative M3U path, # and ? can be part of the actual filename.
+      final matches =
+          names[key(basename(line))] ?? names[key(basename(decoded))];
       final byTitle = titles[hint];
       if (matches?.length == 1) {
         ids.add(matches!.single);

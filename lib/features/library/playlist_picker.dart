@@ -14,7 +14,11 @@ import '../../l10n/localization.dart';
 import 'playlist_cover.dart';
 import 'playlist_name_sheet.dart';
 
-Future<bool> confirmQueueSelection(BuildContext context, int local, int skipped) async {
+Future<bool> confirmQueueSelection(
+  BuildContext context,
+  int local,
+  int skipped,
+) async {
   final l = context.l10n;
   final confirmed = await showEchoDialog<bool>(
     context: context,

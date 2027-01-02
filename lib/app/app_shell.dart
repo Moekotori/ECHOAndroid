@@ -668,7 +668,8 @@ class _AppShellState extends State<AppShell> {
           onOpenLink: () => _select(2),
           onOpenSettings: () => _select(3),
           onSearch: _openSearch,
-          searchIncludesMusic: widget.deviceLibrary != null ||
+          searchIncludesMusic:
+              widget.deviceLibrary != null ||
               widget.iosAudioFiles != null && !widget.remote.pcOutputOnly,
           progress: _menuProgress,
         ),
@@ -730,7 +731,9 @@ class _AppShellState extends State<AppShell> {
     _ => Builder(
       builder: (context) => SettingsTab(
         initialPage: widget.initialSettingsPage,
-        libraryTrackCount: IosLibraryScope.maybeOf(context)?.index.playable.length ?? _libraryTrackCount,
+        libraryTrackCount:
+            IosLibraryScope.maybeOf(context)?.index.playable.length ??
+            _libraryTrackCount,
       ),
     ),
   };

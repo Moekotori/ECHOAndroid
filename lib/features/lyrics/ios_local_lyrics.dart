@@ -22,6 +22,7 @@ class IosLocalLyrics {
       final adjusted = time + delta;
       return adjusted.isNegative ? Duration.zero : adjusted;
     }
+
     return [for (final line in lines) line.retimed(shift)];
   }
 

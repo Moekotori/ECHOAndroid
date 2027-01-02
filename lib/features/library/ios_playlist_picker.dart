@@ -23,8 +23,11 @@ Future<bool> chooseIosPlaylist(
     if (context.mounted) showEchoToast(context, message);
     return false;
   }
+
   try {
-    final model = context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier;
+    final model = context
+        .getInheritedWidgetOfExactType<IosLibraryScope>()
+        ?.notifier;
     final List<Map> lists;
     final Set<String> available;
     if (model != null && model.loaded && !model.failed) {
@@ -35,17 +38,25 @@ Future<bool> chooseIosPlaylist(
       if (!context.mounted) return false;
       lists = (data['playlists'] as List? ?? const []).cast<Map>();
       available = {
-        for (final row in (data['tracks'] as List? ?? const []).whereType<Map>())
+        for (final row
+            in (data['tracks'] as List? ?? const []).whereType<Map>())
           if (row['available'] != false) row['id'] as String,
       };
     }
     final local = ids.where(available.contains).toList(growable: false);
-    if (local.isEmpty) return report(fromQueue ? l.queueNoLocalTracks : l.addToPlaylistUnavailable);
+    if (local.isEmpty) {
+      return report(
+        fromQueue ? l.queueNoLocalTracks : l.addToPlaylistUnavailable,
+      );
+    }
     if (local.length > 10000) return report(l.playlistTooLarge);
     final skipped = ids.length - local.length;
     if (skipped > 0) {
       if (!fromQueue) return report(l.addToPlaylistUnavailable);
-      if (!await confirmQueueSelection(context, local.length, skipped) || !context.mounted) return false;
+      if (!await confirmQueueSelection(context, local.length, skipped) ||
+          !context.mounted) {
+        return false;
+      }
     }
 
     final requested = local.toSet();
@@ -57,7 +68,9 @@ Future<bool> chooseIosPlaylist(
         local: true,
         page: (query, offset) async {
           final text = query.toLowerCase();
-          final matches = lists.where((row) => (row['name'] as String).toLowerCase().contains(text));
+          final matches = lists.where(
+            (row) => (row['name'] as String).toLowerCase().contains(text),
+          );
           final rows = matches.skip(offset).take(51).toList();
           return (
             rows: [
@@ -66,7 +79,9 @@ Future<bool> chooseIosPlaylist(
                   id: row['id'] as String,
                   title: row['name'] as String,
                   count: members(row).length,
-                  contains: fromQueue ? null : members(row).where(requested.contains).toSet().length,
+                  contains: fromQueue
+                      ? null
+                      : members(row).where(requested.contains).toSet().length,
                   covers: [
                     for (final key in members(row).take(4))
                       CoverArt(key.hashCode, localTrackId: key),
@@ -80,9 +95,13 @@ Future<bool> chooseIosPlaylist(
     );
     if (!context.mounted || choice == null) return false;
     final target = lists.where((row) => row['id'] == choice.id).firstOrNull;
-    if (choice.id != null && target == null) return report(l.addToPlaylistUnavailable);
+    if (choice.id != null && target == null) {
+      return report(l.addToPlaylistUnavailable);
+    }
     final before = target == null ? null : members(target);
-    if ((before?.length ?? 0) + local.length > 10000) return report(l.playlistTooLarge);
+    if ((before?.length ?? 0) + local.length > 10000) {
+      return report(l.playlistTooLarge);
+    }
     final saved = await files.replacePlaylist(
       id: choice.id,
       name: choice.newName,
@@ -93,11 +112,19 @@ Future<bool> chooseIosPlaylist(
     );
     if (saved == null) return report(l.libraryActionFailed);
     if (context.mounted) {
-      showEchoToast(context, skipped > 0
-        ? l.queueLocalSaved(local.length, skipped) : l.playlistAddedCount(local.length));
+      showEchoToast(
+        context,
+        skipped > 0
+            ? l.queueLocalSaved(local.length, skipped)
+            : l.playlistAddedCount(local.length),
+      );
     }
     return true;
   } on Exception catch (e) {
-    return report(e is PlatformException && e.code == 'queueChanged' ? l.queueChanged : l.libraryActionFailed);
+    return report(
+      e is PlatformException && e.code == 'queueChanged'
+          ? l.queueChanged
+          : l.libraryActionFailed,
+    );
   }
 }

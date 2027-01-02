@@ -100,7 +100,8 @@ class _OnboardingPageState extends State<OnboardingPage>
   List<_Step> _steps(BuildContext context) => [
     _Step.welcome,
     if (LibraryOverviewScope.maybeOf(context) != null ||
-        IosLibraryScope.maybeOf(context) != null) _Step.music,
+        IosLibraryScope.maybeOf(context) != null)
+      _Step.music,
     _Step.link,
   ];
 
@@ -424,16 +425,20 @@ class _OnboardingPageState extends State<OnboardingPage>
         (double d) =>
             LibraryHero(active: _settled == index && !_leaving, shift: d),
         l10n.onboardingMusicTitle,
-        IosLibraryScope.maybeOf(context) != null ? l10n.iosFilesDetail : l10n.onboardingMusicDetail,
+        IosLibraryScope.maybeOf(context) != null
+            ? l10n.iosFilesDetail
+            : l10n.onboardingMusicDetail,
         <Widget>[
           if (IosLibraryScope.maybeOf(context) case final library?)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(children: [
-                IosImportActions(library: library),
-                if (library.index.playable.isNotEmpty)
-                  Text(l10n.localTrackCount(library.index.playable.length)),
-              ]),
+              child: Column(
+                children: [
+                  IosImportActions(library: library),
+                  if (library.index.playable.isNotEmpty)
+                    Text(l10n.localTrackCount(library.index.playable.length)),
+                ],
+              ),
             )
           else
             const Padding(

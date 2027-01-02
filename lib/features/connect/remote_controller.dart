@@ -32,7 +32,10 @@ abstract interface class PcQueueTarget {
 }
 
 class RemoteController extends ChangeNotifier {
-  RemoteController({this.pcOutputOnly = false, this.defaultPhonePresence = true});
+  RemoteController({
+    this.pcOutputOnly = false,
+    this.defaultPhonePresence = true,
+  });
 
   final bool pcOutputOnly;
   final bool defaultPhonePresence;

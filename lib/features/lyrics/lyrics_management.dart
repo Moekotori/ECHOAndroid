@@ -34,9 +34,17 @@ Future<bool> manageTrackLyrics(
 }) async {
   if (context.getInheritedWidgetOfExactType<IosLibraryScope>()?.notifier
       case final ios?) {
-    return manageIosLyrics(context, library: ios, trackId: trackId,
-        title: title, artist: artist, current: current, position: position,
-        displayDelay: displayDelay, trackChanges: trackChanges);
+    return manageIosLyrics(
+      context,
+      library: ios,
+      trackId: trackId,
+      title: title,
+      artist: artist,
+      current: current,
+      position: position,
+      displayDelay: displayDelay,
+      trackChanges: trackChanges,
+    );
   }
   final library = LocalMusicLibrary.device;
   if (library == null) return false;

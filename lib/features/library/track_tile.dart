@@ -131,7 +131,8 @@ class TrackTile extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      subtitle ?? _Meta(track: track, showFavorite: showFavorite),
+                      subtitle ??
+                          _Meta(track: track, showFavorite: showFavorite),
                     ],
                   ),
                 ),
@@ -209,14 +210,16 @@ class TrackTile extends StatelessWidget {
       Expanded(flex: 3, child: text(track.artist, cell)),
       const SizedBox(width: 20),
       Expanded(flex: 3, child: text(track.album, cell)),
-      const SizedBox(width: 16),
-      SizedBox(
-        width: 84,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FormatBadge(track.quality),
+      if (SettingsScope.maybeOf(context)?.flag('formatTags') ?? true) ...[
+        const SizedBox(width: 16),
+        SizedBox(
+          width: 84,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FormatBadge(track.quality),
+          ),
         ),
-      ),
+      ],
     ];
   }
 }
@@ -240,12 +243,15 @@ class _Meta extends StatelessWidget {
     ];
     return Row(
       children: [
-        FormatBadge(track.quality),
-        if (showFavorite && track.favorite) ...[
+        if ((options?.flag('formatTags') ?? true) &&
+            track.quality.badge.isNotEmpty) ...[
+          FormatBadge(track.quality),
           const SizedBox(width: 6),
-          Icon(Icons.favorite_rounded, size: 12, color: c.decor?.like ?? c.fg2),
         ],
-        const SizedBox(width: 6),
+        if (showFavorite && track.favorite) ...[
+          Icon(Icons.favorite_rounded, size: 12, color: c.decor?.like ?? c.fg2),
+          const SizedBox(width: 6),
+        ],
         Expanded(
           child: Text(
             fields.join(' · '),

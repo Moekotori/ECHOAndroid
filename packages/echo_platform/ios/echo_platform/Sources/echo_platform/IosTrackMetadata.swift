@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 
 /// Read the encoded source format off the main thread. The output route's
 /// sample rate may differ, especially on Bluetooth or when a DSP tap is active.

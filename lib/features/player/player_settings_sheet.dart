@@ -118,7 +118,7 @@ class _Body extends StatelessWidget {
         ),
         if (!isIosAudioHost) const _TransitionControls(includePlayPause: true),
         const _Divider(),
-        if (player.track case final track? when onManageLyrics != null && !isIosAudioHost)
+        if (player.track case final track? when onManageLyrics != null)
           _NavRow(
             label: l10n.trackClipTitle,
             onTap: () => showTrackClips(context, player, track),

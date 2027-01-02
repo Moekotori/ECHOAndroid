@@ -212,10 +212,20 @@ final class IosMusicCatalog {
     func exportPlaylist(_ id: String) -> (String, String)? {
         guard let playlist = playlists.first(where: { $0.id == id }) else { return nil }
         func singleLine(_ value: String) -> String { value.components(separatedBy: .newlines).joined(separator: " ") }
+        let counts = tracks.reduce(into: [String: Int]()) { counts, track in
+            if let name = track.originalName { counts[name.lowercased(), default: 0] += 1 }
+        }
         let lines = playlist.trackIds.compactMap { id -> String? in
             guard let row = track(id) else { return nil }
             let artist = row.artist.flatMap { $0.isEmpty ? nil : singleLine($0) + " - " } ?? ""
-            return "#EXTINF:\((row.durationMs ?? 0) / 1000),\(artist)\(singleLine(row.title))\n\(row.file)"
+            // Portable names first. For ambiguous names retain the exact
+            // private filename so a round trip cannot select another copy.
+            var file = row.file
+            if let name = row.originalName, counts[name.lowercased()] == 1,
+               name == (name as NSString).lastPathComponent, !name.contains("\\") {
+                file = name
+            }
+            return "#EXTINF:\((row.durationMs ?? 0) / 1000),\(artist)\(singleLine(row.title))\n./\(singleLine(file))"
         }
         return (playlist.name, (["#EXTM3U"] + lines).joined(separator: "\n") + "\n")
     }
@@ -231,7 +241,7 @@ final class IosMusicCatalog {
 
     func state(forPublication: Bool = false) -> [String: Any] {
         let directory = self.directory
-        let files = forPublication ? [] : availableFiles()
+        let files: Set<String> = forPublication ? [] : availableFiles()
         return [
             "tracks": tracks.map { track -> [String: Any] in
                 var row = track.wire

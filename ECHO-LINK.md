@@ -165,7 +165,7 @@ PC → 手机的播放器遵循已授权曲库回应的 `kind: plain`，按原�
 
 手机 → PC 串流使用已有发布令牌读取 `GET /echo-link/phone/v1/library/lyrics`。GPUI 的 `phone/catalog_client.rs` 优先将手机的结构化行送进原生歌词页，保留译文、罗马音和逐字时间。没有可用结构化行时沿用 `syncedText` 或 `plainText`，兼容仅发送文本的旧版手机。短验覆盖结构化与旧端响应，真实手机和 PC 联播待验。
 
-**iPhone 首轮适配（2026-12-01）**
+**iPhone 与 iPad 适配（2027-01-02 更新）**
 
 | 手机入口与方向 | PC 入口 | 授权与兼容 | 验证 |
 | --- | --- | --- | --- |
@@ -174,6 +174,9 @@ PC → 手机的播放器遵循已授权曲库回应的 `kind: plain`，按原�
 | PC → iPhone 串流；iPhone ↔ PC 单曲续听 | `POST v1/library/tracks/{id}/stream` 取得授权源；`POST v1/playback/command` 的 `handoff` 回传到原 PC | 遥控关闭时使用 iPhone 的 AVPlayer，切曲时按当前设备授权取流，处理分轨范围。续听由用户触发 | Flutter 会话和分轨契约短验，Swift 构建、实际出声、分轨定位及锁屏待验 |
 | PC 读取 iPhone 曲库，「互联 → 电脑详情 → 共享手机曲库」 | `phone.rs`、`phone/catalog_client.rs`，手机提供 `phone/v1/library`、`phone-stream` 和 `phone-art` | 前台开启 IPv4 服务，仅公开已导入曲目、艺人、专辑、流派、内嵌封面和已解析的本机歌词，使用限时授权和范围请求。流派来自 ID3 TCON、iTunes、QuickTime 或 Vorbis 标签，不分大小写归组，旧索引在启动时后台补读；`phone/v1/library/lyrics` 把带 LRC 时间戳的文本放在 `syncedText`，其余放在 `plainText`，超过 512 KiB 不提供。退到后台停止共享 | 本机回环测试检查未授权拒绝、艺人、专辑和流派下钻、按流派搜索、同步歌词、封面及 Range 字节。Swift 读取流派未在 macOS 上构建，GPUI 与 iPhone 真机待验 |
 | iPhone ↔ PC 传歌，「互联 → 电脑详情 → 传歌」 | `transfers.rs` 的 `v1/transfers` 接口 | 使用已连接设备授权，手机可从本机曲库选曲并按 PC 流程确认。接收完成后登记到 iPhone 本机曲库 | Dart 传歌契约短验，Swift 文件结果字节与双向真机互操作待验 |
+| PC → iPhone／iPad，系统打开配对链接 | GPUI `echo_link.rs` 的 `echo://pair`，v2 走 `POST /echo-link/v2/pair` | [UIScene 接收](packages/echo_platform/ios/echo_platform/Sources/echo_platform/IosIncomingLinks.swift)兼容冷启动和运行中打开。只在内存等待 Flutter 订阅，用户确认电脑地址后才连接。v1 令牌沿用既有流程，取消不存凭据 | [iOS 组件用例](test/ios_adaptation_test.dart)验证取消与凭据不显示。Apple 系统实际分发及重启后钥匙串重连待验 |
+| iPhone／iPad → PC，「互联 → 电脑详情」的正在播放开关 | `companion.rs`，配对用 `PUT /echo-link/v2/phone-presence`，受支持的直连和旧令牌用 v1 | 只对可控 Player 且具备 `phonePresence` 的设备展示。iOS 默认关闭，换设备恢复关闭，开启后复用[同一会话](lib/features/connect/link_phone_presence.dart)。仅在 PC 公告 `phonePresenceDetails` 时补充专辑、有效时长、进度和倍速。只读 Bridge 不上报 | 已用 Dart 检查默认关闭及能力分支。iPhone 实际上报、暂停、切设备和 PC 清除待验 |
+| iPhone／iPad → PC，播放页歌词管理与前台歌词共享 | `POST /echo-link/v1/transfers/lyrics` 和手机的 `GET /echo-link/phone/v1/library/lyrics` | [歌词管理](lib/features/lyrics/ios_lyrics_management.dart)仅在当前连接允许歌词上传时显示电脑目标。本地导出可独立使用。共享沿用前台手动开启和限时授权，按本机分轨及偏移输出 | Dart 分轨、偏移和共享回环检查。真机上传和 PC 逐行回显待验 |
 
 移动端按本地 GPUI `480dcaf2` 的路由、鉴权和序列化核对，下表路径省略共同前缀 `/echo-link`。代码入口见[工程地图](MAP.md)。
 

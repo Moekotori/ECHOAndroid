@@ -1,1 +1,1 @@
-"NSLocalNetworkUsageDescription" = "同じネットワーク上のパソコンで動作する ECHO に接続し、再生を操作します。";
+"NSLocalNetworkUsageDescription" = "同じネットワーク上の ECHO を実行中のパソコンを検出し、再生の操作、音楽のストリーミング、選択した曲の転送に使います。";

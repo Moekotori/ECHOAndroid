@@ -3,6 +3,22 @@ import XCTest
 @testable import echo_platform
 
 final class IosShuffleOrderTests: XCTestCase {
+    func testReshuffleKeepsCurrentOccurrenceAndChangesOrder() {
+        let ids = (0..<4).map { _ in UUID() }
+        var order = IosShuffleOrder()
+        order.refresh(ids, at: 2)
+        let before = order.indices
+        let revision = order.revision
+        order.reshuffle(ids, at: 2)
+        XCTAssertEqual(order.indices.first, 2)
+        XCTAssertEqual(Set(order.indices), Set(ids.indices))
+        XCTAssertNotEqual(order.indices, before)
+        XCTAssertGreaterThan(order.revision, revision)
+        let after = order.indices
+        order.refresh(ids, at: 2)
+        XCTAssertEqual(order.indices, after)
+    }
+
     func testNextAndPreviousFollowOnePermutation() throws {
         let ids = (0..<5).map { _ in UUID() }
         var order = IosShuffleOrder()

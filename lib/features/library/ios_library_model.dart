@@ -12,10 +12,13 @@ import 'track.dart';
 /// always read the same snapshot, including while a tab is offstage.
 class IosLibraryModel extends ChangeNotifier {
   IosLibraryModel(this.files) {
-    _subscription = files.states.listen(_receive, onError: (Object _) {
-      failed = true;
-      notifyListeners();
-    });
+    _subscription = files.states.listen(
+      _receive,
+      onError: (Object _) {
+        failed = true;
+        notifyListeners();
+      },
+    );
   }
 
   final IosAudioFiles files;
@@ -31,7 +34,8 @@ class IosLibraryModel extends ChangeNotifier {
   void _receive(Map<Object?, Object?> data) {
     final rows = data['tracks'] as List? ?? const [];
     final favorites = data['favorites'] as List? ?? const [];
-    if (!identical(rows, index.rows) || !identical(favorites, index.favoriteIds)) {
+    if (!identical(rows, index.rows) ||
+        !identical(favorites, index.favoriteIds)) {
       index = IosTrackIndex(rows, favorites);
     }
     playlists = (data['playlists'] as List? ?? const []).cast<Map>();
@@ -62,7 +66,11 @@ class IosLibraryModel extends ChangeNotifier {
 }
 
 class IosLibraryScope extends InheritedNotifier<IosLibraryModel> {
-  const IosLibraryScope({super.key, required super.notifier, required super.child});
+  const IosLibraryScope({
+    super.key,
+    required super.notifier,
+    required super.child,
+  });
 
   static IosLibraryModel? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<IosLibraryScope>()?.notifier;
@@ -101,12 +109,21 @@ class IosTrackIndex {
 
   List<Track> available(List<Track> source) => unavailable.isEmpty
       ? source
-      : source.where((t) => !unavailable.contains(t.id)).toList(growable: false);
+      : source
+            .where((t) => !unavailable.contains(t.id))
+            .toList(growable: false);
 
   late final _searchText = [
     for (final track in playable)
-      [track.title, track.artist, track.album, track.albumArtist, track.genre,
-       track.fileName, track.composer].whereType<String>().join(' ').toLowerCase(),
+      [
+        track.title,
+        track.artist,
+        track.album,
+        track.albumArtist,
+        track.genre,
+        track.fileName,
+        track.composer,
+      ].whereType<String>().join(' ').toLowerCase(),
   ];
 
   List<Track> search(List<String> terms) => [

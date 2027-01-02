@@ -11,10 +11,15 @@ class IosAudioFiles {
         return (id: row['id'] as String, count: row['count'] as int);
       });
 
-  Future<List<String>> resolveDocuments(String id, {required bool accept}) async =>
+  Future<List<String>> resolveDocuments(
+    String id, {
+    required bool accept,
+  }) async =>
       await _methods.invokeListMethod<String>('resolveDocuments', {
-        'id': id, 'accept': accept,
-      }) ?? const [];
+        'id': id,
+        'accept': accept,
+      }) ??
+      const [];
   static const _events = EventChannel(
     'app.echo.platform/ios-audio-files/state',
   );

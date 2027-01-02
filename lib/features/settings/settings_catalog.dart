@@ -676,7 +676,7 @@ bool settingPageAvailable(String id) =>
     !const {
       'usbAdvanced', 'soundPresets', 'upsampling', 'plugins', 'backup',
       'pluginAppearance', 'pluginLyricsAppearance', 'scrobble', 'diagnostics',
-      'aiLyrics',
+      'aiLyrics', 'lastfm', 'permissions',
     }.contains(id);
 
 Iterable<SettingPage> _settingPages(AppLocalizations l10n) =>
@@ -1437,6 +1437,11 @@ List<SettingPage> _allSettingPages(AppLocalizations l10n) => <SettingPage>[
           ToggleSetting('openSongsOnLaunch', label: l10n.openSongsOnLaunch),
           ToggleSetting('showTrackDuration', label: l10n.showTrackDuration),
           ToggleSetting('showTrackSize', label: l10n.showTrackSize),
+          ToggleSetting(
+            'formatTags',
+            label: l10n.showFormatTags,
+            sub: l10n.showFormatTagsDetail,
+          ),
         ],
       ),
     ] : [

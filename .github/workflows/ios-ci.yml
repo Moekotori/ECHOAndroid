@@ -1,0 +1,93 @@
+name: iOS CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      simulator_check:
+        description: Run the native channel and route picker check
+        type: choice
+        options:
+          - build-only
+          - iPhone
+          - iPad
+        default: build-only
+      device_build:
+        description: Also build an unsigned iPhone and iPad Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+          pub-cache: true
+
+      - name: Validate native configuration and portable audio tests
+        run: |
+          xcodebuild -version
+          plutil -lint ios/Runner/Info.plist ios/Runner/*.lproj/InfoPlist.strings
+          plutil -lint packages/echo_platform/ios/echo_platform/Sources/echo_platform/PrivacyInfo.xcprivacy
+          bash tool/check_ios_native.sh
+
+      - name: Resolve and check the Flutter integration
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter test --no-pub test/ios_adaptation_test.dart test/ios_echo_link_test.dart test/mobile_file_sources_test.dart test/library_followup_test.dart
+
+      - name: Compile and link for iOS Simulator
+        run: |
+          flutter build ios --simulator --debug --no-pub
+          app=build/ios/iphonesimulator/Runner.app
+          test -x "$app/Runner"
+          test -n "$(find "$app" -ipath '*echo_platform*.bundle/PrivacyInfo.xcprivacy' -print)"
+
+      - name: Exercise native channels on a simulator
+        if: inputs.simulator_check != 'build-only'
+        timeout-minutes: 8
+        env:
+          FAMILY: ${{ inputs.simulator_check }}
+        run: |
+          set -euo pipefail
+          device_id="$(xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+          devices = json.load(sys.stdin)["devices"]
+          family = os.environ["FAMILY"]
+          runtimes = [r for r in devices if ".SimRuntime.iOS-" in r]
+          def version(runtime):
+              return tuple(map(int, runtime.split("iOS-")[-1].split("-")))
+          for runtime in sorted(runtimes, key=version, reverse=True):
+              for device in devices[runtime]:
+                  if device["name"].startswith(family) and device["state"] == "Shutdown":
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit(f"No available {family} simulator")
+          ')"
+          trap 'xcrun simctl shutdown "$device_id" || true' EXIT
+          xcrun simctl bootstatus "$device_id" -b
+          flutter test --no-pub integration_test/ios_bringup_test.dart -d "$device_id"
+
+      - name: Compile unsigned device build
+        if: inputs.device_build
+        run: |
+          flutter build ios --release --no-codesign --no-pub
+          test -x build/ios/iphoneos/Runner.app/Runner

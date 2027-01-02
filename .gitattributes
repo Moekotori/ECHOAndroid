@@ -1,2 +1,3 @@
 android/gradlew text eol=lf
+tool/check_ios_native.sh text eol=lf
 android/patches/*.patch text eol=lf whitespace=-blank-at-eol

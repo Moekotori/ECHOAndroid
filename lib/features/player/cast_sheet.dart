@@ -45,7 +45,9 @@ void showCastSheet(
               child: UiKitView(
                 key: ValueKey(Theme.of(context).brightness),
                 viewType: 'app.echo.platform/route-picker',
-                creationParams: {'dark': Theme.of(context).brightness == Brightness.dark},
+                creationParams: {
+                  'dark': Theme.of(context).brightness == Brightness.dark,
+                },
                 creationParamsCodec: const StandardMessageCodec(),
               ),
             ),

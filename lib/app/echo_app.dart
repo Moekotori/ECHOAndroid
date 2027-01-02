@@ -197,7 +197,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
   late final _trackNetworkLyrics = TrackNetworkLyrics(
     android: defaultTargetPlatform == TargetPlatform.android,
   );
-  late final _playback = widget.preview ? null : widget.playback ?? LocalPlayback.device;
+  late final _playback = widget.preview
+      ? null
+      : widget.playback ?? LocalPlayback.device;
   late final _iosLibrary = _iosRemote && _playback != null
       ? IosLibraryModel(const IosAudioFiles())
       : null;
@@ -214,14 +216,16 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
           await const IosAudioFiles().lyricsDocuments(id),
         );
         final chosen = documents.selected;
-        return iosSharedLyrics(documents.adjusted(
-          chosen.isNotEmpty
-              ? chosen
-              : documents.local(
-                  sidecarFirst:
-                      _settings.text('lyricsPriority') == '同名 .lrc 文件',
-                ),
-        ));
+        return iosSharedLyrics(
+          documents.adjusted(
+            chosen.isNotEmpty
+                ? chosen
+                : documents.local(
+                    sidecarFirst:
+                        _settings.text('lyricsPriority') == '同名 .lrc 文件',
+                  ),
+          ),
+        );
       } on Exception {
         return null;
       }
@@ -533,7 +537,9 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
       _syncAudioRoute();
       unawaited(
         loadLyricsFont().then((family) {
-          if (mounted && family != null && _settings.importedLyricsFont == null) {
+          if (mounted &&
+              family != null &&
+              _settings.importedLyricsFont == null) {
             _settings.setImportedLyricsFont(family);
           }
         }),
@@ -1258,29 +1264,29 @@ class _EchoAppState extends State<EchoApp> with WidgetsBindingObserver {
                                     ? const NfcMusic()
                                     : null,
                                 child: KeyboardDismiss(
-                                child: IosLibraryScope(
-                                  notifier: _iosLibrary,
-                                  child: LibraryOverviewScope(
-                                    source: _libraryOverview,
-                                    child: UsbVolumeHud(
-                                      events: _usbVolumeKeys,
-                                      // 首次进入时引导页自己描出字标，
-                                      // 不再叠一遍开场。
-                                      child: LaunchIntro(
-                                        enabled:
-                                            !_onboarding &&
-                                            (widget.launchIntro ||
-                                                widget.preview &&
-                                                    const String.fromEnvironment(
-                                                          'ECHO_PAGE',
-                                                        ) ==
-                                                        'launch'),
-                                        child: OnboardingReplay(
-                                          show: _replayOnboarding,
-                                          child: _tagEditing(child!),
+                                  child: IosLibraryScope(
+                                    notifier: _iosLibrary,
+                                    child: LibraryOverviewScope(
+                                      source: _libraryOverview,
+                                      child: UsbVolumeHud(
+                                        events: _usbVolumeKeys,
+                                        // 首次进入时引导页自己描出字标，
+                                        // 不再叠一遍开场。
+                                        child: LaunchIntro(
+                                          enabled:
+                                              !_onboarding &&
+                                              (widget.launchIntro ||
+                                                  widget.preview &&
+                                                      const String.fromEnvironment(
+                                                            'ECHO_PAGE',
+                                                          ) ==
+                                                          'launch'),
+                                          child: OnboardingReplay(
+                                            show: _replayOnboarding,
+                                            child: _tagEditing(child!),
+                                          ),
                                         ),
                                       ),
-                                    ),
                                     ),
                                   ),
                                 ),

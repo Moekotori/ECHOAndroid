@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to ECHO on a computer on the same network to control playback.</string>
+	<string>Find nearby ECHO computers to control playback, stream music, and transfer songs you select.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_echo-link._tcp</string>

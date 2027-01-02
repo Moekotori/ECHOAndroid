@@ -733,7 +733,12 @@ class _NativeQueueListState extends State<NativeQueueList>
         final ids = action == 'matches'
             ? [for (final i in matches!) full.tracks[i].id]
             : [for (final track in full.tracks) track.id];
-        await chooseDevicePlaylist(context, ids, fromQueue: true, queueRevision: revision);
+        await chooseDevicePlaylist(
+          context,
+          ids,
+          fromQueue: true,
+          queueRevision: revision,
+        );
       } on Exception {
         if (mounted) setState(() => _message = l.libraryActionFailed);
       }

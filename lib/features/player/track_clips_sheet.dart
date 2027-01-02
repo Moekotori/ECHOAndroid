@@ -6,6 +6,7 @@ import '../../design/toast.dart';
 import '../../design/swap.dart';
 import '../../l10n/localization.dart';
 import '../library/track.dart';
+import '../settings/local_audio_capabilities.dart';
 import 'moment_name_dialog.dart';
 import 'player_controller.dart';
 import 'player_sheet.dart';
@@ -280,59 +281,63 @@ class _TrackClipsState extends State<_TrackClips> {
             enabled: enabled && valid,
             onTap: _save,
           ),
-          FutureBuilder<bool?>(
-            future: _assigned,
-            builder: (context, snapshot) {
-              final assigned = snapshot.data;
-              if (assigned == null) return const SizedBox.shrink();
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    title: Text(l.cueAssign),
-                    subtitle: Text(l.cueAssignSingle),
-                    enabled: !_busy,
-                    onTap: () => _chooseCue(clear: false),
-                  ),
-                  if (assigned)
+          if (!isIosAudioHost)
+            FutureBuilder<bool?>(
+              future: _assigned,
+              builder: (context, snapshot) {
+                final assigned = snapshot.data;
+                if (assigned == null) return const SizedBox.shrink();
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     ListTile(
-                      title: Text(l.cueAutomatic),
+                      title: Text(l.cueAssign),
+                      subtitle: Text(l.cueAssignSingle),
                       enabled: !_busy,
-                      onTap: () => _chooseCue(clear: true),
+                      onTap: () => _chooseCue(clear: false),
                     ),
-                ],
-              );
-            },
-          ),
+                    if (assigned)
+                      ListTile(
+                        title: Text(l.cueAutomatic),
+                        enabled: !_busy,
+                        onTap: () => _chooseCue(clear: true),
+                      ),
+                  ],
+                );
+              },
+            ),
           TrackBookmarks(
             player: widget.player,
             trackId: widget.track.id,
             enabled: enabled,
           ),
-          FutureBuilder(
-            future: _chapters,
-            builder: (context, snapshot) {
-              final chapters = snapshot.data;
-              if (chapters == null || chapters.isEmpty) {
-                return const SizedBox.shrink();
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SheetLabel(l.cueChapters),
-                  for (final (index, ms) in chapters)
-                    ListTile(
-                      title: Text('INDEX ${index.toString().padLeft(2, '0')}'),
-                      trailing: Text(_stamp(ms)),
-                      enabled: enabled && ms >= 0 && ms < duration,
-                      onTap: () =>
-                          widget.player.seek(Duration(milliseconds: ms)),
-                    ),
-                ],
-              );
-            },
-          ),
+          if (!isIosAudioHost)
+            FutureBuilder(
+              future: _chapters,
+              builder: (context, snapshot) {
+                final chapters = snapshot.data;
+                if (chapters == null || chapters.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SheetLabel(l.cueChapters),
+                    for (final (index, ms) in chapters)
+                      ListTile(
+                        title: Text(
+                          'INDEX ${index.toString().padLeft(2, '0')}',
+                        ),
+                        trailing: Text(_stamp(ms)),
+                        enabled: enabled && ms >= 0 && ms < duration,
+                        onTap: () =>
+                            widget.player.seek(Duration(milliseconds: ms)),
+                      ),
+                  ],
+                );
+              },
+            ),
           FutureBuilder(
             future: _clips,
             // 读取中、失败与片段列表之间淡入淡出，高度一并过渡。

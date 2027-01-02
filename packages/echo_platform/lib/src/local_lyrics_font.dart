@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// Android's document picker and application-owned lyric font.
+/// System document picker and the app's private lyric font on Android and iOS.
 final class LocalLyricsFont {
   const LocalLyricsFont();
 

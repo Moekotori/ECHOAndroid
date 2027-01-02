@@ -26,6 +26,16 @@ struct IosShuffleOrder {
         position = order.firstIndex(of: current) ?? 0
     }
 
+    mutating func reshuffle(_ ids: [UUID], at current: Int) {
+        let previous = route
+        reset()
+        refresh(ids, at: current)
+        if route.count > 2, route == previous {
+            route.swapAt(1, 2)
+            indices.swapAt(1, 2)
+        }
+    }
+
     mutating func reset() {
         route.removeAll()
         indices.removeAll()

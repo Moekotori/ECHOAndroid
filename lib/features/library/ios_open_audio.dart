@@ -29,31 +29,48 @@ Future<void> confirmIosAudio(
         title: Text(l.iosOpenAudioConfirm),
         content: Text(l.trackCount(batch.count)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l.cancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l.play)),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(l.play),
+          ),
         ],
       ),
     );
     final before = player.nativeState;
     final output = player.outputSelection?.call();
-    final ids = await files.resolveDocuments(batch.id, accept: accepted == true && context.mounted);
+    final ids = await files.resolveDocuments(
+      batch.id,
+      accept: accepted == true && context.mounted,
+    );
     if (!context.mounted || ids.isEmpty) return;
     var index = library.index;
     if (!ids.every(index.byId.containsKey)) {
       final data = await files.catalog();
-      index = IosTrackIndex(data['tracks'] as List? ?? const [], data['favorites'] as List? ?? const []);
+      index = IosTrackIndex(
+        data['tracks'] as List? ?? const [],
+        data['favorites'] as List? ?? const [],
+      );
     }
     if (!context.mounted) return;
     final tracks = index.available(index.resolve(ids));
     final now = player.nativeState;
-    if (tracks.isEmpty || before.queueRevision != now.queueRevision ||
-        before.queueIndex != now.queueIndex || before.trackId != now.trackId ||
-        before.playing != now.playing || output != player.outputSelection?.call()) {
+    if (tracks.isEmpty ||
+        before.queueRevision != now.queueRevision ||
+        before.queueIndex != now.queueIndex ||
+        before.trackId != now.trackId ||
+        before.playing != now.playing ||
+        output != player.outputSelection?.call()) {
       showEchoToast(context, l.iosImportCount(ids.length));
       return;
     }
     player.play(tracks.first, queue: tracks, startIndex: 0);
   } on Exception {
-    if (context != null && context.mounted) showEchoToast(context, context.l10n.iosAudioFilesError);
+    if (context != null && context.mounted) {
+      showEchoToast(context, context.l10n.iosAudioFilesError);
+    }
   }
 }

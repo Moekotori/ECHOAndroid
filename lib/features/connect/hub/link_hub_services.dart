@@ -107,7 +107,8 @@ class LinkDeviceActions {
   bool get syncNeedsPairing =>
       device?.authorization == LinkAuthorization.direct;
   bool get canPresence =>
-      (services.library != null || services.iosAudio != null && services.phone != null) &&
+      (services.library != null ||
+          services.iosAudio != null && services.phone != null) &&
       canControl &&
       device?.capabilities['phonePresence'] == true;
   LinkPhoneLibrary? get sharing => canControl ? session?.phoneLibrary : null;

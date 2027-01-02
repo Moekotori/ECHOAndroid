@@ -76,7 +76,8 @@ class _LabelRow extends StatelessWidget {
             ),
           ),
           // 没接设置（单独测试队列时）就只显示标题。
-          if (SettingsScope.maybeOf(context) case final settings? when !isIosAudioHost)
+          if (SettingsScope.maybeOf(context) case final settings?
+              when !isIosAudioHost)
             Flexible(
               flex: 3,
               child: TransitionToggle(player: player, settings: settings),

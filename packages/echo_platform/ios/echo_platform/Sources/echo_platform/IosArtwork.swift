@@ -8,7 +8,12 @@ enum IosArtwork {
         let metadata = AVURLAsset(url: url).commonMetadata
         guard let data = AVMetadataItem.metadataItems(
             from: metadata, filteredByIdentifier: .commonIdentifierArtwork
-        ).first?.dataValue, data.count <= 8 * 1024 * 1024,
+        ).first?.dataValue else { return nil }
+        return thumbnail(data, dimension: dimension)
+    }
+
+    static func thumbnail(_ data: Data, dimension: Int) -> UIImage? {
+        guard data.count <= 8 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return thumbnail(source, dimension: dimension)
     }
