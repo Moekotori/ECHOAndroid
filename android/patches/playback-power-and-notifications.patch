@@ -1,0 +1,102 @@
+diff --git a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+index e005b24..7e6ab6d 100644
+--- a/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
++++ b/core/playback/src/main/java/app/echo/android/playback/EchoPlaybackService.kt
+@@ -62,6 +62,38 @@ class EchoPlaybackService : MediaLibraryService() {
+         ))
+     }
+ 
++    private var currentWakeMode = C.WAKE_MODE_LOCAL
++    private var lastNotifUpdateMs = 0L
++    private var pendingNotifJob: Job? = null
++
++    private fun syncWakeMode(player: Player) {
++        val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme?.lowercase()
++        val network = scheme == "http" || scheme == "https" || scheme == "rtsp" || scheme == "rtmp" || scheme == "smb"
++        val target = if (network) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL
++        if (currentWakeMode != target) {
++            currentWakeMode = target
++            (player as? ExoPlayer)?.setWakeMode(target)
++        }
++    }
++
++    private fun requestNotificationUpdate(session: MediaSession, immediate: Boolean = false) {
++        val now = android.os.SystemClock.elapsedRealtime()
++        val elapsed = now - lastNotifUpdateMs
++        if (immediate || elapsed >= 650L) {
++            pendingNotifJob?.cancel()
++            pendingNotifJob = null
++            lastNotifUpdateMs = now
++            onUpdateNotification(session, false)
++        } else if (pendingNotifJob?.isActive != true) {
++            val wait = (650L - elapsed).coerceAtLeast(100L)
++            pendingNotifJob = serviceScope.launch {
++                delay(wait)
++                lastNotifUpdateMs = android.os.SystemClock.elapsedRealtime()
++                mediaSession?.let { onUpdateNotification(it, false) }
++            }
++        }
++    }
++
+     private val playerListener = object : Player.Listener {
+         override fun onPlaybackStateChanged(state: Int) {
+             if (dismissedByStop && state != Player.STATE_IDLE) {
+@@ -103,6 +135,7 @@ class EchoPlaybackService : MediaLibraryService() {
+                 return
+             }
+             publishSurface(player)
++            syncWakeMode(player)
+             updateSurfaceProgress(player)
+             if (events.containsAny(
+                     Player.EVENT_MEDIA_ITEM_TRANSITION,
+@@ -179,7 +212,7 @@ class EchoPlaybackService : MediaLibraryService() {
+             )
+             .setHandleAudioBecomingNoisy(false)
+             .setDeviceVolumeControlEnabled(true)
+-            .setWakeMode(C.WAKE_MODE_NETWORK)
++            .setWakeMode(C.WAKE_MODE_LOCAL)
+             .setSeekBackIncrementMs(PREVIOUS_RESTART_THRESHOLD_MS)
+             .setSeekForwardIncrementMs(SEEK_FORWARD_INCREMENT_MS)
+             .setMaxSeekToPreviousPositionMs(PREVIOUS_RESTART_THRESHOLD_MS)
+@@ -288,24 +321,22 @@ class EchoPlaybackService : MediaLibraryService() {
+             player = exoPlayer,
+             scope = serviceScope,
+             onLine = { line ->
++                val opts = EchoPlaybackProcessRuntime.lyricsOptions.value
+                 if (EchoPlaybackProcessRuntime.setNotificationLyricLine(line) &&
+-                    (EchoPlaybackProcessRuntime.lyricsOptions.value.notificationEnabled ||
+-                        EchoPlaybackProcessRuntime.lyricsOptions.value.systemStatusBarEnabled)) {
+-                    mediaSession?.let { session -> onUpdateNotification(session, false) }
++                    opts.systemStatusBarEnabled && !opts.notificationEnabled) {
++                    mediaSession?.let { session -> requestNotificationUpdate(session) }
+                 }
+             },
+             onSnapshot = { snapshot ->
+                 val previous = EchoPlaybackProcessRuntime.lyricDisplaySnapshot.value
+                 EchoPlaybackProcessRuntime.setLyricDisplaySnapshot(snapshot)
+-                if (EchoPlaybackProcessRuntime.lyricsOptions.value.notificationEnabled) {
++                val opts = EchoPlaybackProcessRuntime.lyricsOptions.value
++                if (opts.notificationEnabled) {
++                    // refreshLyrics() invalidates Media3 session state which already updates the notification.
+                     sessionPlayer.refreshLyrics()
+-                    if (previous.current?.text == snapshot.current?.text) {
+-                        mediaSession?.let { onUpdateNotification(it, false) }
+-                    }
+                 }
+-                if (previous.isPlaying != snapshot.isPlaying &&
+-                    EchoPlaybackProcessRuntime.lyricsOptions.value.systemStatusBarEnabled) {
+-                    mediaSession?.let { onUpdateNotification(it, false) }
++                if (previous.isPlaying != snapshot.isPlaying && opts.systemStatusBarEnabled) {
++                    mediaSession?.let { requestNotificationUpdate(it) }
+                 }
+             },
+         )
+@@ -316,7 +347,7 @@ class EchoPlaybackService : MediaLibraryService() {
+                 .collect { (enabled, _, _) ->
+                     notificationLyrics?.setCardEnabled(enabled)
+                     sessionPlayer.refreshLyrics()
+-                    mediaSession?.let { onUpdateNotification(it, false) }
++                    mediaSession?.let { requestNotificationUpdate(it, immediate = true) }
+                 }
+         }
+         serviceScope.launch {

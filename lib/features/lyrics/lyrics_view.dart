@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/motion.dart';
 import '../../design/motion_transform.dart';
+import '../../design/visual_ticks.dart';
 import 'lyric_line.dart';
 import 'lyric_text.dart';
 import 'lyrics_clock.dart';
@@ -61,7 +61,8 @@ class LyricsView extends StatefulWidget {
   State<LyricsView> createState() => _LyricsViewState();
 }
 
-class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
+class _LyricsViewState extends State<LyricsView>
+    with TickerProviderStateMixin, VisualSmoothTicks {
   /// 两段列表从当前歌词向前和向后铺开，无需先测量前面的行。
   final _scroll = ScrollController(keepScrollOffset: false);
   static const _centerSliver = ValueKey('current-lyric-side');
@@ -97,9 +98,11 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
   final _readings = <int, String?>{};
   bool _allowEstimates = false;
   Duration? _idleAt, _nextWord;
-  late final Ticker _ticker = createTicker((_) {
-    if (!_measure()) _ticker.stop();
-  });
+
+  @override
+  void onSmoothTick() {
+    if (!_measure()) smoothTickActive = false;
+  }
 
   void _onSample() {
     final idle = _idleAt;
@@ -283,7 +286,7 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
       _resume?.cancel();
       if (!_browsing) setState(() => _browsing = true);
       // A previously hidden word can move back into view during this drag.
-      if (!_ticker.isActive) _syncTicker();
+      if (!smoothTickActive) _syncTicker();
     } else if (n is ScrollEndNotification && _browsing) {
       _resume?.cancel();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -509,9 +512,8 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
 
   /// Only visible, active lines share the playback clock. Estimated timing is display-only.
   void _syncTicker() {
-    final want = _measure() && widget.clock.running.value && _sweepInView();
-    if (want && !_ticker.isActive) _ticker.start();
-    if (!want && _ticker.isActive) _ticker.stop();
+    smoothTickActive =
+        _measure() && widget.clock.running.value && _sweepInView();
   }
 
   // Only check geometry when synchronizing, never on each animation frame.
@@ -630,7 +632,6 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
     widget.clock.running.removeListener(_onRunning);
     PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
     _resume?.cancel();
-    _ticker.dispose();
     _lag.dispose();
     for (final sweep in _sung.values.followedBy(_pronounced.values)) {
       sweep.dispose();
@@ -726,10 +727,14 @@ class _LyricsViewState extends State<LyricsView> with TickerProviderStateMixin {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => _seekTo(i),
-              child: _withAlternates(
-                line,
-                style.buildLine(context, state),
-                state: state,
+              child: style.wrapRow(
+                context,
+                state,
+                _withAlternates(
+                  line,
+                  style.buildLine(context, state),
+                  state: state,
+                ),
               ),
             ),
           ),

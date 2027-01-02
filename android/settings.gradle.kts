@@ -128,6 +128,7 @@ val mediaPatches = listOf(
     file("patches/large-library.patch"),
     file("patches/library-care.patch"),
     file("patches/playlist-subscriptions.patch"),
+    file("patches/playback-power-and-notifications.patch"),
 )
 val patchedModules = setOf("data", "model", "playback", "usb-audio", "plugin", "connect", "lyrics")
 val scanRevision = providers.exec {

@@ -155,6 +155,80 @@ class _Glyph {
   Size get size => lit.size;
 }
 
+typedef _GlyphKey = ({
+  String text,
+  TextStyle style,
+  TextDirection direction,
+  TextScaler scaler,
+  ui.Locale? locale,
+  ui.TextHeightBehavior? heightBehavior,
+});
+
+class _CachedGlyph {
+  _CachedGlyph(this.painter, this.baseline);
+
+  final TextPainter painter;
+  final double baseline;
+  int refs = 0;
+  bool evicted = false;
+
+  void release() {
+    refs--;
+    if (evicted && refs <= 0) painter.dispose();
+  }
+}
+
+/// 跨歌词行复用已排版的单字 [TextPainter] 与基线，避免每次换行同步重排上百个单字导致 UI 掉帧。
+abstract final class _SharedGlyphCache {
+  static const _capacity = 1024;
+  static final _entries = <_GlyphKey, _CachedGlyph>{};
+  static bool _listeningFonts = false;
+
+  static void _ensureFontListener() {
+    if (_listeningFonts) return;
+    _listeningFonts = true;
+    PaintingBinding.instance.systemFonts.addListener(clear);
+  }
+
+  static _CachedGlyph acquire(_GlyphKey key, {double? knownBaseline}) {
+    _ensureFontListener();
+    final hit = _entries.remove(key);
+    if (hit != null) {
+      _entries[key] = hit;
+      hit.refs++;
+      return hit;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: key.text, style: key.style),
+      textDirection: key.direction,
+      textScaler: key.scaler,
+      locale: key.locale,
+      textHeightBehavior: key.heightBehavior,
+    )..layout();
+    final baseline =
+        knownBaseline ??
+        painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+    final entry = _CachedGlyph(painter, baseline)..refs = 1;
+    _entries[key] = entry;
+    while (_entries.length > _capacity) {
+      final oldestKey = _entries.keys.first;
+      final oldest = _entries.remove(oldestKey)!;
+      oldest.evicted = true;
+      if (oldest.refs <= 0) oldest.painter.dispose();
+    }
+    return entry;
+  }
+
+  static void clear() {
+    if (_entries.isEmpty) return;
+    for (final entry in _entries.values) {
+      entry.evicted = true;
+      if (entry.refs <= 0) entry.painter.dispose();
+    }
+    _entries.clear();
+  }
+}
+
 /// 按段落换行，将逐字效果绘制在各自的视觉行上。
 ///
 /// 每个字单独排版、单独变换。预览限制为单行时，省略行用整行柔边扫光。
@@ -184,9 +258,9 @@ class RenderLyricGlyphs extends RenderBox {
 
   final _lit = TextPainter();
   TextPainter? _rest;
-  // Baselines and positions belong to occurrences. Identical glyphs in this
-  // paragraph share the shaped text, including across width-only reflows.
-  final _painters = <(String, Color), TextPainter>{};
+  // Baselines and positions belong to occurrences. Identical glyphs share the
+  // shaped text across width-only reflows and across consecutive lyric lines.
+  final _painters = <(String, Color), _CachedGlyph>{};
   @visibleForTesting
   int get debugGlyphPainterCount => _painters.length;
   List<List<_Glyph>>? _glyphRows;
@@ -332,18 +406,38 @@ class RenderLyricGlyphs extends RenderBox {
     final resting = _color.withValues(alpha: _color.a * _restOpacity);
     final gradient = _effect == WordEffect.aurora ? _auroraColors() : null;
     final steps = gradient == null ? 0 : chars.length - 1;
-    TextPainter single(String c, Color color) => _painters.putIfAbsent(
+    // 晕彩渐变量化到 16 档（色相步进 ~3.2°），肉眼不可辨且大幅提高跨行单字排版缓存命中率。
+    const auroraBuckets = 15;
+    final auroraPalette = gradient == null
+        ? null
+        : List<(Color, TextStyle)>.generate(auroraBuckets + 1, (k) {
+            final color = Color.lerp(
+              gradient.$1,
+              gradient.$2,
+              k / auroraBuckets,
+            )!;
+            return (color, style.copyWith(color: color));
+          });
+    final litBaseStyle = gradient == null ? style.copyWith(color: _color) : null;
+    final restStyle = style.copyWith(color: resting);
+    _CachedGlyph single(
+      String c,
+      Color color,
+      TextStyle glyphStyle, {
+      double? knownBaseline,
+    }) => _painters.putIfAbsent(
       (c, color),
-      () => TextPainter(
-        text: TextSpan(
+      () => _SharedGlyphCache.acquire(
+        (
           text: c,
-          style: style.copyWith(color: color),
+          style: glyphStyle,
+          direction: _textLayout.direction,
+          scaler: _textLayout.scaler,
+          locale: _textLayout.locale,
+          heightBehavior: _textLayout.heightBehavior,
         ),
-        textDirection: _textLayout.direction,
-        textScaler: _textLayout.scaler,
-        locale: _textLayout.locale,
-        textHeightBehavior: _textLayout.heightBehavior,
-      )..layout(),
+        knownBaseline: knownBaseline,
+      ),
     );
     final rows = List.generate(metrics.length, (_) => <_Glyph>[]);
     var row = 0;
@@ -362,15 +456,19 @@ class RenderLyricGlyphs extends RenderBox {
             middle >= metrics[row].baseline + metrics[row].descent) {
           row++;
         }
-        final litColor = gradient != null
-            ? Color.lerp(gradient.$1, gradient.$2, steps > 0 ? i / steps : 0)!
-            : _color;
-        final lit = single(c, litColor);
-        final dy =
-            metrics[row].baseline -
-            lit.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+        final rest = single(c, resting, restStyle);
+        final (Color litColor, TextStyle litStyle) = auroraPalette != null
+            ? auroraPalette[steps > 0 ? (i * auroraBuckets / steps).round() : 0]
+            : (_color, litBaseStyle!);
+        final lit = single(
+          c,
+          litColor,
+          litStyle,
+          knownBaseline: rest.baseline,
+        );
+        final dy = metrics[row].baseline - rest.baseline;
         rows[row].add(
-          _Glyph(start, c.length, box.left, dy, lit, single(c, resting)),
+          _Glyph(start, c.length, box.left, dy, lit.painter, rest.painter),
         );
       }
       start += c.length;
@@ -390,8 +488,8 @@ class RenderLyricGlyphs extends RenderBox {
   }
 
   void _disposeGlyphs() {
-    for (final painter in _painters.values) {
-      painter.dispose();
+    for (final entry in _painters.values) {
+      entry.release();
     }
     _painters.clear();
     _glyphRows = null;

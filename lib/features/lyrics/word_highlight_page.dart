@@ -10,6 +10,7 @@ import '../../design/cover_tint.dart';
 import '../../design/motion.dart';
 import '../../design/press_highlight.dart';
 import '../../design/select_mark.dart';
+import '../../design/visual_ticks.dart';
 import '../../l10n/localization.dart';
 import '../player/player_controller.dart';
 import '../plugins/plugin_controller.dart';
@@ -47,7 +48,7 @@ class WordHighlightPage extends StatefulWidget {
 }
 
 class _WordHighlightPageState extends State<WordHighlightPage>
-    with SingleTickerProviderStateMixin {
+    with VisualTicks {
   /// 一轮：停在行首 → 逐字唱过（末字拖长）→ 唱完停一会儿。
   static const _cycle = Duration(milliseconds: 4600);
   static const _sweepFrom = .12, _sweepTo = .78;
@@ -55,8 +56,7 @@ class _WordHighlightPageState extends State<WordHighlightPage>
   /// 末字（尾音）占普通字的几倍时长。
   static const _holdWeight = 3.0;
 
-  late final _clock = AnimationController(vsync: this, duration: _cycle)
-    ..addListener(_tick);
+  double _phase = 0;
 
   /// 所有预览共用的已唱字符数，只触发文字重绘。
   final _sweep = ValueNotifier<double>(0);
@@ -87,17 +87,18 @@ class _WordHighlightPageState extends State<WordHighlightPage>
         !Motion.reduced(context) &&
         SettingsScope.of(context).flag('wordHighlight');
     if (animate) {
-      if (!_clock.isAnimating) unawaited(_clock.repeat());
+      visualRate = VisualRate.animation(context);
     } else {
-      _clock.stop();
+      visualRate = null;
       // 静止时停在唱到一半，各效果的差别仍看得出。
       _sweep.value = _charsAt(.6);
     }
   }
 
-  void _tick() {
-    final t = _clock.value;
-    final u = ((t - _sweepFrom) / (_sweepTo - _sweepFrom)).clamp(0.0, 1.0);
+  @override
+  void onVisualTick(Duration delta) {
+    _phase = (_phase + delta.inMicroseconds / _cycle.inMicroseconds) % 1;
+    final u = ((_phase - _sweepFrom) / (_sweepTo - _sweepFrom)).clamp(0.0, 1.0);
     _sweep.value = _charsAt(u);
   }
 
@@ -114,7 +115,6 @@ class _WordHighlightPageState extends State<WordHighlightPage>
 
   @override
   void dispose() {
-    _clock.dispose();
     _sweep.dispose();
     _line.dispose();
     super.dispose();
@@ -176,7 +176,7 @@ class _WordHighlightPageState extends State<WordHighlightPage>
                       sweep: _sweep,
                       holds: holds,
                       line: _line,
-                      playing: on,
+                      playing: on && effect == current,
                     ),
                   );
                 },

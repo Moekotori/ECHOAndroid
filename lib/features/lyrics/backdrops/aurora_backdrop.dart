@@ -98,7 +98,7 @@ class _AuroraFieldState extends State<_AuroraField> with VisualTicks {
       visualRate = null;
       _speed = widget.scene.playing ? 1 : 0;
       _field
-        ..kick = 0
+        ..clearKick()
         ..blend = 1
         ..notify();
     } else {
@@ -107,7 +107,7 @@ class _AuroraFieldState extends State<_AuroraField> with VisualTicks {
   }
 
   bool get _moving =>
-      widget.scene.playing || _speed > 0 || _field.kick > 0 || _field.blend < 1;
+      widget.scene.playing || _speed > 0 || _field.kicking || _field.blend < 1;
 
   void _startIfNeeded() {
     visualRate = _animate && _moving ? _rate : null;
@@ -148,7 +148,7 @@ class _AuroraFieldState extends State<_AuroraField> with VisualTicks {
   }
 
   void _onLine() {
-    if (_animate && widget.scene.playing) _field.kick = 1;
+    if (_animate && widget.scene.playing) _field.pulse();
   }
 
   @override
@@ -159,7 +159,7 @@ class _AuroraFieldState extends State<_AuroraField> with VisualTicks {
         : math.max(0.0, _speed - dt / 900);
     _field
       ..phase += dt / 1000 * 1.25 * _speed
-      ..kick = math.max(0, _field.kick - dt / 1100)
+      ..advanceKick(dt)
       ..blend = math.min(1, _field.blend + dt / 1400)
       ..notify();
     if (!_moving) visualRate = null;
@@ -234,7 +234,7 @@ class _MeshPainter extends CustomPainter {
       ..setFloat(0, size.width)
       ..setFloat(1, size.height)
       ..setFloat(2, t)
-      ..setFloat(3, Curves.easeOut.transform(field.kick));
+      ..setFloat(3, field.kick);
     for (var i = 0; i < 4; i++) {
       _setColor(4 + i * 4, colors[i]);
     }
@@ -265,7 +265,35 @@ class _MeshPainter extends CustomPainter {
 /// 背景的可变状态，画笔据此重绘。
 class _Field extends ChangeNotifier {
   List<Color> _from = const [], _to = const [];
-  double phase = 0, kick = 0, blend = 1;
+  double phase = 0, kick = 0, _kickImpulse = 0, blend = 1;
+
+  bool get kicking => kick > 0.001 || _kickImpulse > 0.001;
+
+  void pulse() {
+    _kickImpulse = 1;
+  }
+
+  void clearKick() {
+    kick = 0;
+    _kickImpulse = 0;
+  }
+
+  /// 换句脉冲采用平滑起落包络（200ms 起势 + 900ms 衰减），避免单帧从 0 跳到 1
+  /// 导致背景色块突兀跳变或连续换句时反复重新晕染。
+  void advanceKick(double dtMs) {
+    if (!kicking) {
+      kick = 0;
+      _kickImpulse = 0;
+      return;
+    }
+    _kickImpulse = math.max(0.0, _kickImpulse - dtMs / 900);
+    final alpha = 1 - math.exp(-dtMs / 200);
+    kick += (_kickImpulse - kick) * alpha;
+    if (!kicking) {
+      kick = 0;
+      _kickImpulse = 0;
+    }
+  }
 
   /// 颜色先排成由深到亮的四层，着色器按层安排位置；渐变时同一层对同一层过渡。
   void setColors(List<Color> colors, {bool now = false}) {
@@ -314,7 +342,7 @@ class _AuroraPainter extends CustomPainter {
     final side = size.longestSide;
     // 径向渐变版按约半分钟一圈游动。
     final ph = field.phase * .18;
-    final kick = Curves.easeOut.transform(field.kick);
+    final kick = field.kick;
 
     // 底色：最深的一层再压暗，不留死黑。
     canvas.drawRect(

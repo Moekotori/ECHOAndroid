@@ -1,4 +1,4 @@
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -85,37 +85,52 @@ class AuroraLyrics extends LyricsStyle {
     fontWeight: FontWeight.w600,
   );
 
-  /// 译文与原文同一景深：一起虚化、缩小、变淡。
+  /// 翻译、注音与原文合在同一景深层：由 [wrapRow] 统一虚化、缩放、变淡，避免每行做两次离屏模糊。
   @override
   Widget buildAlternates(
     BuildContext context,
     LyricLineState line,
     Widget alternates,
-  ) => _focus(context, line, alternates);
+  ) => alternates;
+
+  @override
+  Widget wrapRow(BuildContext context, LyricLineState line, Widget row) =>
+      _focus(context, line, row);
 
   @override
   Widget buildLine(BuildContext context, LyricLineState line) {
     final s = line.surface;
+    final text = DefaultTextStyle.merge(
+      style: lineTextStyle(line.fontSize, current: line.current).copyWith(
+        color: line.current ? s.ink : s.dim,
+        // 逐字本身有尾音光晕，整行的阴影不必在每个字的画布上重复模糊。
+        shadows: line.current && line.sweep == null
+            ? [Shadow(color: s.ink.withValues(alpha: .28), blurRadius: 22)]
+            : null,
+      ),
+      child: LyricText(line, restOpacity: s.ink == s.dim ? .38 : .62),
+    );
     // 只占文字本身的高度：带译文时原文与译文作为一组居中，行距留在组外。
+    // 独立预览（singleLine）不经 LyricsView.wrapRow，保留自带景深层。
     return Align(
       alignment: line.centered ? Alignment.center : Alignment.centerLeft,
       heightFactor: 1,
-      child: _focus(
-        context,
-        line,
-        DefaultTextStyle.merge(
-          style: lineTextStyle(line.fontSize, current: line.current).copyWith(
-            color: line.current ? s.ink : s.dim,
-            // 逐字本身有尾音光晕，整行的阴影不必在每个字的画布上重复模糊。
-            shadows: line.current && line.sweep == null
-                ? [Shadow(color: s.ink.withValues(alpha: .28), blurRadius: 22)]
-                : null,
-          ),
-          child: LyricText(line, restOpacity: s.ink == s.dim ? .38 : .62),
-        ),
-      ),
+      child: line.singleLine ? _focus(context, line, text) : text,
     );
   }
+
+  // 按 0.375 px 量化模糊半径并复用 ImageFilter，配合行间相位错峰，
+  // 避免 6 行景深模糊在同一帧同时触发离屏高斯模糊重算导致光栅超时。
+  static const _blurStep = 0.375;
+  static final _blurFilters = <int, ImageFilter>{};
+  static ImageFilter _blurFilter(int step) => _blurFilters.putIfAbsent(
+    step,
+    () => ImageFilter.blur(
+      sigmaX: step * _blurStep,
+      sigmaY: step * _blurStep,
+      tileMode: TileMode.decal,
+    ),
+  );
 
   /// 近清远虚：离当前行越远越虚、越淡，并略微缩小。
   /// 唱过的行比还没唱的更淡，一眼看出往哪读。
@@ -141,26 +156,110 @@ class AuroraLyrics extends LyricsStyle {
         : line.offset < 0
         ? (.5 - far * .06).clamp(.18, .38)
         : (.66 - far * .07).clamp(.24, .48);
-    return TweenAnimationBuilder<double>(
-      tween: Tween(end: blur),
-      duration: turning || line.browsing ? Duration.zero : duration,
+    return AnimatedScale(
+      scale: line.current ? 1 : .95,
+      alignment: line.centered ? Alignment.center : Alignment.centerLeft,
+      duration: duration,
       curve: Motion.emphasized,
-      builder: (context, sigma, child) => ImageFiltered(
-        enabled: sigma >= .05,
-        imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-        child: child,
-      ),
-      child: AnimatedScale(
-        scale: line.current ? 1 : .95,
-        alignment: line.centered ? Alignment.center : Alignment.centerLeft,
+      child: AnimatedOpacity(
+        opacity: opacity,
         duration: duration,
         curve: Motion.emphasized,
-        child: AnimatedOpacity(
-          opacity: opacity,
-          duration: duration,
+        child: _QuantizedBlur(
+          targetSigma: blur,
+          phaseSlot: line.index % 3,
+          duration: turning || line.browsing ? Duration.zero : duration,
           curve: Motion.emphasized,
           child: child,
         ),
+      ),
+    );
+  }
+}
+
+/// 景深模糊过渡：动画仍按 700ms 平滑推进，但仅在量化步进（0.25 px）变化时才触发
+/// ImageFiltered 重建与 Vulkan 离屏模糊重算，避免 120Hz 每帧反复分配离屏纹理。
+class _QuantizedBlur extends StatefulWidget {
+  const _QuantizedBlur({
+    required this.targetSigma,
+    required this.phaseSlot,
+    required this.duration,
+    required this.curve,
+    required this.child,
+  });
+
+  final double targetSigma;
+  final int phaseSlot;
+  final Duration duration;
+  final Curve curve;
+  final Widget child;
+
+  @override
+  State<_QuantizedBlur> createState() => _QuantizedBlurState();
+}
+
+class _QuantizedBlurState extends State<_QuantizedBlur>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+  )..addListener(_onTick);
+  late double _from = widget.targetSigma;
+  late double _to = widget.targetSigma;
+  late int _step = _quantize(widget.targetSigma, animating: false);
+
+  int _quantize(double sigma, {required bool animating}) {
+    if (sigma < AuroraLyrics._blurStep * .5) return 0;
+    // 过渡期间按行号错开量化阈值（±0.125 px），让多行景深模糊分散在不同帧更新，
+    // 动画结束后落回精确档位，肉眼无差异且单帧光栅峰值下降约 3 倍。
+    final bias = animating ? (widget.phaseSlot - 1) * (AuroraLyrics._blurStep / 3) : 0.0;
+    return ((sigma + bias) / AuroraLyrics._blurStep).round().clamp(0, 16);
+  }
+
+  double get _currentSigma {
+    if (!_controller.isAnimating) return _to;
+    final t = widget.curve.transform(_controller.value);
+    return _from + (_to - _from) * t;
+  }
+
+  void _onTick() {
+    final next = _quantize(
+      _currentSigma,
+      animating: _controller.isAnimating && _controller.value < 1,
+    );
+    if (next != _step) setState(() => _step = next);
+  }
+
+  @override
+  void didUpdateWidget(_QuantizedBlur old) {
+    super.didUpdateWidget(old);
+    if (old.targetSigma == widget.targetSigma) return;
+    _from = _currentSigma;
+    _to = widget.targetSigma;
+    if (widget.duration == Duration.zero) {
+      _controller.stop();
+      _step = _quantize(_to, animating: false);
+      return;
+    }
+    _controller
+      ..duration = widget.duration
+      ..forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = _step > 0;
+    return RepaintBoundary(
+      child: ImageFiltered(
+        enabled: enabled,
+        imageFilter: AuroraLyrics._blurFilter(enabled ? _step : 1),
+        child: widget.child,
       ),
     );
   }

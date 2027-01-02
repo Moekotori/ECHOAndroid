@@ -36,6 +36,27 @@ Future<void> _showLyrics(WidgetTester tester, LyricsClock clock) async {
   );
 }
 
+/// 60 Hz 定时视觉时钟按 16 ms 周期调度帧；确认当前已预约帧或在 20 ms 内推进逐字进度。
+Future<bool> _schedulesFrame(
+  WidgetTester tester,
+  void Function(Duration step) advance,
+) async {
+  if (tester.binding.hasScheduledFrame) return true;
+  final before = {
+    for (final text in tester.widgetList<LyricText>(find.byType(LyricText)))
+      if (text.line.sweep != null) text.line.text: text.line.sweep!.value,
+  };
+  if (before.isEmpty) return false;
+  const step = Duration(milliseconds: 20);
+  advance(step);
+  await tester.pump(step);
+  final after = {
+    for (final text in tester.widgetList<LyricText>(find.byType(LyricText)))
+      if (text.line.sweep != null) text.line.text: text.line.sweep!.value,
+  };
+  return before.entries.any((e) => after[e.key] != e.value);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -75,7 +96,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(sweeps['row 0']!.value, 2.5);
     expect(sweeps['read 0']!.value, 3);
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(await _schedulesFrame(tester, (dt) => now += dt), isTrue);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -95,7 +116,7 @@ void main() {
     addTearDown(clock.dispose);
     await _showLyrics(tester, clock);
     await tester.pump(const Duration(seconds: 1));
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(await _schedulesFrame(tester, (dt) => now += dt), isTrue);
     final drag = await tester.startGesture(const Offset(240, 410));
     await drag.moveBy(const Offset(0, -40));
     await tester.pump();
@@ -118,7 +139,7 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pump(const Duration(seconds: 1));
     expect(find.bySemanticsLabel('active'), findsOneWidget);
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(await _schedulesFrame(tester, (dt) => now += dt), isTrue);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -154,7 +175,7 @@ void main() {
     }
     now = const Duration(milliseconds: 6100);
     await tester.pump(const Duration(seconds: 2));
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(await _schedulesFrame(tester, (dt) => now += dt), isTrue);
     now = const Duration(milliseconds: 7300);
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
@@ -191,7 +212,7 @@ void main() {
     await _showLyrics(tester, clock);
     now = const Duration(milliseconds: 1500);
     await tester.pump(now);
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(await _schedulesFrame(tester, (dt) => now += dt), isTrue);
     now = const Duration(seconds: 5);
     await tester.pump(const Duration(seconds: 3));
     await tester.pump();

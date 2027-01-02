@@ -1616,43 +1616,62 @@ class _PlayerPageState extends State<PlayerPage>
                                                   // 不裁剪：封面阴影和背景要连成一片，不能在页边切出一道横线。
                                                   clipBehavior: Clip.none,
                                                   children: [
-                                                    if (sleeve)
-                                                      sleeveCover(context)
-                                                    else
-                                                      _CoverPage(
-                                                        cover: track.cover,
-                                                        playing: player.playing,
-                                                        artwork: legacyArtwork(
-                                                          split: false,
-                                                        ),
-                                                        onOpenLyrics:
-                                                            legacy != null
-                                                            ? () => openPage(1)
-                                                            : null,
-                                                        immersiveArtwork:
-                                                            legacy
-                                                                ?.isFullBleed ==
-                                                            true,
-                                                        onLike: () =>
-                                                            titleKey
-                                                                .currentState
-                                                                ?.like() ??
-                                                            false,
-                                                        line: coverLyrics,
-                                                        lineHeight:
-                                                            retro == null &&
-                                                                legacy == null
-                                                            ? _CoverLine.height
-                                                            : poster
-                                                            ? PosterCoverLyrics
-                                                                  .height
-                                                            : scrapbook
-                                                            ? ScrapbookCoverLyrics
-                                                                  .height
-                                                            : _RetroCoverLyrics
-                                                                  .height,
-                                                        tallArtwork: poster,
-                                                      ),
+                                                    AnimatedBuilder(
+                                                      animation: _pages,
+                                                      builder:
+                                                          (context, child) =>
+                                                              TickerMode(
+                                                                enabled:
+                                                                    _lyricsT <
+                                                                    1,
+                                                                child: child!,
+                                                              ),
+                                                      child: sleeve
+                                                          ? sleeveCover(context)
+                                                          : _CoverPage(
+                                                              cover:
+                                                                  track.cover,
+                                                              playing: player
+                                                                  .playing,
+                                                              artwork:
+                                                                  legacyArtwork(
+                                                                    split:
+                                                                        false,
+                                                                  ),
+                                                              onOpenLyrics:
+                                                                  legacy != null
+                                                                  ? () =>
+                                                                        openPage(
+                                                                          1,
+                                                                        )
+                                                                  : null,
+                                                              immersiveArtwork:
+                                                                  legacy?.isFullBleed ==
+                                                                  true,
+                                                              onLike: () =>
+                                                                  titleKey
+                                                                      .currentState
+                                                                      ?.like() ??
+                                                                  false,
+                                                              line: coverLyrics,
+                                                              lineHeight:
+                                                                  retro == null &&
+                                                                      legacy ==
+                                                                          null
+                                                                  ? _CoverLine
+                                                                        .height
+                                                                  : poster
+                                                                  ? PosterCoverLyrics
+                                                                        .height
+                                                                  : scrapbook
+                                                                  ? ScrapbookCoverLyrics
+                                                                        .height
+                                                                  : _RetroCoverLyrics
+                                                                        .height,
+                                                              tallArtwork:
+                                                                  poster,
+                                                            ),
+                                                    ),
                                                     // 预先建好的歌词页离屏时停下滚动和逐字动画，
                                                     // 露出一点就接着走。
                                                     AnimatedBuilder(
