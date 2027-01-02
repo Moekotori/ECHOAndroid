@@ -1902,6 +1902,36 @@ void main() {
     expect(find.text('操作未完成，请重试'), findsNothing);
   });
 
+  testWidgets('a lyricScroll refused after the pager closed stays quiet', (
+    tester,
+  ) async {
+    final ui = await _Deck.open(tester);
+    await ui.load();
+    await ui.send({'type': 'lyrics', 'static': true});
+    await ui.settle();
+    expect(find.text('上屏歌词'), findsOneWidget);
+    // 扣住回复，让拒绝落在翻页键收起之后。
+    ui.holdCommand = Completer<Object?>();
+    await tester.tap(find.byTooltip('上屏歌词向后翻页'));
+    await tester.pump();
+    expect(
+      ui.commands.where((m) => m['action'] == 'lyricScroll'),
+      hasLength(1),
+    );
+    // 命令还在路上时上屏离开了静态歌词：翻页键已收起，
+    // 迟到的拒绝只是旧请求的回声，不该再弹「操作未完成」。
+    await ui.send({'type': 'lyrics', 'static': false});
+    await ui.settle();
+    expect(find.text('上屏歌词'), findsNothing);
+    ui.holdCommand?.complete({
+      'requestId': ui.commands.last['requestId'],
+      'ok': false,
+      'error': 'unavailable',
+    });
+    await ui.settle();
+    expect(find.text('操作未完成，请重试'), findsNothing);
+  });
+
 }
 
 /// [_deckPath] without one stage, as when nothing is resampled.

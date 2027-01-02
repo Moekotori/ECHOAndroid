@@ -777,12 +777,50 @@ class _TransportState extends State<_Transport> with VisualTicks {
                     },
                   ),
                 ),
+                // 静态歌词不会自己走：上屏翻页键只在那时亮出。
+                if (deck.lyricsStatic) ...[
+                  const SizedBox(width: 6),
+                  _LyricPager(deck: deck),
+                ],
                 const SizedBox(width: 10),
               ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// 替上屏翻静态歌词的两个键；上屏自己不收输入，翻页只能从这里发。
+class _LyricPager extends StatelessWidget {
+  const _LyricPager({required this.deck});
+
+  final DeckController deck;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          l10n.duoUpperLyrics,
+          style: const TextStyle(fontSize: 13, color: _muted),
+        ),
+        IconButton(
+          tooltip: l10n.duoLyricsPageUp,
+          iconSize: 30,
+          icon: const Icon(Icons.keyboard_arrow_up_rounded),
+          onPressed: () => deck.pageLyrics(-1),
+        ),
+        IconButton(
+          tooltip: l10n.duoLyricsPageDown,
+          iconSize: 30,
+          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+          onPressed: () => deck.pageLyrics(1),
+        ),
+      ],
     );
   }
 }

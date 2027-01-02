@@ -52,6 +52,10 @@ class DeckController extends ChangeNotifier {
   DeckNotice? notice;
   String localeTag = '';
 
+  /// 上屏正在显示没有时间轴的静态歌词：它自己不会走，翻页键亮出，
+  /// 点一下让上屏翻一页。
+  bool lyricsStatic = false;
+
   /// The output summary. Null until the main engine sends the first one.
   DeckOutput? output;
   DeckFocus focus = DeckFocus.queue;
@@ -163,6 +167,7 @@ class DeckController extends ChangeNotifier {
         focus = DeckFocus.queue;
         top = DeckTop.queue;
         output = null;
+        lyricsStatic = false;
         notifyListeners();
       }
       _engine = id;
@@ -270,6 +275,11 @@ class DeckController extends ChangeNotifier {
         if (_exclusive != null && _exclusive!.target == next.exclusive) {
           _clearExclusive();
         }
+        notifyListeners();
+      case 'lyrics':
+        final next = data['static'] == true;
+        if (next == lyricsStatic) return true;
+        lyricsStatic = next;
         notifyListeners();
       case 'key':
         final key = DeckKey.byCode[data['key']];
@@ -1061,6 +1071,12 @@ class DeckController extends ChangeNotifier {
     );
   }
 
+  /// 替上屏翻一页静态歌词：-1 向上（往前），1 向下（往后）。
+  void pageLyrics(int direction) {
+    if (!lyricsStatic || (direction != -1 && direction != 1)) return;
+    unawaited(_command('lyricScroll', {'direction': direction}));
+  }
+
   /// The mode the main engine last reported, and whether it can be cycled.
   PlayMode get playMode => anchor.value?.playMode ?? PlayMode.loopAll;
   bool get canCycleMode =>
@@ -1245,6 +1261,10 @@ class DeckController extends ChangeNotifier {
       library.refresh();
       _fillLibrary();
     }
+    // The pager closed while the request was out: the refusal is the
+    // echo of a page the upper screen will never take, not a failure
+    // worth interrupting for.
+    if (action == 'lyricScroll' && !lyricsStatic) return;
     _showNotice(error);
   }
 
